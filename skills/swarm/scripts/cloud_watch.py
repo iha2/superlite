@@ -183,10 +183,16 @@ def _mask(e, token: str) -> str:
 def _watch_plain(client, cfg, a) -> int:
     threading.Thread(target=_read_input, args=(client, a.ref), daemon=True).start()
     model = agent_panel.PanelModel(a.ref)
+    mlock = threading.Lock()
     color = use_color()
     terminal = False
+    offset = time.monotonic() - time.time()
     try:
-        for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=a.after):
+        for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
+            if a.after > 0 and ev.get("id", 0) <= a.after:
+                _replay(ev, model, mlock, color, offset)
+                terminal = terminal or _is_terminal(ev)
+                continue
             flat = agent_panel.flatten(ev)
             line = model.apply(flat, time.monotonic(), color) if flat is not None else render(ev)
             if line:

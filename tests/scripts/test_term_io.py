@@ -233,6 +233,43 @@ def test_windows_restores_after_exception():
     assert k.modes[k.IN] == 0x01F7
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_raw_input_restores_when_backend_entry_raises(error):
+    k = FakeKernel32()
+    before = k.modes.copy()
+    raw = term_io.RawInput(None, kernel32=k)
+    enter = raw._b.enter
+
+    def interrupted():
+        enter()
+        assert k.modes != before
+        raise error("interrupted")
+
+    raw._b.enter = interrupted
+    with pytest.raises(error):
+        with raw:
+            pytest.fail("raw entry unexpectedly succeeded")
+    assert k.modes == before
+
+
+@posix_only
+def test_posix_raw_input_restores_when_entry_is_interrupted(pty_pair):
+    _, slave = pty_pair
+    before = _modes(slave)
+    raw = term_io.RawInput(Tty(slave))
+    enter = raw._b.enter
+
+    def interrupted():
+        enter()
+        assert _modes(slave) != before
+        raise KeyboardInterrupt
+
+    raw._b.enter = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        raw.__enter__()
+    assert _modes(slave) == before
+
+
 def test_windows_read_utf8():
     k = FakeKernel32(reads=["é\x1b[D"])
     with term_io.RawInput(None, kernel32=k) as raw:

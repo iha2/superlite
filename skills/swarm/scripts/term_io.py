@@ -212,8 +212,14 @@ class RawInput:
         self._closed = False
 
     def __enter__(self):
-        self._b.enter()
-        return self
+        entered = False
+        try:
+            self._b.enter()
+            entered = True
+            return self
+        finally:
+            if not entered:
+                self.__exit__()
 
     def __exit__(self, *exc):
         self._closed = True

@@ -22,6 +22,48 @@ def take(out):
     return v
 
 
+class FakeTerminal:
+    def __init__(self, height):
+        self.lines = [""] * height
+        self.row = self.col = 0
+        self.top, self.bottom = 0, height - 1
+        self.saved = (0, 0)
+
+    def write(self, text):
+        tokens = re.findall(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[78]|\n|[^\x1b\n]+", text)
+        for token in tokens:
+            if token == "\x1b7":
+                self.saved = self.row, self.col
+            elif token == "\x1b8":
+                self.row, self.col = self.saved
+            elif token.startswith("\x1b["):
+                self._csi(token[2:-1], token[-1])
+            elif token == "\n":
+                if self.row == self.bottom:
+                    del self.lines[self.top]
+                    self.lines.insert(self.bottom, "")
+                else:
+                    self.row += 1
+            else:
+                line = self.lines[self.row].ljust(self.col)
+                self.lines[self.row] = line[:self.col] + token + line[self.col + len(token):]
+                self.col += len(token)
+
+    def _csi(self, params, command):
+        nums = [int(n) if n else 0 for n in params.split(";")]
+        if command == "r":
+            self.top, self.bottom = nums[0] - 1, nums[1] - 1
+        elif command == "H":
+            self.row, self.col = nums[0] - 1, nums[1] - 1
+        elif command == "J":
+            self.lines = [""] * len(self.lines)
+        elif command == "K":
+            self.lines[self.row] = "" if nums[0] == 2 else self.lines[self.row][:self.col]
+
+    def flush(self):
+        pass
+
+
 def test_start_sets_region():
     s, out, _ = make()
     s.start()
@@ -144,6 +186,29 @@ def test_input_row_repainted_by_redraw():
     take(out)
     s.redraw(1.0)
     assert take(out).endswith("\x1b[24;1H\x1b[K> hello\x1b[24;5H")
+
+
+def test_panel_growth_preserves_newest_feed_line():
+    terminal = FakeTerminal(24)
+    rows = ["main", "agent"]
+    screen = Screen(terminal, lambda: (80, 24), lambda now, w, m: rows)
+    screen.start()
+    screen.feed("final result")
+    rows.append("another agent")
+    screen.redraw(1)
+    assert "final result" in terminal.lines[screen._bottom - 1]
+
+
+def test_vertical_growth_parks_cursor_at_empty_prompt():
+    terminal = FakeTerminal(24)
+    box = {"size": (80, 24)}
+    screen = Screen(terminal, lambda: box["size"], lambda now, w, m: ["main", "agent"])
+    screen.start()
+    terminal.lines.extend([""] * 6)
+    box["size"] = (80, 30)
+    screen.redraw(1)
+    assert terminal.lines[29] == "> "
+    assert (terminal.row, terminal.col) == (29, 2)
 
 
 def test_input_row_truncates_not_wraps():

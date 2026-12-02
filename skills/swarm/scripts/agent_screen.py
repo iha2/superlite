@@ -61,7 +61,11 @@ class Screen:
         cols, total, p, lines = self._compute(now)
         bottom = total - p - 3
         old = self._layout
-        s = f"{ESC}[1;{bottom}r"
+        s = ""
+        old_bottom = min(self._bottom, total)
+        if not clear and old is not None and bottom < old_bottom:
+            s += f"{ESC}[1;{old_bottom}r{ESC}[{old_bottom};1H" + "\n" * (old_bottom - bottom)
+        s += f"{ESC}[1;{bottom}r"
         if clear:
             s += f"{ESC}[2J"
         elif old is not None:
@@ -101,8 +105,8 @@ class Screen:
         cols, total = self.size()
         self._write(self._input(cols, max(total, 8)))
 
-    def _tail(self):
-        if not self._buf:
+    def _tail(self, force=False):
+        if not self._buf and not force:
             return ""
         cols, total = self.size()
         return self._input(cols, max(total, 8))
@@ -115,7 +119,7 @@ class Screen:
     def _redraw(self, now):
         cols, total, p, lines = self._compute(now)
         if self._layout != (cols, total, p):
-            self._write(f"{ESC}7" + self._full(now, False) + f"{ESC}8" + self._tail())
+            self._write(f"{ESC}7" + self._full(now, False) + f"{ESC}8" + self._tail(force=True))
             return
         self._write(f"{ESC}7" + self._panel(self._bottom, p, lines) + f"{ESC}8" + self._tail())
 

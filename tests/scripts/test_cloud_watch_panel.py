@@ -73,6 +73,23 @@ def test_plain_agent_lines(monkeypatch):
     assert lines[2] == "✓ login_fix done: PR opened"
 
 
+@pytest.mark.parametrize("state", ["done", "failed"])
+def test_plain_resume_replays_start_without_printing(monkeypatch, state):
+    start = _wire(1, FIXTURE[0])
+    finish = _wire(2, {**FIXTURE[2], "state": state})
+    out = io.StringIO()
+    events = mock.Mock(return_value=iter([start, finish, _DONE]))
+    with mock.patch.object(cloud_watch.cloud_stream, "events", events), \
+         mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", out):
+        assert cloud_watch._watch_plain(mock.Mock(), {"url": "x", "token": "t"},
+                                        mock.Mock(ref="login_fix", after=1)) == 0
+    events.assert_called_once_with("x", "t", "login_fix", after=0)
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith(f"■ general-purpose {'finished' if state == 'done' else 'failed'}")
+    assert lines[1] == "✓ login_fix done: PR opened"
+
+
 def test_panel_ok_matrix(monkeypatch):
     assert cloud_watch._panel_ok(io.StringIO(), _Tty()) is False
     if os.name == "nt":
