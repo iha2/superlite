@@ -293,6 +293,23 @@ def test_pump_replays_history_without_feed_and_handles_cursor_gaps(monkeypatch):
     assert "finished" in screen.feed.call_args.args[0]
 
 
+def test_pump_replays_learned_tier_without_feed(monkeypatch):
+    import threading
+    history = [
+        _wire(1, {**FIXTURE[0], "tier": "?"}),
+        _wire(2, {**FIXTURE[0], "state": "update", "tier": "sonnet", "tokens": 123}),
+    ]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    screen = mock.Mock()
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=2),
+                      model, threading.Lock(), screen, False)
+    assert "(sonnet)" in model.rows(10, 100, 10, False)[2]
+    assert "123 tokens" in model.rows(10, 100, 10, False)[0]
+    screen.feed.assert_not_called()
+    screen.redraw.assert_called_once()
+
+
 def test_pump_replays_terminal_status_without_feed(monkeypatch):
     import threading
     history = [_wire(1, FIXTURE[0]), {**_DONE, "id": 3},

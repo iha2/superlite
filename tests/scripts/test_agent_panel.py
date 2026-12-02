@@ -3,6 +3,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 from agent_panel import PanelModel, flatten  # noqa: E402
 
@@ -122,6 +124,29 @@ def test_clock_and_tokens():
     m.apply(ev("b"), 10.0)
     m.apply(ev("b", "done", tokens=800), 20.0)
     assert any(re.search(r"\b800\b", r) for r in m.rows(75.0, 80, 10, False))
+
+
+@pytest.mark.parametrize("state,tier", [("update", "sonnet"), ("done", "opus"), ("failed", "haiku")])
+def test_learned_tier_updates_unknown_agent(state, tier):
+    m = PanelModel("r")
+    m.apply(ev("a", tier="?"), 0)
+    m.apply({**ev("a", state, tokens=123), "tier": f"\x00{tier}\n"}, 1)
+    assert f"({tier})" in m.rows(2, 80, 10, False)[2]
+    assert "123 tokens" in m.rows(2, 80, 10, False)[0]
+
+
+@pytest.mark.parametrize("initial,incoming,expected", [
+    ("haiku", "?", "haiku"),
+    ("haiku", "opus", "haiku"),
+    ("?", "\x00", "?"),
+    ("?", " \t? ", "?"),
+    ("?", None, "?"),
+])
+def test_tier_updates_preserve_known_or_unknown_tier(initial, incoming, expected):
+    m = PanelModel("r")
+    m.apply(ev("a", tier=initial), 0)
+    m.apply({**ev("a", "update"), "tier": incoming}, 1)
+    assert f"({expected})" in m.rows(2, 80, 10, False)[2]
 
 
 def test_colors():

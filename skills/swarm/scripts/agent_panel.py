@@ -79,6 +79,9 @@ class PanelModel:
         a = self._agents.get(i)
         if a is None:
             return None
+        tier = terminal_text.clean(event.get("tier")).strip()
+        if state in ("update", "done", "failed") and a.tier == "?" and tier not in ("", "?"):
+            a.tier = tier
         tk = event.get("tokens")
         if state == "update":
             if a.state == "running" and isinstance(tk, int):
