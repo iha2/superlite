@@ -1,0 +1,6 @@
+name: superlite
+version: 4.3.0
+description: Superlite skills and workflow bootstrap for Hermes Agent
+author: Iheatu Chris Wogu
+provides_hooks:
+  - pre_llm_call

@@ -1,0 +1,20 @@
+{
+  "name": "superlite-dev",
+  "interface": {
+    "displayName": "Superlite Dev"
+  },
+  "plugins": [
+    {
+      "name": "superlite",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

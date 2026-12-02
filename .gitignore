@@ -1,0 +1,27 @@
+bench/runs/
+__pycache__/
+*.pyc
+.venv/
+bench/reference/.venv/
+bench/reference/uv.lock
+bench/results/*-smoke*
+bench/results/*.jsonl
+bench/results/*.stderr
+bench/results/*.runlog
+
+# superlite: dependency, build and cache folders
+.superlite/
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+venv/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.claude/worktrees/
+.claude/settings.local.json

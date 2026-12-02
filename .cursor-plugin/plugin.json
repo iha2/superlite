@@ -1,0 +1,21 @@
+{
+  "name": "superlite",
+  "displayName": "Superlite",
+  "description": "Lightweight Claude Code skills for the build lifecycle: one approval gate, parallel waves, short reports",
+  "version": "4.3.0",
+  "author": {
+    "name": "Iheatu Chris Wogu"
+  },
+  "homepage": "https://github.com/iha2/superlite",
+  "repository": "https://github.com/iha2/superlite",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "tdd",
+    "debugging",
+    "workflow",
+    "planning"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks-cursor.json"
+}
