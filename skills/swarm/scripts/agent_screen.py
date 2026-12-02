@@ -128,10 +128,8 @@ class Screen:
     def close(self):
         with self.lock:
             if not self._closed:
-                self._close()
                 self._closed = True
-
-    def _close(self):
-        _, total = self.size()
-        tail = f"{ESC}[K" if self._editing else ""
-        self._write(f"{ESC}[r{ESC}[?25h{ESC}[{max(total, 8)};1H{tail}\n")
+                _, total = self.size()
+                tail = f"{ESC}[K" if self._editing else ""
+                self.out.write(f"{ESC}[r{ESC}[?25h{ESC}[{max(total, 8)};1H{tail}\n")
+                self.out.flush()

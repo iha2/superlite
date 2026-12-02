@@ -162,6 +162,18 @@ def test_overflow_more_row():
     assert "3 running" in rows[0]
 
 
+def test_overflow_keeps_most_recent_completions_without_timestamps():
+    m = PanelModel("r")
+    for k in range(5):
+        m.apply(ev(f"a{k}", task=f"task{k}"), None)
+    for k in (3, 0, 4, 1, 2):
+        m.apply(ev(f"a{k}", "done"), None)
+    rows = m.rows(50, 80, 5, False)
+    assert any("task1" in row for row in rows)
+    assert any("task2" in row for row in rows)
+    assert all("task0" not in row for row in rows)
+
+
 def test_tiny_max_rows():
     m = PanelModel("r")
     m.apply(ev("a"), 0.0)

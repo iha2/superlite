@@ -221,23 +221,6 @@ def test_cloud_error_masks_token_in_panel_mode(tmp_path):
 
 
 @posix
-def test_interrupt_wakes_blocking_socket_read():
-    import socket
-    import threading
-    a, b = socket.socketpair()
-    a.settimeout(10)
-    t = time.time()
-    threading.Timer(0.3, cloud_watch._interrupt, (threading.main_thread().ident,)).start()
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            a.recv(1)
-    finally:
-        a.close()
-        b.close()
-    assert time.time() - t < 5
-
-
-@posix
 @pytest.mark.parametrize("key", [b"\x03", b"\x04"])
 def test_exit_is_responsive_during_blocked_submission(tmp_path, key):
     def script(master, get, pump, deadline):
@@ -289,6 +272,146 @@ def test_pump_replays_terminal_status_without_feed(monkeypatch):
                       model, threading.Lock(), screen, False)
     assert model.running() == 0
     screen.feed.assert_called_once_with("✓ result: ok")
+
+
+def test_pump_uses_event_timestamps_for_replay_and_live_completion(monkeypatch):
+    import threading
+    monkeypatch.setattr(cloud_watch.time, "time", lambda: 1700001000.0)
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 1000.0)
+    history = [
+        {**_wire(1, FIXTURE[0]), "at": "2023-11-14T22:13:20Z"},
+        {**_wire(2, {**FIXTURE[0], "id": "running"}), "at": 1700000400},
+        {**_wire(3, {**FIXTURE[0], "state": "done"}), "at": 1700000600},
+    ]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    screen = mock.Mock()
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=2),
+                      model, threading.Lock(), screen, False)
+    rows = model.rows(1000, 100, 10, False)
+    assert "10:00" in rows[2]
+    assert "10:00" in rows[3]
+    assert screen.feed.call_count == 1
+
+
+def test_opening_late_uses_timestamps_for_live_events_and_terminal_status(monkeypatch):
+    import threading
+    monkeypatch.setattr(cloud_watch.time, "time", lambda: 1700001000.0)
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 1000.0)
+    start = _wire(1, FIXTURE[0])
+    start["data"]["at"] = "2023-11-14T22:13:20+00:00"
+    history = [start, {**_DONE, "at": "1700000600"}]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=0),
+                      model, threading.Lock(), mock.Mock(), False)
+    rows = model.rows(1000, 100, 10, False)
+    assert all("10:00" in row for row in rows[1:])
+
+
+def test_missing_finish_time_stays_unknown(monkeypatch):
+    import threading
+    model = cloud_watch.agent_panel.PanelModel("r")
+    lock = threading.Lock()
+    monkeypatch.setattr(cloud_watch.time, "time", lambda: 1700001000.0)
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 1000.0)
+    cloud_watch._feed_event({**_wire(1, FIXTURE[0]), "at": 1700000000}, model, lock, mock.Mock(), False)
+    cloud_watch._feed_event(_wire(2, {**FIXTURE[0], "state": "done"}), model, lock, mock.Mock(), False)
+    assert "?:??" in model.rows(1000, 100, 10, False)[2]
+
+
+def test_pump_uses_one_clock_anchor_when_wall_clock_changes(monkeypatch):
+    import threading
+    wall = [1700001000.0]
+    monkeypatch.setattr(cloud_watch.time, "time", lambda: wall[0])
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 1000.0)
+
+    def events(*args, **kwargs):
+        yield {**_wire(1, FIXTURE[0]), "at": 1700000000}
+        wall[0] += 60
+        yield {**_wire(2, {**FIXTURE[0], "state": "done"}), "at": 1700000060}
+
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    model = cloud_watch.agent_panel.PanelModel("r")
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=1),
+                      model, threading.Lock(), mock.Mock(), False)
+    assert "1:00" in model.rows(1000, 100, 10, False)[2]
+
+
+@pytest.mark.parametrize("at", [None, "bad", float("nan"), True, "999999999999999999999999"])
+def test_pump_missing_or_invalid_timestamps_show_unknown(monkeypatch, at):
+    import threading
+    history = [
+        {**_wire(1, FIXTURE[0]), "at": at},
+        {**_wire(2, {**FIXTURE[0], "state": "done"}), "at": 1700000600},
+        {**_wire(3, {**FIXTURE[0], "id": "other"}), "at": 1700000600},
+        {**_DONE, "id": 4, "at": at},
+    ]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=4),
+                      model, threading.Lock(), mock.Mock(), False)
+    rows = model.rows(1000, 100, 10, False)
+    assert all("?:??" in row for row in rows[1:])
+
+
+def test_late_ticker_and_inflight_submission_cannot_write_after_close(monkeypatch):
+    import threading
+    started, release, fed, stream_release = (threading.Event() for _ in range(4))
+    out = io.StringIO()
+    screens = []
+    real_screen = cloud_watch.agent_screen.Screen
+
+    class Screen(real_screen):
+        def __init__(self, *args):
+            super().__init__(*args)
+            screens.append(self)
+
+        def feed(self, line):
+            super().feed(line)
+            fed.set()
+
+    class Raw:
+        def __init__(self, stdin): self.count = 0
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def close(self): pass
+        def read(self):
+            self.count += 1
+            if self.count == 1:
+                return b"hello\r"
+            assert started.wait(2)
+            return b"\x03"
+
+    def nudge(*args):
+        started.set()
+        assert release.wait(5)
+
+    def events(*args, **kwargs):
+        stream_release.wait(5)
+        yield _DONE
+
+    monkeypatch.setattr(cloud_watch.agent_screen, "Screen", Screen)
+    monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
+    monkeypatch.setattr(cloud_watch.term_io, "enable_vt", lambda _: True)
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    monkeypatch.setattr(cloud_watch.shutil, "get_terminal_size", lambda *a: os.terminal_size((80, 24)))
+    client = mock.Mock(nudge=nudge)
+    try:
+        with mock.patch("sys.stdout", out):
+            assert cloud_watch._watch_panel(client, {"url": "x", "token": "t"},
+                                            mock.Mock(ref="r", after=0)) == 0
+        reset = out.getvalue()
+        monkeypatch.setattr(cloud_watch.shutil, "get_terminal_size", lambda *a: os.terminal_size((100, 30)))
+        ticker = threading.Thread(target=screens[0].redraw, args=(10,))
+        ticker.start()
+        release.set()
+        ticker.join(2)
+        assert fed.wait(2)
+        assert out.getvalue() == reset
+    finally:
+        release.set()
+        stream_release.set()
 
 
 @pytest.mark.parametrize("key", [b"\x03", b"\x04"])

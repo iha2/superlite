@@ -179,6 +179,7 @@ def test_closed_screen_ignores_all_late_writes():
     s.feed("late")
     s.set_input("late", 4)
     s.start()
+    s._write("late")
     s.close()
     assert out.getvalue() == reset
 

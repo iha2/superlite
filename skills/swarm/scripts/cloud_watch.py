@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import datetime
+import math
 import os
 import queue
 import shutil
@@ -9,7 +11,6 @@ import signal
 import sys
 import threading
 import time
-import _thread
 from pathlib import Path
 
 _HERE = str(Path(__file__).resolve().parent)
@@ -175,17 +176,6 @@ def _panel_ok(stdin, stdout) -> bool:
     return term_io.supported(stdin, stdout)
 
 
-def _interrupt(main_ident) -> None:
-    """Wake the main thread even from a blocking socket read: a real signal gives EINTR, interrupt_main does not."""
-    if hasattr(signal, "pthread_kill"):
-        try:
-            signal.pthread_kill(main_ident, signal.SIGINT)
-            return
-        except (OSError, ValueError):
-            pass
-    _thread.interrupt_main()
-
-
 def _mask(e, token: str) -> str:
     return clean(str(e).replace(token, "***"))
 
@@ -212,40 +202,65 @@ def _watch_plain(client, cfg, a) -> int:
     return 0
 
 
-def _feed_event(ev, model, mlock, screen, color) -> None:
+def _event_time(ev, offset=None):
+    value = ev.get("at")
+    if value is None and isinstance(ev.get("data"), dict):
+        value = ev["data"].get("at")
+    try:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+                value = dt.replace(tzinfo=dt.tzinfo or datetime.timezone.utc).timestamp()
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+        datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+        if offset is None:
+            offset = time.monotonic() - time.time()
+        at = offset + value
+        return at if math.isfinite(at) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
     flat = agent_panel.flatten(ev)
     if flat is not None:
         with mlock:
-            line = model.apply(flat, time.monotonic(), color)
+            line = model.apply(flat, _event_time(ev, offset), color)
     else:
         line = render(ev, color)
     if line:
         screen.feed(line)
     if _is_terminal(ev):
         with mlock:
-            model.finish_all(time.monotonic())
+            model.finish_all(_event_time(ev, offset))
         screen.redraw(time.monotonic())
 
 
-def _replay(ev, model, mlock, color):
+def _replay(ev, model, mlock, color, offset=None):
     flat = agent_panel.flatten(ev)
     if flat is not None or _is_terminal(ev):
         with mlock:
             if flat is not None:
-                model.apply(flat, time.monotonic(), color)
+                model.apply(flat, _event_time(ev, offset), color)
             else:
-                model.finish_all(time.monotonic())
+                model.finish_all(_event_time(ev, offset))
 
 
 def _pump(cfg, a, model, mlock, screen, color, stop=None) -> None:
     terminal = False
+    offset = time.monotonic() - time.time()
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
         if stop is not None and stop.is_set():
             return
         if a.after > 0 and ev.get("id", 0) <= a.after:
-            _replay(ev, model, mlock, color)
+            _replay(ev, model, mlock, color, offset)
             continue
-        _feed_event(ev, model, mlock, screen, color)
+        _feed_event(ev, model, mlock, screen, color, offset)
         if _finished(ev, terminal):
             break
         terminal = terminal or _is_terminal(ev)
@@ -359,8 +374,8 @@ def _watch_panel(client, cfg, a) -> int:
             finally:
                 stop.set()
                 winch.set()
-                raw.close()
                 screen.close()
+                raw.close()
     finally:
         for sig, old in saved.items():
             if old is not None:

@@ -9,8 +9,10 @@ def _tok(n: int) -> str:
     return str(n) if n < 1000 else f"{n / 1000:.1f}k"
 
 
-def _clock(sec: float) -> str:
-    s = max(0, int(sec))
+def _clock(start, end) -> str:
+    if start is None or end is None:
+        return "?:??"
+    s = max(0, int(end - start))
     return f"{s // 60}:{s % 60:02d}"
 
 
@@ -32,6 +34,7 @@ class _Agent:
         self.state = "running"
         self.tokens = 0
         self.seq = 0
+        self.end_seq = 0
 
 
 class PanelModel:
@@ -40,6 +43,9 @@ class PanelModel:
         self._agents: dict[str, _Agent] = {}
         self._main_start: float | None = None
         self._main_end: float | None = None
+        self._main_seen = False
+        self._main_finished = False
+        self._end_seq = 0
 
     def running(self) -> int:
         return sum(1 for a in self._agents.values() if a.state == "running")
@@ -47,14 +53,15 @@ class PanelModel:
     def _tokens(self) -> int:
         return sum(a.tokens for a in self._agents.values())
 
-    def apply(self, event: dict, at: float, color: bool = False) -> str | None:
+    def apply(self, event: dict, at: float | None, color: bool = False) -> str | None:
         if not isinstance(event, dict) or event.get("kind") != "agent":
             return None
         i, state = event.get("id"), event.get("state")
-        if not isinstance(i, str) or not isinstance(at, (int, float)):
+        if not isinstance(i, str) or (at is not None and not isinstance(at, (int, float))):
             return None
-        if self._main_start is None:
+        if not self._main_seen:
             self._main_start = at
+            self._main_seen = True
         if state == "start":
             if i in self._agents:
                 return None
@@ -78,7 +85,7 @@ class PanelModel:
                 a.tokens = tk
             return None
         if state in ("done", "failed") and a.state == "running":
-            a.state, a.end = state, at
+            self._finish(a, state, at)
             if isinstance(tk, int) and tk:
                 a.tokens = tk
             if state == "done":
@@ -88,14 +95,20 @@ class PanelModel:
             return f"{_RED}{line}{_OFF}" if color else line
         return None
 
-    def finish_all(self, at: float) -> None:
+    def _finish(self, agent, state, at):
+        self._end_seq += 1
+        agent.state, agent.end, agent.end_seq = state, at, self._end_seq
+
+    def finish_all(self, at: float | None) -> None:
         for a in self._agents.values():
             if a.state == "running":
-                a.state, a.end = "done", at
-        if self._main_end is None:
+                self._finish(a, "done", at)
+        if not self._main_finished:
             self._main_end = at
-            if self._main_start is None:
+            self._main_finished = True
+            if not self._main_seen:
                 self._main_start = at
+                self._main_seen = True
 
     def _order(self) -> list[tuple[_Agent, int]]:
         kids: dict[str | None, list[_Agent]] = {}
@@ -137,10 +150,10 @@ class PanelModel:
         budget = max_rows - 1
         if budget <= 0:
             return out[:max(max_rows, 0)]
-        ms = self._main_start if self._main_start is not None else now
-        main_run = self._main_end is None
-        main_el = (now if main_run else self._main_end) - ms
-        out.append(self._paint(self._cut(f"● main  {_clock(main_el)}", width), main_run,
+        ms = self._main_start if self._main_seen else now
+        main_run = not self._main_finished
+        main_clock = _clock(ms, now if main_run else self._main_end)
+        out.append(self._paint(self._cut(f"● main  {main_clock}", width), main_run,
                                "done", color))
         order = self._order()
         budget -= 1
@@ -149,14 +162,14 @@ class PanelModel:
             keep_n = max(budget - 1, 0)
             run = [t for t in order if t[0].state == "running"]
             ended = sorted((t for t in order if t[0].state != "running"),
-                           key=lambda t: t[0].end if t[0].end is not None else 0, reverse=True)
+                           key=lambda t: t[0].end_seq, reverse=True)
             chosen = {t[0].id for t in (run + ended)[:keep_n]}
             hidden = len(order) - len(chosen)
             order = [t for t in order if t[0].id in chosen]
         for a, depth in order:
-            end = now if a.end is None else a.end
+            end = now if a.state == "running" else a.end
             text = (f"{'  ' * depth}└ ● {a.type} ({a.tier}) {a.task}  "
-                    f"{_clock(end - a.start)} {_tok(a.tokens)}")
+                    f"{_clock(a.start, end)} {_tok(a.tokens)}")
             out.append(self._paint(self._cut(text, width), a.state == "running", a.state, color))
         if hidden:
             out.append(self._cut(f"  +{hidden} more", width))
