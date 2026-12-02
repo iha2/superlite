@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # UserPromptSubmit / beforeSubmitPrompt hook, one process per prompt, in order:
-#   1. _reply  record the human's reply while a human-orchestrator run waits for approval
-#   2. _nudge  the compact nudge when a session is due for compact
-#   3. the session HUD line and the live cost line, added only when their text changed since the last
+#   1. cloud   live cloud runs: `>>`, the cloud slash commands, or an attached run start `cloud hook`; a blocked
+#              line ends here
+#   2. _reply  record the human's reply while a human-orchestrator run waits for approval
+#   3. _nudge  the compact nudge when a session is due for compact
+#   4. the session HUD line and the live cost line, added only when their text changed since the last
 #      prompt of this session (remembered in <run folder>/prompt-last), and always on the first prompt
 # One JSON object comes out: Claude Code gets hookSpecificOutput.additionalContext, or nothing; Cursor
 # (beforeSubmitPrompt) always gets {"continue":true} plus additional_context when there is text.
 # SUPERLITE_NO_SESSION_HUD=1 silences the HUD, SUPERLITE_NO_COST_REPORT=1 the cost line.
-# Exit 0 always (fail open). Bash builtins plus the Python helpers.
+# Exit 0 always. Bash builtins plus the Python helpers.
 
 here="${BASH_SOURCE[0]//\\//}"
 case "$here" in */*) here="${here%/*}" ;; *) here="." ;; esac
@@ -23,6 +25,52 @@ re_cursor='"hook_event_name"[[:space:]]*:[[:space:]]*"beforeSubmitPrompt"'
 py="${SUPERLITE_PYTHON:-}"
 if [ -z "$py" ]; then
   if command -v python >/dev/null 2>&1; then py=python; else py=python3; fi
+fi
+
+# Live cloud runs: one bash prefix check per prompt; Python starts only for a cloud prefix or while attached.
+# The hook's own output (a block, or a backslash pass-through) is printed as is. A hook failure blocks a line meant for
+# a run (`>>`, an addressed verb, an attached plain line) and lets any other line through.
+# A blocked line never reaches the local agent, so it is not recorded as a human reply (record_reply runs after).
+jstr prompt; cloud_line="$REPLY"
+cloud_hit=0
+trimmed="${cloud_line#"${cloud_line%%[![:space:]]*}"}"  # the Python hook strips the line, so the prefix check does too
+case "$trimmed" in
+  ">>"*|"/superlite:attach"*|"/superlite:detach"*|"/superlite:runs"*|"/superlite:watch"*|"/superlite:give"*) cloud_hit=1 ;;
+  "/superlite-attach-"*|"/superlite-watch-"*) cloud_hit=1 ;;
+esac
+# Python selects the session attachment; only check whether any attachment exists here.
+attached=0
+for att_file in "${SUPERLITE_HOME:-$HOME/.superlite}"/attach/*.json; do
+  if [ -f "$att_file" ]; then attached=1; cloud_hit=1; break; fi
+done
+if [ "$cloud_hit" = 1 ] && [ -f "$root/skills/swarm/scripts/superlite-cli" ]; then
+  cloud_rc=0
+  cloud_out="$(printf '%s' "$input" | bash "$root/skills/swarm/scripts/superlite-cli" cloud hook 2>/dev/null)" || cloud_rc=$?
+  # A crash, a non-JSON answer or a timeout on a line meant for a run blocks it: it must not reach the local agent.
+  if [ "$cloud_rc" != 0 ] || { [ -n "$cloud_out" ] && [ "${cloud_out:0:1}" != "{" ]; }; then
+    cloud_out=""
+    jstr session_id; att_key="$REPLY"
+    [ -n "$att_key" ] || { jstr conversation_id; att_key="$REPLY"; }
+    [ -n "$att_key" ] || att_key="${CLAUDE_CODE_SESSION_ID:-}"
+    mine=0
+    case "$att_key" in
+      "") ;;
+      *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]*) mine="$attached" ;;
+      *) [ -f "${SUPERLITE_HOME:-$HOME/.superlite}/attach/$att_key.json" ] && mine=1 ;;
+    esac
+    re_run='^(>>|/superlite[:-](attach|watch|give)([[:space:]-]|$))'
+    if [[ $trimmed =~ $re_run ]] || { [ "$mine" = 1 ] && { [[ $trimmed == "/cancel" || $trimmed == "/approve" ]] \
+         || { [ -n "$trimmed" ] && [[ $trimmed != "/"* ]] && [[ $trimmed != "\\"* ]]; }; }; }; then
+      why="not sent: cloud hook failed; the line did not reach the run"
+      if [ "$is_cursor" = 1 ]; then cloud_out="{\"continue\":false,\"user_message\":\"$why\"}"
+      else cloud_out="{\"decision\":\"block\",\"reason\":\"$why\"}"; fi
+    fi
+  fi
+  if [ -n "$cloud_out" ]; then
+    re_blocked='"(decision"[[:space:]]*:[[:space:]]*"block"|continue"[[:space:]]*:[[:space:]]*false)'
+    [[ $cloud_out =~ $re_blocked ]] || record_reply   # a backslash pass-through still goes to the local agent
+    printf '%s\n' "$cloud_out"; exit 0
+  fi
 fi
 
 record_reply

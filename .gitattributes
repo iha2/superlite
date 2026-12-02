@@ -1,2 +1,12 @@
 * text=auto eol=lf
 *.png binary
+
+# Kept out of the release branch (scripts/release-branch.sh builds it with git archive).
+/bench/ export-ignore
+/tests/ export-ignore
+/docs/plans/ export-ignore
+/docs/specs/ export-ignore
+/.github/ export-ignore
+/.githooks/ export-ignore
+/scripts/ export-ignore
+/uv.lock export-ignore
