@@ -5,6 +5,7 @@ import select
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +27,20 @@ def _wire(i, flat):
 class _Tty(io.StringIO):
     def isatty(self):
         return True
+
+
+@pytest.fixture(params=["native", "windows"])
+def panel_platform(monkeypatch, request):
+    if request.param == "windows":
+        kernel32 = mock.Mock()
+        get_kernel32 = mock.Mock(return_value=kernel32)
+        monkeypatch.setattr(cloud_watch.term_io, "_is_windows", lambda: True)
+        monkeypatch.setattr(cloud_watch.term_io, "_real_kernel32", get_kernel32)
+    monkeypatch.setattr(cloud_watch.term_io, "VTOutput", nullcontext)
+    yield
+    if request.param == "windows":
+        get_kernel32.assert_not_called()
+        assert not kernel32.method_calls
 
 
 def _plain(monkeypatch, events, tty=False):
@@ -275,7 +290,7 @@ def test_pump_replays_terminal_status_without_feed(monkeypatch):
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_replay_redraws_completed_tree_before_live_event_or_exit(monkeypatch, live):
+def test_replay_redraws_completed_tree_before_live_event_or_exit(monkeypatch, live, panel_platform):
     history = [
         _wire(1, FIXTURE[0]),
         _wire(2, {**FIXTURE[0], "state": "done", "tokens": 456}),
@@ -439,7 +454,7 @@ def test_pump_missing_or_invalid_timestamps_show_unknown(monkeypatch, at):
     assert all("?:??" in row for row in rows[1:])
 
 
-def test_late_ticker_and_inflight_submission_cannot_write_after_close(monkeypatch):
+def test_late_ticker_and_inflight_submission_cannot_write_after_close(monkeypatch, panel_platform):
     import threading
     started, release, fed, stream_release = (threading.Event() for _ in range(4))
     out = io.StringIO()
@@ -477,7 +492,6 @@ def test_late_ticker_and_inflight_submission_cannot_write_after_close(monkeypatc
 
     monkeypatch.setattr(cloud_watch.agent_screen, "Screen", Screen)
     monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
-    monkeypatch.setattr(cloud_watch.term_io, "enable_vt", lambda _: True)
     monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
     monkeypatch.setattr(cloud_watch.shutil, "get_terminal_size", lambda *a: os.terminal_size((80, 24)))
     client = mock.Mock(nudge=nudge)
@@ -499,7 +513,7 @@ def test_late_ticker_and_inflight_submission_cannot_write_after_close(monkeypatc
 
 
 @pytest.mark.parametrize("key", [b"\x03", b"\x04"])
-def test_exit_does_not_need_pthread_kill_to_wake_stream(monkeypatch, key):
+def test_exit_does_not_need_pthread_kill_to_wake_stream(monkeypatch, key, panel_platform):
     import threading
     started, release = threading.Event(), threading.Event()
     order = []
@@ -517,7 +531,6 @@ def test_exit_does_not_need_pthread_kill_to_wake_stream(monkeypatch, key):
     monkeypatch.setattr(Raw, "read", read)
     monkeypatch.setattr(cloud_watch.agent_screen, "Screen", Scr)
     monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
-    monkeypatch.setattr(cloud_watch.term_io, "enable_vt", lambda _: True)
     monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
     monkeypatch.setattr(cloud_watch.signal, "pthread_kill", None, raising=False)
     try:
@@ -551,7 +564,7 @@ def _fakes(order):
 
 
 @pytest.mark.parametrize("how", ["end", "cloud", "interrupt", "boom"])
-def test_restore_order_on_every_exit(monkeypatch, how):
+def test_restore_order_on_every_exit(monkeypatch, how, panel_platform):
     import signal
     order = []
     Scr, Raw = _fakes(order)
@@ -567,7 +580,6 @@ def test_restore_order_on_every_exit(monkeypatch, how):
 
     monkeypatch.setattr(cloud_watch.agent_screen, "Screen", Scr)
     monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
-    monkeypatch.setattr(cloud_watch.term_io, "enable_vt", lambda o: order.append("vt"))
     monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
     monkeypatch.setenv("NO_COLOR", "1")
     before = signal.getsignal(signal.SIGTERM)
