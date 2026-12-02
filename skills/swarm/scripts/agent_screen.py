@@ -1,6 +1,8 @@
 """ANSI scroll-region screen: feed above, pinned panel, input line below."""
 import threading
 
+import terminal_text
+
 ESC = "\x1b"
 
 
@@ -15,9 +17,12 @@ class Screen:
         self._buf = ""
         self._cur = 0
         self._editing = False
+        self._closed = False
 
     def _write(self, s):
         with self.lock:
+            if self._closed:
+                return
             self.out.write(s)
             self.out.flush()
 
@@ -45,10 +50,12 @@ class Screen:
         """Repaint the input row (truncated to the width) and park the cursor in it."""
         width = max(cols - 3, 1)
         cur = max(0, min(self._cur, len(self._buf)))
-        start = max(0, cur - width)
-        text = self._buf[start:start + width]
+        start = cur
+        while start > 0 and terminal_text.width(self._buf[start - 1:cur]) <= width:
+            start -= 1
+        text = terminal_text.cut(self._buf[start:], width)
         return (f"{ESC}[{total};1H{ESC}[K> {text}"
-                f"{ESC}[{total};{3 + cur - start}H")
+                f"{ESC}[{total};{3 + terminal_text.width(self._buf[start:cur])}H")
 
     def _full(self, now, clear):
         cols, total, p, lines = self._compute(now)
@@ -67,14 +74,16 @@ class Screen:
 
     def start(self):
         with self.lock:
-            self._start()
+            if not self._closed:
+                self._start()
 
     def _start(self):
         self._write(self._full(0.0, True))
 
     def feed(self, line):
         with self.lock:
-            return self._feed(line)
+            if not self._closed:
+                return self._feed(line)
 
     def _feed(self, line):
         body = "".join(f"\n{part}" for part in str(line).split("\n"))
@@ -82,7 +91,8 @@ class Screen:
 
     def set_input(self, buf, cur):
         with self.lock:
-            return self._set_input(buf, cur)
+            if not self._closed:
+                return self._set_input(buf, cur)
 
     def _set_input(self, buf, cur):
         self._buf = buf
@@ -99,7 +109,8 @@ class Screen:
 
     def redraw(self, now):
         with self.lock:
-            return self._redraw(now)
+            if not self._closed:
+                return self._redraw(now)
 
     def _redraw(self, now):
         cols, total, p, lines = self._compute(now)
@@ -111,11 +122,14 @@ class Screen:
     def refresh(self, now):
         """Ctrl-L: full clear and repaint."""
         with self.lock:
-            self._write(self._full(now, True))
+            if not self._closed:
+                self._write(self._full(now, True))
 
     def close(self):
         with self.lock:
-            return self._close()
+            if not self._closed:
+                self._close()
+                self._closed = True
 
     def _close(self):
         _, total = self.size()

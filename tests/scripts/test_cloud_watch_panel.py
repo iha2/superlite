@@ -92,7 +92,9 @@ class Client:
     def __init__(self, url, token): pass
     def _log(self, *a):
         with open(calls, "a") as f: f.write(json.dumps(a) + "\n")
-    def nudge(self, ref, text): self._log("nudge", ref, text)
+    def nudge(self, ref, text):
+        self._log("nudge", ref, text)
+        if scenario == "slow": time.sleep(30)
     def respond(self, ref, what): self._log("respond", ref, what)
     def cancel(self, ref): self._log("cancel", ref)
 
@@ -105,7 +107,7 @@ def events(url, token, ref, after=0):
         while time.time() < end and (not calls.exists() or len(calls.read_text().splitlines()) < 2):
             time.sleep(0.05)
         yield done
-    elif scenario == "block":
+    elif scenario in ("block", "slow"):
         yield wire(1, fixture[0])
         time.sleep(30)
     elif scenario == "error":
@@ -233,6 +235,92 @@ def test_interrupt_wakes_blocking_socket_read():
         a.close()
         b.close()
     assert time.time() - t < 5
+
+
+@posix
+@pytest.mark.parametrize("key", [b"\x03", b"\x04"])
+def test_exit_is_responsive_during_blocked_submission(tmp_path, key):
+    def script(master, get, pump, deadline):
+        _wait_for("agents ·", get, pump, deadline)
+        os.write(master, b"hello\r")
+        while not (tmp_path / "calls").exists() and time.time() < deadline:
+            pump()
+        assert (tmp_path / "calls").exists()
+        os.write(master, key)
+    started = time.monotonic()
+    rc, out, restored = _run_pty("slow", tmp_path, script, timeout=5)
+    assert rc == 0 and restored and "\x1b[r" in out
+    assert time.monotonic() - started < 5
+
+
+def test_pump_replays_history_without_feed_and_handles_cursor_gaps(monkeypatch):
+    import threading
+    history = [
+        _wire(1, FIXTURE[0]),
+        _wire(3, {**FIXTURE[0], "state": "update", "tokens": 123}),
+        _wire(7, {**FIXTURE[0], "state": "done", "tokens": 456}),
+    ]
+    calls = []
+
+    def events(url, token, ref, after):
+        calls.append(after)
+        yield from history
+
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    model = cloud_watch.agent_panel.PanelModel("r")
+    screen = mock.Mock()
+    a = mock.Mock(ref="r", after=5)
+    cloud_watch._pump({"url": "x", "token": "t"}, a, model, threading.Lock(), screen, False)
+    assert calls == [0]
+    assert model.running() == 0
+    assert "456" in model.rows(10, 100, 10, False)[0]
+    screen.feed.assert_called_once()
+    assert "finished" in screen.feed.call_args.args[0]
+
+
+def test_pump_replays_terminal_status_without_feed(monkeypatch):
+    import threading
+    history = [_wire(1, FIXTURE[0]), {**_DONE, "id": 3},
+               {"id": 7, "kind": "result", "data": {"result": "ok"}}]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    screen = mock.Mock()
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=5),
+                      model, threading.Lock(), screen, False)
+    assert model.running() == 0
+    screen.feed.assert_called_once_with("✓ result: ok")
+
+
+@pytest.mark.parametrize("key", [b"\x03", b"\x04"])
+def test_exit_does_not_need_pthread_kill_to_wake_stream(monkeypatch, key):
+    import threading
+    started, release = threading.Event(), threading.Event()
+    order = []
+    Scr, Raw = _fakes(order)
+
+    def read(raw):
+        assert started.wait(2)
+        return key
+
+    def events(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        yield _DONE
+
+    monkeypatch.setattr(Raw, "read", read)
+    monkeypatch.setattr(cloud_watch.agent_screen, "Screen", Scr)
+    monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
+    monkeypatch.setattr(cloud_watch.term_io, "enable_vt", lambda _: True)
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    monkeypatch.setattr(cloud_watch.signal, "pthread_kill", None, raising=False)
+    try:
+        before = time.monotonic()
+        assert cloud_watch._watch_panel(mock.Mock(), {"url": "x", "token": "t"},
+                                        mock.Mock(ref="r", after=0)) == 0
+        assert time.monotonic() - before < 2
+        assert order[-2:] == ["screen.close", "raw.exit"]
+    finally:
+        release.set()
 
 
 def _fakes(order):

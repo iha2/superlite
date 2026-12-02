@@ -166,3 +166,29 @@ def test_refresh_full_clear_and_close_clears_input():
     s.close()
     v = take(out)
     assert v.startswith("\x1b[r") and "\x1b[K" in v
+
+
+def test_closed_screen_ignores_all_late_writes():
+    s, out, box = make()
+    s.start()
+    s.close()
+    reset = out.getvalue()
+    box["size"] = (100, 30)
+    s.redraw(1)
+    s.refresh(1)
+    s.feed("late")
+    s.set_input("late", 4)
+    s.start()
+    s.close()
+    assert out.getvalue() == reset
+
+
+def test_input_uses_display_cells_for_clipping_and_cursor():
+    s, out, _ = make(size=(10, 24))
+    s.set_input("ab界e\u0301界xyz", 6)
+    v = take(out)
+    assert "> ab界e\u0301界" in v
+    assert v.endswith("\x1b[24;10H")
+    s.set_input("界界界界", 4)
+    v = take(out)
+    assert "> 界界界" in v and v.endswith("\x1b[24;9H")

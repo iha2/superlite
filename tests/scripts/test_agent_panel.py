@@ -186,3 +186,34 @@ def test_plain_has_no_escape():
     m.apply(ev("b", "failed"), 1.0)
     out = m.rows(2.0, 80, 10, False) + [m.apply(ev("c"), 2.0)]
     assert all("\x1b" not in r for r in out)
+
+
+def test_agent_fields_are_safe_in_feed_and_rows():
+    m = PanelModel("run\x1b[2J")
+    line = m.apply(ev("a", typ="x\x1b[31m", tier="t\x9bZ", task="one\r\n\two\x00"), 0)
+    assert line == "▶ x[31m (tZ) started one wo"
+    assert all("\x1b" not in row and "\x9b" not in row and "\n" not in row
+               for row in m.rows(1, 100, 10, False))
+    line = m.apply(ev("a", "failed"), 1, color=True)
+    assert "\x1b" not in ANSI.sub("", line)
+
+
+def test_late_parent_nests_child_and_cycles_remain_visible():
+    m = PanelModel("r")
+    m.apply(ev("child", parent="parent", task="CHILD"), 0)
+    assert m.rows(1, 80, 10, False)[2].startswith("  └")
+    m.apply(ev("parent", task="PARENT"), 1)
+    rows = m.rows(2, 80, 10, False)
+    assert "PARENT" in rows[2] and rows[3].startswith("    └") and "CHILD" in rows[3]
+    m.apply(ev("x", parent="y", task="X"), 2)
+    m.apply(ev("y", parent="x", task="Y"), 2)
+    assert len(m.rows(3, 80, 10, False)) == 6
+
+
+def test_row_truncation_uses_display_cells():
+    import terminal_text
+    m = PanelModel("r")
+    m.apply(ev("a", task="界界e\u0301"), 0)
+    for row in m.rows(1, 24, 10, False):
+        assert terminal_text.width(row) <= 24
+    assert m._cut("a界e\u0301z", 4) == "a界e\u0301"

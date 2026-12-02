@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
+import queue
 import shutil
 import signal
 import sys
@@ -24,19 +24,9 @@ import agent_panel  # noqa: E402
 import agent_screen  # noqa: E402
 import line_editor  # noqa: E402
 import term_io  # noqa: E402
+from terminal_text import clean  # noqa: E402
 
 TERMINAL = {"done", "failed", "cancelled"}
-_WS = re.compile(r"[\r\n\t]+")
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
-def clean(v, keep_newlines: bool = False) -> str:
-    """Strip control chars from server data. keep_newlines keeps \n (multi-line messages); everything else is stripped."""
-    s = str(v if v is not None else "")
-    if keep_newlines:
-        s = re.sub(r"\r\n|\r", "\n", s).replace("\t", " ")
-        return "\n".join(_CTRL.sub("", ln) for ln in s.split("\n"))
-    return _CTRL.sub("", _WS.sub(" ", s))
 
 
 def use_color(stream=None) -> bool:
@@ -237,13 +227,42 @@ def _feed_event(ev, model, mlock, screen, color) -> None:
         screen.redraw(time.monotonic())
 
 
-def _pump(cfg, a, model, mlock, screen, color) -> None:
+def _replay(ev, model, mlock, color):
+    flat = agent_panel.flatten(ev)
+    if flat is not None or _is_terminal(ev):
+        with mlock:
+            if flat is not None:
+                model.apply(flat, time.monotonic(), color)
+            else:
+                model.finish_all(time.monotonic())
+
+
+def _pump(cfg, a, model, mlock, screen, color, stop=None) -> None:
     terminal = False
-    for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=a.after):
+    for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
+        if stop is not None and stop.is_set():
+            return
+        if a.after > 0 and ev.get("id", 0) <= a.after:
+            _replay(ev, model, mlock, color)
+            continue
         _feed_event(ev, model, mlock, screen, color)
         if _finished(ev, terminal):
             break
         terminal = terminal or _is_terminal(ev)
+
+
+def _pump_main(cfg, a, model, mlock, screen, color, stop, errors):
+    try:
+        _pump(cfg, a, model, mlock, screen, color, stop)
+    except BaseException as e:
+        errors.append(e)
+    finally:
+        stop.set()
+
+
+def _raise_pump_error(errors):
+    if errors:
+        raise errors[0]
 
 
 def _watch_panel(client, cfg, a) -> int:
@@ -253,6 +272,8 @@ def _watch_panel(client, cfg, a) -> int:
     mlock = threading.Lock()
     stop = threading.Event()
     winch = threading.Event()
+    submissions = queue.Queue()
+    errors = []
 
     def rows(now, width, max_rows):
         with mlock:
@@ -279,7 +300,14 @@ def _watch_panel(client, cfg, a) -> int:
         except cloud_client.CloudError as e:
             screen.feed("\u2717 " + _mask(e, cfg["token"]))
 
-    main_ident = threading.main_thread().ident
+    def submit_worker():
+        while not stop.is_set():
+            try:
+                text = submissions.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if not stop.is_set():
+                submit(text)
 
     def keys(raw):
         ed = line_editor.LineEditor()
@@ -290,10 +318,10 @@ def _watch_panel(client, cfg, a) -> int:
             dirty = False
             for act, text in ed.feed(data):
                 if act == "submit":
-                    submit(text)
+                    submissions.put(text)
                     dirty = True
                 elif act == "exit":
-                    _interrupt(main_ident)
+                    stop.set()
                     return
                 elif act == "redraw":
                     dirty = True
@@ -318,8 +346,12 @@ def _watch_panel(client, cfg, a) -> int:
             try:
                 screen.start()
                 threading.Thread(target=ticker, daemon=True).start()
+                threading.Thread(target=submit_worker, daemon=True).start()
                 threading.Thread(target=keys, args=(raw,), daemon=True).start()
-                _pump(cfg, a, model, mlock, screen, color)
+                threading.Thread(target=_pump_main,
+                                 args=(cfg, a, model, mlock, screen, color, stop, errors), daemon=True).start()
+                stop.wait()
+                _raise_pump_error(errors)
             except cloud_client.CloudError as e:
                 err, rc = _mask(e, cfg["token"]), 1
             except KeyboardInterrupt:

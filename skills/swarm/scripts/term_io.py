@@ -155,7 +155,7 @@ class _WindowsBackend:
             if not self.k.ReadConsoleW(self.handle, buf, _READ_CHARS,
                                        ctypes.byref(got), None) or not got.value:
                 return b""
-            text = self.high + buf.value[:got.value]
+            text = self.high + buf[:got.value]
             self.high = ""
             if text and "\ud800" <= text[-1] <= "\udbff":
                 self.high, text = text[-1], text[:-1]

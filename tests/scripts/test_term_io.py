@@ -165,6 +165,12 @@ def test_windows_read_utf8():
         assert raw.read() == b"\xc3\xa9\x1b[D"
 
 
+def test_windows_read_keeps_characters_after_nul():
+    k = FakeKernel32(reads=["a\x00b"])
+    with term_io.RawInput(None, kernel32=k) as raw:
+        assert raw.read() == b"a\x00b"
+
+
 def test_windows_read_eof_and_surrogate_pairs():
     k = FakeKernel32(reads=["\ud83d", "\ude00x", ""])
     with term_io.RawInput(None, kernel32=k) as raw:

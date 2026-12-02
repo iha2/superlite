@@ -1,5 +1,7 @@
 """PanelModel: agent events to tree rows and feed lines."""
 
+import terminal_text
+
 _GREEN, _DIM, _RED, _OFF = "\x1b[32m", "\x1b[2m", "\x1b[31m", "\x1b[0m"
 
 
@@ -34,7 +36,7 @@ class _Agent:
 
 class PanelModel:
     def __init__(self, run: str) -> None:
-        self.run = run
+        self.run = terminal_text.clean(run)
         self._agents: dict[str, _Agent] = {}
         self._main_start: float | None = None
         self._main_end: float | None = None
@@ -57,9 +59,10 @@ class PanelModel:
             if i in self._agents:
                 return None
             parent = event.get("parent")
-            a = _Agent(i, parent if isinstance(parent, str) and parent in self._agents else None,
-                       str(event.get("type") or "agent"), str(event.get("tier") or "?"),
-                       str(event.get("task") or ""), at)
+            a = _Agent(i, parent if isinstance(parent, str) else None,
+                       terminal_text.clean(event.get("type") or "agent"),
+                       terminal_text.clean(event.get("tier") or "?"),
+                       terminal_text.clean(event.get("task") or ""), at)
             a.seq = len(self._agents)
             tk = event.get("tokens")
             a.tokens = tk if isinstance(tk, int) else 0
@@ -97,20 +100,30 @@ class PanelModel:
     def _order(self) -> list[tuple[_Agent, int]]:
         kids: dict[str | None, list[_Agent]] = {}
         for a in self._agents.values():
-            kids.setdefault(a.parent, []).append(a)
+            parent = a.parent if a.parent in self._agents and a.parent != a.id else None
+            kids.setdefault(parent, []).append(a)
         out: list[tuple[_Agent, int]] = []
+        seen = set()
 
         def walk(pid, depth):
             for c in kids.get(pid, []):
+                if c.id in seen:
+                    continue
+                seen.add(c.id)
                 out.append((c, depth))
                 walk(c.id, depth + 1)
 
         walk(None, 1)
+        for a in self._agents.values():
+            if a.id not in seen:
+                seen.add(a.id)
+                out.append((a, 1))
+                walk(a.id, 2)
         return out
 
     @staticmethod
     def _cut(text: str, width: int) -> str:
-        return text[:max(0, width)]
+        return terminal_text.cut(text, width)
 
     def _paint(self, text: str, running: bool, state: str, color: bool) -> str:
         if not color:
