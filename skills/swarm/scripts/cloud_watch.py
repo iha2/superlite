@@ -4,8 +4,12 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
+import signal
 import sys
 import threading
+import time
+import _thread
 from pathlib import Path
 
 _HERE = str(Path(__file__).resolve().parent)
@@ -16,6 +20,10 @@ import cloud_client  # noqa: E402
 import cloud_config  # noqa: E402
 import factory_api  # noqa: E402
 import cloud_stream  # noqa: E402
+import agent_panel  # noqa: E402
+import agent_screen  # noqa: E402
+import line_editor  # noqa: E402
+import term_io  # noqa: E402
 
 TERMINAL = {"done", "failed", "cancelled"}
 _WS = re.compile(r"[\r\n\t]+")
@@ -168,22 +176,166 @@ def main(argv: list[str] | None = None) -> int:
         print("not logged in: run superlite-cli cloud login", file=sys.stderr)
         return 1
     client = cloud_client.Client(cfg["url"], cfg["token"])
+    if _panel_ok(sys.stdin, sys.stdout):
+        return _watch_panel(client, cfg, a)
+    return _watch_plain(client, cfg, a)
+
+
+def _panel_ok(stdin, stdout) -> bool:
+    return term_io.supported(stdin, stdout)
+
+
+def _interrupt(main_ident) -> None:
+    """Wake the main thread even from a blocking socket read: a real signal gives EINTR, interrupt_main does not."""
+    if hasattr(signal, "pthread_kill"):
+        try:
+            signal.pthread_kill(main_ident, signal.SIGINT)
+            return
+        except (OSError, ValueError):
+            pass
+    _thread.interrupt_main()
+
+
+def _mask(e, token: str) -> str:
+    return clean(str(e).replace(token, "***"))
+
+
+def _watch_plain(client, cfg, a) -> int:
     threading.Thread(target=_read_input, args=(client, a.ref), daemon=True).start()
+    model = agent_panel.PanelModel(a.ref)
+    color = use_color()
     terminal = False
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=a.after):
-            line = render(ev)
+            flat = agent_panel.flatten(ev)
+            line = model.apply(flat, time.monotonic(), color) if flat is not None else render(ev)
             if line:
                 print(line, flush=True)
             if _finished(ev, terminal):
                 return 0
             terminal = terminal or _is_terminal(ev)
     except cloud_client.CloudError as e:
-        print(clean(str(e).replace(cfg["token"], "***")), file=sys.stderr)
+        print(_mask(e, cfg["token"]), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 0
     return 0
+
+
+def _feed_event(ev, model, mlock, screen, color) -> None:
+    flat = agent_panel.flatten(ev)
+    if flat is not None:
+        with mlock:
+            line = model.apply(flat, time.monotonic(), color)
+    else:
+        line = render(ev, color)
+    if line:
+        screen.feed(line)
+    if _is_terminal(ev):
+        with mlock:
+            model.finish_all(time.monotonic())
+        screen.redraw(time.monotonic())
+
+
+def _pump(cfg, a, model, mlock, screen, color) -> None:
+    terminal = False
+    for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=a.after):
+        _feed_event(ev, model, mlock, screen, color)
+        if _finished(ev, terminal):
+            break
+        terminal = terminal or _is_terminal(ev)
+
+
+def _watch_panel(client, cfg, a) -> int:
+    out = sys.stdout
+    color = use_color(out)
+    model = agent_panel.PanelModel(a.ref)
+    mlock = threading.Lock()
+    stop = threading.Event()
+    winch = threading.Event()
+
+    def rows(now, width, max_rows):
+        with mlock:
+            return model.rows(now, width, max_rows, color)
+
+    def size():
+        s = shutil.get_terminal_size((80, 24))
+        return s.columns, s.lines
+
+    screen = agent_screen.Screen(out, size, rows)
+
+    def ticker():
+        # the SIGWINCH handler only sets winch; without SIGWINCH the tick polls the size
+        while not stop.is_set():
+            winch.wait(1.0)
+            winch.clear()
+            if not stop.is_set():
+                screen.redraw(time.monotonic())
+
+    def submit(text):
+        try:
+            handle_input(client, a.ref, text)
+            screen.feed("\u2192 sent")
+        except cloud_client.CloudError as e:
+            screen.feed("\u2717 " + _mask(e, cfg["token"]))
+
+    main_ident = threading.main_thread().ident
+
+    def keys(raw):
+        ed = line_editor.LineEditor()
+        while not stop.is_set():
+            data = raw.read()
+            if not data:
+                return
+            dirty = False
+            for act, text in ed.feed(data):
+                if act == "submit":
+                    submit(text)
+                    dirty = True
+                elif act == "exit":
+                    _interrupt(main_ident)
+                    return
+                elif act == "redraw":
+                    dirty = True
+            if dirty:
+                screen.set_input(ed.buf, ed.cur)
+            if b"\x0c" in data:
+                screen.refresh(time.monotonic())
+
+    main_thread = threading.current_thread() is threading.main_thread()
+    saved = {}
+    if main_thread:
+        def _term(*_):
+            raise KeyboardInterrupt
+        saved[signal.SIGTERM] = signal.signal(signal.SIGTERM, _term)
+        if term_io.watches_resize():
+            saved[signal.SIGWINCH] = signal.signal(signal.SIGWINCH, lambda *_: winch.set())
+    err = None
+    rc = 0
+    try:
+        with term_io.RawInput(sys.stdin) as raw:
+            term_io.enable_vt(out)
+            try:
+                screen.start()
+                threading.Thread(target=ticker, daemon=True).start()
+                threading.Thread(target=keys, args=(raw,), daemon=True).start()
+                _pump(cfg, a, model, mlock, screen, color)
+            except cloud_client.CloudError as e:
+                err, rc = _mask(e, cfg["token"]), 1
+            except KeyboardInterrupt:
+                rc = 0
+            finally:
+                stop.set()
+                winch.set()
+                raw.close()
+                screen.close()
+    finally:
+        for sig, old in saved.items():
+            if old is not None:
+                signal.signal(sig, old)
+    if err is not None:
+        print(err, file=sys.stderr)
+    return rc
 
 
 if __name__ == "__main__":

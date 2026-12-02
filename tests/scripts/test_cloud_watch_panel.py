@@ -1,0 +1,289 @@
+import io
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "skills" / "swarm" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import cloud_watch  # noqa: E402
+
+A = "toolu_01CCzTk6ChrKFXqbJGzyq8AH"
+FIXTURE = json.loads((ROOT / "tests" / "fixtures" / "agent_events.json").read_text())
+
+
+def _wire(i, flat):
+    return {"id": i, "kind": "agent", "data": {k: v for k, v in flat.items() if k != "kind"}}
+
+
+class _Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def _plain(monkeypatch, events, tty=False):
+    monkeypatch.setenv("SUPERLITE_WATCH_INLINE", "1")
+    monkeypatch.setenv("NO_COLOR", "1")
+    out = _Tty() if tty else io.StringIO()
+    cfg = {"url": "http://x", "token": "tok"}
+    with mock.patch.object(cloud_watch.cloud_config, "load", return_value=cfg), \
+         mock.patch.object(cloud_watch.cloud_stream, "events", return_value=iter(events)), \
+         mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", out):
+        rc = cloud_watch.main(["login_fix"])
+    return rc, out.getvalue()
+
+
+_DONE = {"id": 9, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}}
+
+
+def test_plain_mode_unchanged_for_stringio_tty(monkeypatch):
+    rc, out = _plain(monkeypatch, [_DONE], tty=True)
+    assert rc == 0 and out == "✓ login_fix done: PR opened\n"
+
+
+def test_plain_agent_lines(monkeypatch):
+    events = [_wire(1, FIXTURE[0]), _wire(2, FIXTURE[2]), _DONE]
+    rc, out = _plain(monkeypatch, events)
+    lines = out.splitlines()
+    assert rc == 0 and len(lines) == 3
+    assert lines[0].startswith("▶ general-purpose (haiku)")
+    assert lines[1].startswith("\u25a0 general-purpose finished")
+    assert lines[2] == "✓ login_fix done: PR opened"
+
+
+def test_panel_ok_matrix(monkeypatch):
+    assert cloud_watch._panel_ok(io.StringIO(), _Tty()) is False
+    if os.name == "nt":
+        return
+    import pty
+    master, slave = pty.openpty()
+    try:
+        with os.fdopen(os.dup(slave), "r") as si, os.fdopen(os.dup(slave), "w") as so:
+            monkeypatch.setenv("TERM", "xterm-256color")
+            assert cloud_watch._panel_ok(si, so) is True
+            monkeypatch.setenv("NO_COLOR", "1")
+            assert cloud_watch._panel_ok(si, so) is True
+            monkeypatch.setenv("TERM", "dumb")
+            assert cloud_watch._panel_ok(si, so) is False
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+_DRIVER = r'''
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, SCRIPTS)
+import cloud_watch, cloud_client
+calls = Path(os.environ["CALLS"])
+scenario = os.environ["SCENARIO"]
+fixture = json.load(open(os.environ["FIXTURE"]))
+wire = lambda i, f: {"id": i, "kind": "agent", "data": {k: v for k, v in f.items() if k != "kind"}}
+done = {"id": 9, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}}
+
+class Client:
+    def __init__(self, url, token): pass
+    def _log(self, *a):
+        with open(calls, "a") as f: f.write(json.dumps(a) + "\n")
+    def nudge(self, ref, text): self._log("nudge", ref, text)
+    def respond(self, ref, what): self._log("respond", ref, what)
+    def cancel(self, ref): self._log("cancel", ref)
+
+def events(url, token, ref, after=0):
+    if scenario == "done":
+        yield wire(1, fixture[0]); yield wire(2, fixture[2]); yield done
+    elif scenario == "input":
+        yield wire(1, fixture[0])
+        end = time.time() + 15
+        while time.time() < end and (not calls.exists() or len(calls.read_text().splitlines()) < 2):
+            time.sleep(0.05)
+        yield done
+    elif scenario == "block":
+        yield wire(1, fixture[0])
+        time.sleep(30)
+    elif scenario == "error":
+        raise cloud_client.CloudError("boom tok-secret")
+
+cloud_watch.cloud_config.load = lambda: {"url": "http://x", "token": "tok-secret"}
+cloud_watch.cloud_client.Client = Client
+cloud_watch.cloud_stream.events = events
+sys.exit(cloud_watch.main(["login_fix"]))
+'''
+
+
+def _same_mode(before, after):
+    """Terminal modes match; macOS sets the benign NOKERNINFO lflag bit itself after raw input."""
+    nokerninfo = 0x20000000
+    b, a = list(before), list(after)
+    b[3] &= ~nokerninfo
+    a[3] &= ~nokerninfo
+    return b == a
+
+
+def _run_pty(scenario, tmp_path, script=None, timeout=20):
+    import pty
+    import termios
+    master, slave = pty.openpty()
+    before = termios.tcgetattr(slave)
+    env = {**os.environ, "TERM": "xterm-256color", "SCENARIO": scenario, "FIXTURE": str(ROOT / "tests/fixtures/agent_events.json"),
+           "CALLS": str(tmp_path / "calls"), "SUPERLITE_WATCH_INLINE": "1", "COLUMNS": "80", "LINES": "24"}
+    env.pop("NO_COLOR", None)
+    code = f"SCRIPTS = {str(SCRIPTS)!r}\n" + _DRIVER
+    proc = subprocess.Popen([sys.executable, "-c", code], stdin=slave, stdout=slave, stderr=slave, env=env,
+                            close_fds=True, start_new_session=True)
+    buf = b""
+    deadline = time.time() + timeout
+
+    def pump(wait=0.05):
+        nonlocal buf
+        r, _, _ = select.select([master], [], [], wait)
+        if r:
+            try:
+                buf += os.read(master, 65536)
+            except OSError:
+                pass
+
+    try:
+        if script:
+            script(master, lambda: buf, pump, deadline)
+        while proc.poll() is None and time.time() < deadline:
+            pump()
+        rc = proc.poll()
+        for _ in range(5):
+            pump(0.05)
+        after = termios.tcgetattr(slave)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+        os.close(slave)
+    assert rc is not None, buf
+    return rc, buf.decode("utf-8", "replace"), _same_mode(before, after)
+
+
+def _wait_for(needle, get, pump, deadline):
+    n = needle.encode()
+    while n not in get() and time.time() < deadline:
+        pump()
+    assert n in get()
+
+
+posix = pytest.mark.skipif(os.name == "nt", reason="pty tests are POSIX only")
+
+
+@posix
+def test_panel_mode_in_pty(tmp_path):
+    rc, out, restored = _run_pty("done", tmp_path)
+    assert rc == 0 and restored
+    assert "\x1b[1;" in out and "agents ·" in out
+    assert "✓ login_fix done" in out
+    tail = out[out.rindex("\x1b[r"):]
+    assert tail.startswith("\x1b[r\x1b[?25h") and len(tail) < 30
+
+
+@posix
+def test_panel_input_submits(tmp_path):
+    def script(master, get, pump, deadline):
+        _wait_for("\x1b[1;", get, pump, deadline)
+        os.write(master, b"hello\r")
+        _wait_for("sent", get, pump, deadline)
+        os.write(master, b"/approve\r")
+    rc, out, restored = _run_pty("input", tmp_path, script)
+    calls = [json.loads(x) for x in (tmp_path / "calls").read_text().splitlines()]
+    assert rc == 0 and restored
+    assert calls == [["nudge", "login_fix", "hello"], ["respond", "login_fix", "approve"]]
+
+
+@posix
+def test_ctrl_c_exits_cleanly(tmp_path):
+    def script(master, get, pump, deadline):
+        _wait_for("agents ·", get, pump, deadline)
+        os.write(master, b"\x03")
+    rc, out, restored = _run_pty("block", tmp_path, script)
+    assert rc == 0 and restored and "\x1b[r" in out
+
+
+@posix
+def test_cloud_error_masks_token_in_panel_mode(tmp_path):
+    rc, out, restored = _run_pty("error", tmp_path)
+    assert rc == 1 and restored
+    assert "tok-secret" not in out and "boom ***" in out
+
+
+@posix
+def test_interrupt_wakes_blocking_socket_read():
+    import socket
+    import threading
+    a, b = socket.socketpair()
+    a.settimeout(10)
+    t = time.time()
+    threading.Timer(0.3, cloud_watch._interrupt, (threading.main_thread().ident,)).start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            a.recv(1)
+    finally:
+        a.close()
+        b.close()
+    assert time.time() - t < 5
+
+
+def _fakes(order):
+    class Scr:
+        def __init__(self, *a): pass
+        def start(self): order.append("start")
+        def feed(self, line): pass
+        def redraw(self, now): pass
+        def set_input(self, *a): pass
+        def refresh(self, now): pass
+        def close(self): order.append("screen.close")
+
+    class Raw:
+        def __init__(self, stdin): pass
+        def __enter__(self): return self
+        def __exit__(self, *e): order.append("raw.exit"); return False
+        def close(self): pass
+        def read(self): return b""
+
+    return Scr, Raw
+
+
+@pytest.mark.parametrize("how", ["end", "cloud", "interrupt", "boom"])
+def test_restore_order_on_every_exit(monkeypatch, how):
+    import signal
+    order = []
+    Scr, Raw = _fakes(order)
+
+    def events(*a, **k):
+        if how == "cloud":
+            raise cloud_watch.cloud_client.CloudError("x tok")
+        if how == "interrupt":
+            raise KeyboardInterrupt
+        if how == "boom":
+            raise RuntimeError("reader")
+        yield _wire(1, FIXTURE[0])
+
+    monkeypatch.setattr(cloud_watch.agent_screen, "Screen", Scr)
+    monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
+    monkeypatch.setattr(cloud_watch.term_io, "enable_vt", lambda o: order.append("vt"))
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    monkeypatch.setenv("NO_COLOR", "1")
+    before = signal.getsignal(signal.SIGTERM)
+    cfg = {"url": "http://x", "token": "tok"}
+    a = mock.Mock(ref="login_fix", after=0)
+    with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stdin", io.StringIO("")):
+        if how == "boom":
+            with pytest.raises(RuntimeError):
+                cloud_watch._watch_panel(mock.Mock(), cfg, a)
+        else:
+            rc = cloud_watch._watch_panel(mock.Mock(), cfg, a)
+            assert rc == (1 if how == "cloud" else 0)
+    assert order[-2:] == ["screen.close", "raw.exit"]
+    assert signal.getsignal(signal.SIGTERM) is before
