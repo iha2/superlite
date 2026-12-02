@@ -274,6 +274,38 @@ def test_pump_replays_terminal_status_without_feed(monkeypatch):
     screen.feed.assert_called_once_with("✓ result: ok")
 
 
+@pytest.mark.parametrize("live", [False, True])
+def test_replay_redraws_completed_tree_before_live_event_or_exit(monkeypatch, live):
+    history = [
+        _wire(1, FIXTURE[0]),
+        _wire(2, {**FIXTURE[0], "state": "done", "tokens": 456}),
+        {**_DONE, "id": 3},
+    ]
+    if live:
+        history.append({"id": 4, "kind": "text", "data": {"text": "later"}})
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    out = io.StringIO()
+
+    class Raw:
+        def __init__(self, stdin): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def close(self): pass
+        def read(self): return b""
+
+    monkeypatch.setattr(cloud_watch.term_io, "RawInput", Raw)
+    monkeypatch.setattr(cloud_watch.shutil, "get_terminal_size", lambda *a: os.terminal_size((100, 24)))
+    with mock.patch("sys.stdout", out):
+        assert cloud_watch._watch_panel(mock.Mock(), {"url": "x", "token": "t"},
+                                        mock.Mock(ref="r", after=3)) == 0
+    output = out.getvalue()
+    replayed = output[output.index("\x1b[1;") + 1:output.rindex("\x1b[r")]
+    assert "0 running · 456 tokens" in replayed
+    assert "general-purpose (haiku)" in replayed
+    if live:
+        assert replayed.index("456 tokens") < replayed.index("later")
+
+
 def test_pump_uses_event_timestamps_for_replay_and_live_completion(monkeypatch):
     import threading
     monkeypatch.setattr(cloud_watch.time, "time", lambda: 1700001000.0)

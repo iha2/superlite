@@ -140,6 +140,80 @@ def test_supported_windows_matrix(monkeypatch):
     assert term_io.supported(io.StringIO(), tty, kernel32=FakeKernel32()) is False
 
 
+def test_windows_probe_restores_output_mode(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    k = FakeKernel32()
+    before = k.modes.copy()
+    assert term_io.supported(Tty(0), Tty(0), kernel32=k)
+    assert k.modes == before
+    assert (k.OUT, before[k.OUT] | term_io.ENABLE_VIRTUAL_TERMINAL_PROCESSING) in k.sets
+
+
+@pytest.mark.parametrize("operation", ["probe", "panel"])
+@pytest.mark.parametrize("failure", ["false", "interrupt"])
+def test_windows_vt_setup_failure_restores_output(monkeypatch, operation, failure):
+    monkeypatch.setenv("TERM", "xterm")
+    k = FakeKernel32()
+    before = k.modes.copy()
+
+    def fail_enable(stdout, kernel32):
+        kernel32.SetConsoleMode(k.OUT, before[k.OUT] | term_io.ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+        return False
+
+    monkeypatch.setattr(term_io, "enable_vt", fail_enable)
+    if operation == "probe":
+        if failure == "interrupt":
+            with pytest.raises(KeyboardInterrupt):
+                term_io.supported(Tty(0), Tty(0), kernel32=k)
+        else:
+            assert not term_io.supported(Tty(0), Tty(0), kernel32=k)
+    else:
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else OSError):
+            with term_io.VTOutput(Tty(0), kernel32=k):
+                pytest.fail("VT setup unexpectedly succeeded")
+    assert k.modes == before
+
+
+@pytest.mark.parametrize("how", ["end", "cloud", "interrupt", "setup"])
+def test_panel_restores_windows_modes_on_exit(monkeypatch, how):
+    import cloud_watch
+    from unittest import mock
+
+    k = FakeKernel32()
+    before = k.modes.copy()
+    monkeypatch.setattr(term_io, "_is_windows", lambda: True)
+    monkeypatch.setattr(term_io, "_real_kernel32", lambda: k)
+    monkeypatch.setattr(cloud_watch.shutil, "get_terminal_size", lambda *a: os.terminal_size((80, 24)))
+
+    def events(*args, **kwargs):
+        if how == "cloud":
+            raise cloud_watch.cloud_client.CloudError("failure")
+        if how == "interrupt":
+            raise KeyboardInterrupt
+        return iter(())
+
+    def fail_start(screen):
+        raise RuntimeError("setup")
+
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    if how == "setup":
+        monkeypatch.setattr(cloud_watch.agent_screen.Screen, "start", fail_start)
+    with mock.patch("sys.stdin", Tty(0)), mock.patch("sys.stdout", io.StringIO()):
+        if how == "setup":
+            with pytest.raises(RuntimeError, match="setup"):
+                cloud_watch._watch_panel(mock.Mock(), {"url": "x", "token": "t"},
+                                         mock.Mock(ref="r", after=0))
+        else:
+            rc = cloud_watch._watch_panel(mock.Mock(), {"url": "x", "token": "t"},
+                                          mock.Mock(ref="r", after=0))
+            assert rc == (1 if how == "cloud" else 0)
+    assert k.modes == before
+    assert any(handle == k.OUT and mode & term_io.ENABLE_VIRTUAL_TERMINAL_PROCESSING
+               for handle, mode in k.sets)
+
+
 def test_windows_backend_with_fake_kernel32():
     k = FakeKernel32()
     assert term_io.enable_vt(None, kernel32=k) is True

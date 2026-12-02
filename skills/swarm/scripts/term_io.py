@@ -83,7 +83,13 @@ def supported(stdin, stdout, kernel32=None):
         for std in (STD_INPUT_HANDLE, STD_OUTPUT_HANDLE):
             if _console_mode(k, k.GetStdHandle(std)) is None:
                 return False
-        return enable_vt(stdout, k)
+        handle = k.GetStdHandle(STD_OUTPUT_HANDLE)
+        mode = _console_mode(k, handle)
+        try:
+            return enable_vt(stdout, k)
+        finally:
+            if mode is not None:
+                k.SetConsoleMode(handle, mode)
     if not os.environ.get("TERM"):
         return False
     try:
@@ -92,6 +98,36 @@ def supported(stdin, stdout, kernel32=None):
     except (ImportError, OSError, ValueError, AttributeError):
         return False
     return True
+
+
+class VTOutput:
+    """Enable VT output for a panel and restore the original console mode."""
+
+    def __init__(self, stdout, kernel32=None):
+        self.stdout = stdout
+        self.k = kernel32 or (_real_kernel32() if _is_windows() else None)
+        self.handle = self.k.GetStdHandle(STD_OUTPUT_HANDLE) if self.k else None
+        self.saved = None
+
+    def __enter__(self):
+        if self.k:
+            self.saved = _console_mode(self.k, self.handle)
+        entered = False
+        try:
+            enabled = enable_vt(self.stdout, self.k) if self.k else enable_vt(self.stdout)
+            if enabled is False:
+                raise OSError("cannot enable VT output")
+            entered = True
+        finally:
+            if not entered:
+                self.__exit__()
+        return self
+
+    def __exit__(self, *exc):
+        if self.k and self.saved is not None:
+            self.k.SetConsoleMode(self.handle, self.saved)
+            self.saved = None
+        return False
 
 
 class _PosixBackend:

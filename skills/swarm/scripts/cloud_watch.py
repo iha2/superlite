@@ -256,16 +256,22 @@ def _replay(ev, model, mlock, color, offset=None):
 def _pump(cfg, a, model, mlock, screen, color, stop=None) -> None:
     terminal = False
     offset = time.monotonic() - time.time()
+    replaying = a.after > 0
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
         if stop is not None and stop.is_set():
             return
         if a.after > 0 and ev.get("id", 0) <= a.after:
             _replay(ev, model, mlock, color, offset)
             continue
+        if replaying:
+            screen.redraw(time.monotonic())
+            replaying = False
         _feed_event(ev, model, mlock, screen, color, offset)
         if _finished(ev, terminal):
             break
         terminal = terminal or _is_terminal(ev)
+    if replaying and (stop is None or not stop.is_set()):
+        screen.redraw(time.monotonic())
 
 
 def _pump_main(cfg, a, model, mlock, screen, color, stop, errors):
@@ -358,8 +364,7 @@ def _watch_panel(client, cfg, a) -> int:
     err = None
     rc = 0
     try:
-        with term_io.RawInput(sys.stdin) as raw:
-            term_io.enable_vt(out)
+        with term_io.RawInput(sys.stdin) as raw, term_io.VTOutput(out):
             try:
                 screen.start()
                 threading.Thread(target=ticker, daemon=True).start()
