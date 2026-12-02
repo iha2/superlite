@@ -230,14 +230,16 @@ def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
     flat = agent_panel.flatten(ev)
     if flat is not None:
         with mlock:
-            line = model.apply(flat, _event_time(ev, offset), color)
+            at = _event_time(ev, offset)
+            line = model.apply(flat, time.monotonic() if at is None else at, color)
     else:
         line = render(ev, color)
     if line:
         screen.feed(line)
     if _is_terminal(ev):
         with mlock:
-            model.finish_all(_event_time(ev, offset))
+            at = _event_time(ev, offset)
+            model.finish_all(time.monotonic() if at is None else at)
         screen.redraw(time.monotonic())
 
 

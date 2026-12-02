@@ -309,7 +309,7 @@ def test_opening_late_uses_timestamps_for_live_events_and_terminal_status(monkey
     assert all("10:00" in row for row in rows[1:])
 
 
-def test_missing_finish_time_stays_unknown(monkeypatch):
+def test_missing_live_finish_time_uses_monotonic(monkeypatch):
     import threading
     model = cloud_watch.agent_panel.PanelModel("r")
     lock = threading.Lock()
@@ -317,7 +317,59 @@ def test_missing_finish_time_stays_unknown(monkeypatch):
     monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 1000.0)
     cloud_watch._feed_event({**_wire(1, FIXTURE[0]), "at": 1700000000}, model, lock, mock.Mock(), False)
     cloud_watch._feed_event(_wire(2, {**FIXTURE[0], "state": "done"}), model, lock, mock.Mock(), False)
-    assert "?:??" in model.rows(1000, 100, 10, False)[2]
+    assert "16:40" in model.rows(1000, 100, 10, False)[2]
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_pump_untimed_live_agents_tick_and_replayed_agents_remain_unknown(monkeypatch, after):
+    import threading
+    clock = [0.0]
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: clock[0])
+    history = [_wire(1, FIXTURE[0]), _wire(2, {**FIXTURE[0], "id": "live"})]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(history))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    screen = mock.Mock()
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=after),
+                      model, threading.Lock(), screen, False)
+    clock[0] = 5.0
+    rows = model.rows(clock[0], 100, 10, False)
+    expected = "?:??" if after else "0:05"
+    assert all(expected in row for row in (rows[1], rows[2]))
+    assert "0:05" in rows[3]
+    assert screen.feed.call_count == 2 - after
+
+
+@pytest.mark.parametrize("at", ["bad", None])
+def test_pump_invalid_live_timestamp_uses_monotonic(monkeypatch, at):
+    import threading
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 10.0)
+    event = {**_wire(1, FIXTURE[0]), "at": at}
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter([event]))
+    model = cloud_watch.agent_panel.PanelModel("r")
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=0),
+                      model, threading.Lock(), mock.Mock(), False)
+    assert "0:05" in model.rows(15, 100, 10, False)[2]
+
+
+@pytest.mark.parametrize("ending", ["agent", "status"])
+def test_pump_untimed_live_completion_freezes_clock(monkeypatch, ending):
+    import threading
+    clock = [0.0]
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: clock[0])
+
+    def events(*args, **kwargs):
+        yield _wire(1, FIXTURE[0])
+        clock[0] = 5.0
+        yield (_wire(2, {**FIXTURE[0], "state": "done"}) if ending == "agent"
+               else {**_DONE, "id": 2})
+
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", events)
+    model = cloud_watch.agent_panel.PanelModel("r")
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=0),
+                      model, threading.Lock(), mock.Mock(), False)
+    assert "0:05" in model.rows(20, 100, 10, False)[2]
+    if ending == "status":
+        assert "0:05" in model.rows(20, 100, 10, False)[1]
 
 
 def test_pump_uses_one_clock_anchor_when_wall_clock_changes(monkeypatch):
