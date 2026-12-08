@@ -130,6 +130,7 @@ def test_routes():
         (lambda c: c.nudge("r", "x"), "POST", "/api/runs/r/nudge"),
         (lambda c: c.respond("r", "x"), "POST", "/api/tasks/r/respond"),
         (lambda c: c.cancel("r"), "POST", "/api/tasks/r/cancel"),
+        (lambda c: c.events("r"), "GET", "/api/tasks/r/events"),
     ]
     for fn, method, path in cases:
         _, req = call(fn, Resp({}, 202 if "nudge" in path else 200))
