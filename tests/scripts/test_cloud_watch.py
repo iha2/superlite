@@ -233,7 +233,7 @@ def test_resume_after_question_answers(capsys):
          mock.patch.object(cloud_watch.cloud_stream, "events", side_effect=events), \
          mock.patch("sys.stdin", io.StringIO("")):
         assert cloud_watch.main(["login_fix", "--after", "42"]) == 0
-    assert seen == [42]
+    assert seen == [0]  # --after replays from the start to rebuild the agent list, printing nothing before 42
     client.task.assert_called_once_with("login_fix")
     client.respond.assert_called_once_with("login_fix", "web")
     assert not client.nudge.called

@@ -94,6 +94,7 @@ A read-only view, offered when you approve the plan (reply `approve map`), or op
 
 - `/superlite:agents` opens the **agent map** in Claude Desktop: a tree from the main session down, each agent under the one that spawned it, green while it runs, red if it was aborted or blocked, grey when done. Each node shows its tier, time, tokens and tasks (✓ once checkpointed); click a row for its details and its ledger lines. It needs the `claude-agent-map` mod: `/plugin install claude-agent-map@superlite-dev`.
 - Without the mod (a terminal session, another harness), `/superlite:tail` prints the same run as a **live feed**: every agent start and finish from `metrics.jsonl` and every ledger line from `progress.md` (`superlite-cli tail --dir .superlite`).
+- `/superlite:watch <ref>`: opens a watch pane on a cloud run. On a real terminal the feed scrolls at the top, a pinned agent tree shows each agent's tier, task, clock and tokens (green running, grey done, red failed), and an input line at the bottom sends nudges, `/approve` and `/cancel`. With no tty or a dumb terminal it prints plain lines. Works on macOS, Linux and Windows.
 
 ---
 
