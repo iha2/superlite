@@ -254,3 +254,18 @@ def test_row_truncation_uses_display_cells():
     for row in m.rows(1, 24, 10, False):
         assert terminal_text.width(row) <= 24
     assert m._cut("a界e\u0301z", 4) == "a界e\u0301"
+
+
+def test_mark_starts_the_coordinator_clock_before_any_subagent():
+    m = PanelModel("r")
+    m.mark(100.0)
+    assert "main  0:05" in m.rows(105.0, 100, 10, False)[1]
+    m.apply({"kind": "agent", "id": "a", "state": "start", "type": "implementer"}, 200.0)
+    assert "main  2:00" in m.rows(220.0, 100, 10, False)[1]  # a later agent does not restart it
+
+
+def test_mark_without_a_time_shows_unknown():
+    m = PanelModel("r")
+    m.mark(None)
+    m.mark(50.0)  # only the first event sets the start
+    assert "main  ?:??" in m.rows(60.0, 100, 10, False)[1]

@@ -205,23 +205,27 @@ def _stderr(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
-def _answer(client, ref: str, text: str, state: WatchState | None = None, say=_stderr) -> None:
-    """Send an answer. The server no longer waiting (409): keep the text as a nudge. Any other failure: the run
-    may still wait, so the wait stays open and the answer can be typed again."""
+def _answer(client, ref: str, text: str, state: WatchState | None = None, say=_stderr) -> str:
+    """Send an answer; return "respond", "nudge" or "failed". The server no longer waiting (409): keep the text
+    as a nudge. Any other failure: the run may still wait, so the wait stays open and the answer can be typed
+    again."""
     try:
         client.respond(ref, text)
+        return "respond"
     except cloud_client.CloudError as e:
         if getattr(e, "status", None) == 409:
             say(clean(e) + " (sent as a nudge)")
             client.nudge(ref, text)
-            return
+            return "nudge"
         if state is not None:
             state.restore()
         say(clean(e) + " (answer not sent: type it again)")
+        return "failed"
 
 
 def handle_input(client, ref: str, line: str, state: WatchState | None = None, say=_stderr) -> str | None:
-    """Send one typed line; return what was done: "approve", "cancel", "respond", "nudge", "hold" or None."""
+    """Send one typed line; return what was done: "approve", "cancel", "respond", "nudge", "hold", "failed"
+    (not sent) or None."""
     text = line.strip()
     if not text:
         return None
@@ -236,8 +240,8 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None, s
         return "nudge"
     action = state.route(text)
     if action == "respond":
-        _answer(client, ref, text, state, say)
-    elif action == "nudge":
+        return _answer(client, ref, text, state, say)
+    if action == "nudge":
         client.nudge(ref, text)
     else:
         say("\u00b7 answer held until the run waits for it")
@@ -387,6 +391,9 @@ def _event_time(ev, offset=None):
 
 def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
     flat = agent_panel.flatten(ev)
+    at = _event_time(ev, offset)
+    with mlock:
+        model.mark(time.monotonic() if at is None else at)
     if flat is not None:
         with mlock:
             at = _event_time(ev, offset)
@@ -404,6 +411,8 @@ def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
 
 def _replay(ev, model, mlock, color, offset=None):
     flat = agent_panel.flatten(ev)
+    with mlock:
+        model.mark(_event_time(ev, offset))  # no time on a replayed event: the clock shows ?:??
     if flat is not None or _is_terminal(ev):
         with mlock:
             if flat is not None:
@@ -481,7 +490,7 @@ def _watch_panel(client, cfg, a) -> int:
 
     def submit(text):
         try:
-            if handle_input(client, a.ref, text, state, screen.feed) != "hold":
+            if handle_input(client, a.ref, text, state, screen.feed) not in ("hold", "failed"):
                 screen.feed("\u2192 sent")
         except cloud_client.CloudError as e:
             screen.feed("\u2717 " + _mask(e, cfg["token"]))

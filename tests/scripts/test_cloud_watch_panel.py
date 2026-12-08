@@ -666,3 +666,26 @@ def test_panel_messages_go_to_the_screen_not_stderr(capsys):
     cloud_watch.handle_input(client, "r", "web", state, screen.feed)
     assert "type it again" in screen.feed.call_args.args[0]
     assert capsys.readouterr().err == ""
+
+
+def test_feed_event_starts_main_clock_on_any_event(monkeypatch):
+    import threading
+    model, screen = cloud_watch.agent_panel.PanelModel("r"), mock.Mock()
+    monkeypatch.setattr(cloud_watch.time, "monotonic", lambda: 1000.0)
+    cloud_watch._feed_event({"id": 1, "kind": "text", "data": {"text": "planning"}}, model, threading.Lock(),
+                            screen, False)
+    assert "main  0:07" in model.rows(1007.0, 100, 10, False)[1]
+
+
+def test_failed_answer_is_not_acknowledged():
+    client, screen, state = mock.Mock(), mock.Mock(), cloud_watch.WatchState()
+    client.respond.side_effect = cloud_watch.cloud_client.CloudError("r: cloud unreachable")
+    state.seed({"status": "waiting", "waiting_on": "question"})
+    assert cloud_watch.handle_input(client, "r", "web", state, screen.feed) == "failed"
+    client.respond.side_effect = None
+    assert cloud_watch.handle_input(client, "r", "web", state, screen.feed) == "respond"
+    e409 = cloud_watch.cloud_client.CloudError("r: respond needs waiting")
+    e409.status = 409
+    client.respond.side_effect = e409
+    state.seed({"status": "waiting", "waiting_on": "question"})
+    assert cloud_watch.handle_input(client, "r", "late", state, screen.feed) == "nudge"

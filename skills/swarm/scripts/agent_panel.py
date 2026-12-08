@@ -102,6 +102,12 @@ class PanelModel:
         self._end_seq += 1
         agent.state, agent.end, agent.end_seq = state, at, self._end_seq
 
+    def mark(self, at: float | None) -> None:
+        """Any run event: the coordinator is running from the first one, even before a subagent starts."""
+        if not self._main_seen:
+            self._main_start = at
+            self._main_seen = True
+
     def finish_all(self, at: float | None) -> None:
         for a in self._agents.values():
             if a.state == "running":
