@@ -267,7 +267,7 @@ def _start_state(client, ref: str, state: WatchState) -> None:
     try:
         state.seed(client.task(ref))
     except cloud_client.CloudError:
-        pass  # the stream below still reports the run's state
+        state.history_until = 0  # no snapshot to stand in for history: let the replay set the wait
 
 
 def _read_input(client, ref: str, state: WatchState | None = None) -> None:

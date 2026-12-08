@@ -286,6 +286,18 @@ def test_start_state_marks_history_then_seeds():
     assert s2.history_until == 0 and s2.route("a") == "nudge"
 
 
+def test_failed_task_lookup_drops_the_history_marker():
+    # events listed but the run lookup failed: without a snapshot, the replayed question must still open the wait
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    c.events.return_value = [{"id": 3}, {"id": 4}]
+    c.task.side_effect = _err("login_fix: HTTP 502", 502)
+    cloud_watch._start_state(c, "login_fix", s)
+    assert s.history_until == 0
+    s.observe({"id": 3, **_q()})
+    s.observe({"id": 4, **_status("waiting")})
+    assert s.route("web") == "respond"
+
+
 def _run(evts, capsys):
     cfg = {"url": "http://x", "token": "tok"}
     with mock.patch.object(cloud_watch.cloud_config, "load", return_value=cfg), \
