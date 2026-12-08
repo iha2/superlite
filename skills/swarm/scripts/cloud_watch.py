@@ -124,25 +124,60 @@ def render(event: dict, color: bool | None = None) -> str | None:
 
 
 class WatchState:
-    """What the run waits on: written by the event loop (observe), read by the input thread (get)."""
+    """What the run waits on: written by the event loop (observe), read by the input thread (route).
+
+    The worker emits a `question` event before it moves the run to `waiting`, and the server rejects an answer
+    until then. A plain line typed in that gap is held and sent once the `waiting` status arrives."""
 
     def __init__(self) -> None:
         self.locked = threading.Lock()
         self.waiting_on: str | None = None
+        self.confirmed = False  # the run's status is `waiting` for what waiting_on names
+        self.pending: list[str] = []
 
-    def observe(self, event) -> None:
-        if not isinstance(event, dict):
+    def seed(self, task) -> None:
+        """Start from the run's current state, so a cursor past the question still answers it."""
+        if not isinstance(task, dict) or task.get("status") != "waiting":
             return
+        on = task.get("waiting_on")
+        with self.locked:
+            if on in ("question", "plan"):
+                self.waiting_on, self.confirmed = on, True
+
+    def observe(self, event) -> list[tuple[str, str]]:
+        """Track the wait; return held answers to send now as ("respond" | "nudge", text)."""
+        if not isinstance(event, dict):
+            return []
         d = event.get("data")
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
             if kind == "question":
-                self.waiting_on = "question"
+                self.waiting_on, self.confirmed = "question", False
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
-                self.waiting_on = "plan"
-            elif kind == "status" and d.get("to") != "waiting":
-                self.waiting_on = None
+                self.waiting_on, self.confirmed = "plan", False
+            elif kind == "status" and d.get("to") == "waiting":
+                self.confirmed = True
+                if self.waiting_on == "question":
+                    return self._flush("respond")
+            elif kind == "status":
+                self.waiting_on, self.confirmed = None, False
+                return self._flush("nudge")  # the wait never came: keep the text as a nudge
+        return []
+
+    def _flush(self, action: str) -> list[tuple[str, str]]:
+        out, self.pending = [(action, t) for t in self.pending], []
+        return out
+
+    def route(self, text: str) -> str:
+        """"respond", "hold" (kept until the run waits) or "nudge" for a plain line."""
+        with self.locked:
+            if self.waiting_on != "question":
+                return "nudge"
+            if self.confirmed:
+                return "respond"
+            self.pending.append(text)
+            return "hold"
 
     def get(self) -> str | None:
         with self.locked:
@@ -157,10 +192,24 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None) -
         client.respond(ref, "approve")
     elif text == "/cancel":
         client.cancel(ref)
-    elif state is not None and state.get() == "question":
-        client.respond(ref, text)
-    else:
+    elif state is None:
         client.nudge(ref, text)
+    else:
+        action = state.route(text)
+        if action == "respond":
+            client.respond(ref, text)
+        elif action == "nudge":
+            client.nudge(ref, text)
+        else:
+            print("\u00b7 answer held until the run waits for it", file=sys.stderr, flush=True)
+
+
+def _send(client, ref: str, actions) -> None:
+    for action, text in actions:
+        try:
+            (client.respond if action == "respond" else client.nudge)(ref, text)
+        except cloud_client.CloudError as e:
+            print(clean(e), file=sys.stderr, flush=True)
 
 
 def _read_input(client, ref: str, state: WatchState | None = None) -> None:
@@ -201,14 +250,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     client = cloud_client.Client(cfg["url"], cfg["token"])
     state = WatchState()
+    try:
+        state.seed(client.task(a.ref))
+    except cloud_client.CloudError:
+        pass  # the stream below still reports the run's state
     threading.Thread(target=_read_input, args=(client, a.ref, state), daemon=True).start()
     terminal = False
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=a.after):
-            state.observe(ev)
+            held = state.observe(ev)
             line = render(ev)
             if line:
                 print(line, flush=True)
+            _send(client, a.ref, held)
             if _finished(ev, terminal):
                 return 0
             terminal = terminal or _is_terminal(ev)

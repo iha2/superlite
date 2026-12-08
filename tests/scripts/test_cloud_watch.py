@@ -16,6 +16,14 @@ def _stream_inline(monkeypatch):
     monkeypatch.setenv("SUPERLITE_WATCH_INLINE", "1")
 
 
+@pytest.fixture(autouse=True)
+def _no_task_lookup(monkeypatch):
+    """main() seeds its state from GET /api/tasks/{ref}; keep tests off the network (a lookup error is tolerated)."""
+    def task(self, ref):
+        raise cloud_watch.cloud_client.CloudError("cloud unreachable: http://x")
+    monkeypatch.setattr(cloud_watch.cloud_client.Client, "task", task)
+
+
 def test_render_examples():
     assert R({"id": 4, "kind": "nudge", "data": {"text": "nudge from chris", "run": "login_fix"}}) == "\u00bb nudge: nudge from chris"
     assert R({"id": 9, "kind": "rename", "data": {"from": "login_fix", "to": "login_fix_3", "why": "branch taken on origin"}}) == "renamed login_fix to login_fix_3: branch taken on origin"
@@ -102,6 +110,81 @@ def test_approve_unchanged():
     c.cancel.assert_called_once_with("r")
     cloud_watch.handle_input(c, "r", "   ", s)
     assert c.respond.call_count == 1 and c.nudge.call_count == 1
+
+
+def test_answer_in_question_gap_is_held_then_sent():
+    # the worker emits the question before the run reaches `waiting`; respond is rejected until then
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.observe(_q())
+    cloud_watch.handle_input(c, "login_fix", "web", s)
+    assert not (c.respond.called or c.nudge.called)
+    held = s.observe(_status("waiting"))
+    assert held == [("respond", "web")]
+    cloud_watch._send(c, "login_fix", held)
+    c.respond.assert_called_once_with("login_fix", "web")
+    cloud_watch.handle_input(c, "login_fix", "more", s)
+    assert c.respond.call_args_list[-1].args == ("login_fix", "more")
+    assert not c.nudge.called
+
+
+def test_held_answer_becomes_nudge_when_no_wait_follows():
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.observe(_q())
+    cloud_watch.handle_input(c, "login_fix", "web", s)
+    assert s.observe(_status("running")) == [("nudge", "web")]
+    assert s.observe(_status("waiting")) == []
+
+
+def test_send_reports_errors_and_continues(capsys):
+    c = mock.Mock()
+    c.respond.side_effect = cloud_watch.cloud_client.CloudError("login_fix: respond needs waiting")
+    cloud_watch._send(c, "login_fix", [("respond", "a"), ("nudge", "b")])
+    c.nudge.assert_called_once_with("login_fix", "b")
+    assert "respond needs waiting" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("task, want", [
+    ({"status": "waiting", "waiting_on": "question"}, "respond"),
+    ({"status": "waiting", "waiting_on": "plan"}, "nudge"),
+    ({"status": "running", "waiting_on": None}, "nudge"),
+    ({}, "nudge"),
+    (None, "nudge"),
+])
+def test_seed_from_task(task, want):
+    s = cloud_watch.WatchState()
+    s.seed(task)
+    assert s.route("web") == want
+
+
+def test_resume_after_question_answers(capsys):
+    # --after past the question and its waiting status: the stream replays neither, the task lookup does
+    cfg = {"url": "http://x", "token": "tok"}
+    client = mock.Mock()
+    client.task.return_value = {"name": "login_fix", "status": "waiting", "waiting_on": "question"}
+    seen = []
+
+    def events(*a, **k):
+        seen.append(k.get("after"))
+        cloud_watch.handle_input(client, "login_fix", "web", state_ref[0])
+        yield {"kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}}
+
+    state_ref = []
+    real = cloud_watch.WatchState
+
+    def make():
+        state_ref.append(real())
+        return state_ref[0]
+
+    with mock.patch.object(cloud_watch.cloud_config, "load", return_value=cfg), \
+         mock.patch.object(cloud_watch.cloud_client, "Client", return_value=client), \
+         mock.patch.object(cloud_watch, "WatchState", side_effect=make), \
+         mock.patch.object(cloud_watch.cloud_stream, "events", side_effect=events), \
+         mock.patch("sys.stdin", io.StringIO("")):
+        assert cloud_watch.main(["login_fix", "--after", "42"]) == 0
+    assert seen == [42]
+    client.task.assert_called_once_with("login_fix")
+    client.respond.assert_called_once_with("login_fix", "web")
+    assert not client.nudge.called
 
 
 def _run(evts, capsys):
