@@ -29,6 +29,15 @@ class _Tty(io.StringIO):
         return True
 
 
+
+@pytest.fixture(autouse=True)
+def _no_wait_lookup(monkeypatch):
+    """watch reads the run's events and wait from the server at start; keep these tests off the network."""
+    def offline(self, ref):
+        raise cloud_watch.cloud_client.CloudError("cloud unreachable: http://x")
+    monkeypatch.setattr(cloud_watch.cloud_client.Client, "task", offline)
+    monkeypatch.setattr(cloud_watch.cloud_client.Client, "events", offline)
+
 @pytest.fixture(params=["native", "windows"])
 def panel_platform(monkeypatch, request):
     if request.param == "windows":
@@ -129,6 +138,8 @@ class Client:
         if scenario == "slow": time.sleep(30)
     def respond(self, ref, what): self._log("respond", ref, what)
     def cancel(self, ref): self._log("cancel", ref)
+    def events(self, ref): return []
+    def task(self, ref): return {"name": ref, "status": "running"}
 
 def events(url, token, ref, after=0):
     if scenario == "done":
@@ -628,3 +639,30 @@ def test_restore_order_on_every_exit(monkeypatch, how, panel_platform):
             assert rc == (1 if how == "cloud" else 0)
     assert order[-2:] == ["screen.close", "raw.exit"]
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_panel_pump_sends_held_answer_and_reports_on_screen(monkeypatch):
+    # human orchestration in panel mode: a line typed in the question gap goes as the answer once the run waits
+    import threading
+    evs = [{"id": 1, "kind": "question", "data": {"run": "r", "text": "web or mobile?"}},
+           {"id": 2, "kind": "status", "data": {"run": "r", "to": "waiting"}}]
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(evs))
+    client, screen, state = mock.Mock(), mock.Mock(), cloud_watch.WatchState()
+    state.observe({"id": 0, "kind": "question", "data": {"text": "older"}})
+    assert cloud_watch.handle_input(client, "r", "web", state, screen.feed) == "hold"
+    cloud_watch._pump({"url": "x", "token": "t"}, mock.Mock(ref="r", after=0),
+                      cloud_watch.agent_panel.PanelModel("r"), threading.Lock(), screen, False,
+                      client=client, state=state)
+    client.respond.assert_called_once_with("r", "web")
+    assert not client.nudge.called
+    fed = [c.args[0] for c in screen.feed.call_args_list]
+    assert any("answer held" in f for f in fed) and any(f.startswith("? web or mobile?") for f in fed)
+
+
+def test_panel_messages_go_to_the_screen_not_stderr(capsys):
+    client, screen, state = mock.Mock(), mock.Mock(), cloud_watch.WatchState()
+    client.respond.side_effect = cloud_watch.cloud_client.CloudError("r: cloud unreachable")
+    state.seed({"status": "waiting", "waiting_on": "question"})
+    cloud_watch.handle_input(client, "r", "web", state, screen.feed)
+    assert "type it again" in screen.feed.call_args.args[0]
+    assert capsys.readouterr().err == ""

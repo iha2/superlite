@@ -27,6 +27,7 @@ import line_editor  # noqa: E402
 import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
 
+PLAN_MARKER = "Reply approve to start"
 TERMINAL = {"done", "failed", "cancelled"}
 
 
@@ -112,28 +113,175 @@ def render(event: dict, color: bool | None = None) -> str | None:
         if to in TERMINAL:
             return _sty(f"\u2717 {line}", "red", color)
         return _sty(f"\u00b7 {line}", "dim", color)
+    if kind == "question":
+        txt = clean(d.get("text"))
+        return f"? {txt}" if txt else None
     if kind == "result":
         txt = d.get("result") or d.get("text")
         return _sty(f"\u2713 result: {clean(txt)}", "green", color) if txt else None
     return None
 
 
-def handle_input(client, ref: str, line: str) -> None:
+class WatchState:
+    """What the run waits on: written by the event loop (observe), read by the input thread (route).
+
+    The worker emits a `question` event before it moves the run to `waiting`, and the server rejects an answer
+    until then. A plain line typed in that gap is held and sent once the `waiting` status arrives."""
+
+    def __init__(self) -> None:
+        self.locked = threading.Lock()
+        self.waiting_on: str | None = None
+        self.confirmed = False  # the run's status is `waiting` for what waiting_on names
+        self.pending: list[str] = []
+        self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
+
+    def seed(self, task) -> None:
+        """Start from the run's current state, so a cursor past the question still answers it."""
+        if not isinstance(task, dict) or task.get("status") != "waiting":
+            return
+        on = task.get("waiting_on")
+        with self.locked:
+            if on in ("question", "plan"):
+                self.waiting_on, self.confirmed = on, True
+
+    def observe(self, event) -> list[tuple[str, str]]:
+        """Track the wait; return what to do now: ("respond" | "nudge", text) or ("refresh", "")."""
+        if not isinstance(event, dict) or self._historical(event):
+            return []
+        d = event.get("data")
+        d = d if isinstance(d, dict) else {}
+        kind = event.get("kind")
+        with self.locked:
+            if kind == "question":
+                self.waiting_on, self.confirmed = "question", False
+            elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
+                self.waiting_on, self.confirmed = "plan", False
+            elif kind == "status" and d.get("to") == "waiting":
+                if self.waiting_on is None:
+                    return [("refresh", "")]  # the cursor skipped what it waits on: ask the server
+                if self.waiting_on == "question" and self.pending:
+                    return [("respond", self._take())]  # one answer per wait
+                self.confirmed = True
+            elif kind == "status":
+                self.waiting_on, self.confirmed = None, False
+                return [("nudge", t) for t in self._drain()]  # the wait never came: keep the text as a nudge
+        return []
+
+    def _historical(self, event) -> bool:
+        eid = event.get("id")
+        return self.history_until > 0 and isinstance(eid, int) and eid <= self.history_until
+
+    def restore(self) -> None:
+        """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
+        with self.locked:
+            self.waiting_on, self.confirmed = "question", True
+
+    def _drain(self) -> list[str]:
+        out, self.pending = self.pending, []
+        return out
+
+    def _take(self) -> str:
+        """Consume the question wait with every held line as one answer (caller holds the lock)."""
+        self.waiting_on, self.confirmed = None, False
+        return "\n".join(self._drain())
+
+    def route(self, text: str) -> str:
+        """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line."""
+        with self.locked:
+            if self.waiting_on != "question":
+                return "nudge"
+            if self.confirmed:
+                self.waiting_on, self.confirmed = None, False
+                return "respond"
+            self.pending.append(text)
+            return "hold"
+
+    def get(self) -> str | None:
+        with self.locked:
+            return self.waiting_on
+
+
+def _stderr(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _answer(client, ref: str, text: str, state: WatchState | None = None, say=_stderr) -> None:
+    """Send an answer. The server no longer waiting (409): keep the text as a nudge. Any other failure: the run
+    may still wait, so the wait stays open and the answer can be typed again."""
+    try:
+        client.respond(ref, text)
+    except cloud_client.CloudError as e:
+        if getattr(e, "status", None) == 409:
+            say(clean(e) + " (sent as a nudge)")
+            client.nudge(ref, text)
+            return
+        if state is not None:
+            state.restore()
+        say(clean(e) + " (answer not sent: type it again)")
+
+
+def handle_input(client, ref: str, line: str, state: WatchState | None = None, say=_stderr) -> str | None:
+    """Send one typed line; return what was done: "approve", "cancel", "respond", "nudge", "hold" or None."""
     text = line.strip()
     if not text:
-        return
+        return None
     if text == "/approve":
         client.respond(ref, "approve")
-    elif text == "/cancel":
+        return "approve"
+    if text == "/cancel":
         client.cancel(ref)
+        return "cancel"
+    if state is None:
+        client.nudge(ref, text)
+        return "nudge"
+    action = state.route(text)
+    if action == "respond":
+        _answer(client, ref, text, state, say)
+    elif action == "nudge":
+        client.nudge(ref, text)
+    else:
+        say("\u00b7 answer held until the run waits for it")
+    return action
+
+
+def _do(client, ref: str, action: str, text: str, state: WatchState | None, say=_stderr) -> None:
+    if action == "refresh":
+        if state is not None:
+            state.seed(client.task(ref))
+    elif action == "respond":
+        _answer(client, ref, text, state, say)
     else:
         client.nudge(ref, text)
 
 
-def _read_input(client, ref: str) -> None:
+def _send(client, ref: str, actions, state: WatchState | None = None, say=_stderr) -> None:
+    for action, text in actions:
+        try:
+            _do(client, ref, action, text, state, say)
+        except cloud_client.CloudError as e:
+            say(clean(e))
+
+
+def _start_state(client, ref: str, state: WatchState) -> None:
+    """Mark the run's events so far as history, then take its wait from the server.
+
+    The order matters: an event after the marked id is live and updates the state itself."""
+    try:
+        evs = client.events(ref)
+        ids = [e.get("id") for e in evs if isinstance(e, dict)] if isinstance(evs, list) else []
+        state.history_until = max([i for i in ids if isinstance(i, int)], default=0)
+    except cloud_client.CloudError:
+        pass  # no marker: every streamed event counts as live
+    try:
+        state.seed(client.task(ref))
+    except cloud_client.CloudError:
+        state.history_until = 0  # no snapshot to stand in for history: let the replay set the wait
+
+
+def _read_input(client, ref: str, state: WatchState | None = None) -> None:
     for line in sys.stdin:
         try:
-            handle_input(client, ref, line)
+            handle_input(client, ref, line, state)
         except cloud_client.CloudError as e:
             print(clean(e), file=sys.stderr, flush=True)
 
@@ -181,7 +329,9 @@ def _mask(e, token: str) -> str:
 
 
 def _watch_plain(client, cfg, a) -> int:
-    threading.Thread(target=_read_input, args=(client, a.ref), daemon=True).start()
+    state = WatchState()
+    _start_state(client, a.ref, state)
+    threading.Thread(target=_read_input, args=(client, a.ref, state), daemon=True).start()
     model = agent_panel.PanelModel(a.ref)
     mlock = threading.Lock()
     color = use_color()
@@ -189,14 +339,17 @@ def _watch_plain(client, cfg, a) -> int:
     offset = time.monotonic() - time.time()
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
+            held = state.observe(ev)
             if a.after > 0 and ev.get("id", 0) <= a.after:
                 _replay(ev, model, mlock, color, offset)
+                _send(client, a.ref, held, state)
                 terminal = terminal or _is_terminal(ev)
                 continue
             flat = agent_panel.flatten(ev)
             line = model.apply(flat, time.monotonic(), color) if flat is not None else render(ev)
             if line:
                 print(line, flush=True)
+            _send(client, a.ref, held, state)
             if _finished(ev, terminal):
                 return 0
             terminal = terminal or _is_terminal(ev)
@@ -259,13 +412,15 @@ def _replay(ev, model, mlock, color, offset=None):
                 model.finish_all(_event_time(ev, offset))
 
 
-def _pump(cfg, a, model, mlock, screen, color, stop=None) -> None:
+def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=None) -> None:
     terminal = False
     offset = time.monotonic() - time.time()
     replaying = a.after > 0
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
         if stop is not None and stop.is_set():
             return
+        if state is not None:
+            _send(client, a.ref, state.observe(ev), state, lambda m: screen.feed("\u2717 " + m))
         if a.after > 0 and ev.get("id", 0) <= a.after:
             _replay(ev, model, mlock, color, offset)
             continue
@@ -280,9 +435,9 @@ def _pump(cfg, a, model, mlock, screen, color, stop=None) -> None:
         screen.redraw(time.monotonic())
 
 
-def _pump_main(cfg, a, model, mlock, screen, color, stop, errors):
+def _pump_main(cfg, a, model, mlock, screen, color, stop, errors, client=None, state=None):
     try:
-        _pump(cfg, a, model, mlock, screen, color, stop)
+        _pump(cfg, a, model, mlock, screen, color, stop, client, state)
     except BaseException as e:
         errors.append(e)
     finally:
@@ -303,6 +458,8 @@ def _watch_panel(client, cfg, a) -> int:
     winch = threading.Event()
     submissions = queue.Queue()
     errors = []
+    state = WatchState()
+    _start_state(client, a.ref, state)
 
     def rows(now, width, max_rows):
         with mlock:
@@ -324,8 +481,8 @@ def _watch_panel(client, cfg, a) -> int:
 
     def submit(text):
         try:
-            handle_input(client, a.ref, text)
-            screen.feed("\u2192 sent")
+            if handle_input(client, a.ref, text, state, screen.feed) != "hold":
+                screen.feed("\u2192 sent")
         except cloud_client.CloudError as e:
             screen.feed("\u2717 " + _mask(e, cfg["token"]))
 
@@ -377,7 +534,7 @@ def _watch_panel(client, cfg, a) -> int:
                 threading.Thread(target=submit_worker, daemon=True).start()
                 threading.Thread(target=keys, args=(raw,), daemon=True).start()
                 threading.Thread(target=_pump_main,
-                                 args=(cfg, a, model, mlock, screen, color, stop, errors), daemon=True).start()
+                                 args=(cfg, a, model, mlock, screen, color, stop, errors, client, state), daemon=True).start()
                 stop.wait()
                 _raise_pump_error(errors)
             except cloud_client.CloudError as e:
