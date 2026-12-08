@@ -134,6 +134,7 @@ class WatchState:
         self.waiting_on: str | None = None
         self.confirmed = False  # the run's status is `waiting` for what waiting_on names
         self.pending: list[str] = []
+        self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
         """Start from the run's current state, so a cursor past the question still answers it."""
@@ -146,7 +147,7 @@ class WatchState:
 
     def observe(self, event) -> list[tuple[str, str]]:
         """Track the wait; return what to do now: ("respond" | "nudge", text) or ("refresh", "")."""
-        if not isinstance(event, dict):
+        if not isinstance(event, dict) or self._historical(event):
             return []
         d = event.get("data")
         d = d if isinstance(d, dict) else {}
@@ -166,6 +167,15 @@ class WatchState:
                 self.waiting_on, self.confirmed = None, False
                 return [("nudge", t) for t in self._drain()]  # the wait never came: keep the text as a nudge
         return []
+
+    def _historical(self, event) -> bool:
+        eid = event.get("id")
+        return isinstance(eid, int) and eid <= self.history_until
+
+    def restore(self) -> None:
+        """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
+        with self.locked:
+            self.waiting_on, self.confirmed = "question", True
 
     def _drain(self) -> list[str]:
         out, self.pending = self.pending, []
@@ -192,13 +202,19 @@ class WatchState:
             return self.waiting_on
 
 
-def _answer(client, ref: str, text: str) -> None:
-    """Send an answer; if the server no longer takes one, keep the text as a nudge."""
+def _answer(client, ref: str, text: str, state: WatchState | None = None) -> None:
+    """Send an answer. The server no longer waiting (409): keep the text as a nudge. Any other failure: the run
+    may still wait, so the wait stays open and the answer can be typed again."""
     try:
         client.respond(ref, text)
     except cloud_client.CloudError as e:
-        print(clean(e) + " (sent as a nudge)", file=sys.stderr, flush=True)
-        client.nudge(ref, text)
+        if getattr(e, "status", None) == 409:
+            print(clean(e) + " (sent as a nudge)", file=sys.stderr, flush=True)
+            client.nudge(ref, text)
+            return
+        if state is not None:
+            state.restore()
+        print(clean(e) + " (answer not sent: type it again)", file=sys.stderr, flush=True)
 
 
 def handle_input(client, ref: str, line: str, state: WatchState | None = None) -> None:
@@ -214,7 +230,7 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None) -
     else:
         action = state.route(text)
         if action == "respond":
-            _answer(client, ref, text)
+            _answer(client, ref, text, state)
         elif action == "nudge":
             client.nudge(ref, text)
         else:
@@ -226,7 +242,7 @@ def _do(client, ref: str, action: str, text: str, state: WatchState | None) -> N
         if state is not None:
             state.seed(client.task(ref))
     elif action == "respond":
-        _answer(client, ref, text)
+        _answer(client, ref, text, state)
     else:
         client.nudge(ref, text)
 
@@ -237,6 +253,21 @@ def _send(client, ref: str, actions, state: WatchState | None = None) -> None:
             _do(client, ref, action, text, state)
         except cloud_client.CloudError as e:
             print(clean(e), file=sys.stderr, flush=True)
+
+
+def _start_state(client, ref: str, state: WatchState) -> None:
+    """Mark the run's events so far as history, then take its wait from the server.
+
+    The order matters: an event after the marked id is live and updates the state itself."""
+    try:
+        ids = [e.get("id") for e in client.events(ref) if isinstance(e, dict)]
+        state.history_until = max([i for i in ids if isinstance(i, int)], default=0)
+    except cloud_client.CloudError:
+        pass  # no marker: every streamed event counts as live
+    try:
+        state.seed(client.task(ref))
+    except cloud_client.CloudError:
+        pass  # the stream below still reports the run's state
 
 
 def _read_input(client, ref: str, state: WatchState | None = None) -> None:
@@ -277,10 +308,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     client = cloud_client.Client(cfg["url"], cfg["token"])
     state = WatchState()
-    try:
-        state.seed(client.task(a.ref))
-    except cloud_client.CloudError:
-        pass  # the stream below still reports the run's state
+    _start_state(client, a.ref, state)
     threading.Thread(target=_read_input, args=(client, a.ref, state), daemon=True).start()
     terminal = False
     try:

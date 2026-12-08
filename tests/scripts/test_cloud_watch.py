@@ -22,6 +22,7 @@ def _no_task_lookup(monkeypatch):
     def task(self, ref):
         raise cloud_watch.cloud_client.CloudError("cloud unreachable: http://x")
     monkeypatch.setattr(cloud_watch.cloud_client.Client, "task", task)
+    monkeypatch.setattr(cloud_watch.cloud_client.Client, "events", task)
 
 
 def test_render_examples():
@@ -145,10 +146,17 @@ def test_one_answer_per_wait():
     c.nudge.assert_called_once_with("login_fix", "also this")
 
 
+def _err(msg, status=None):
+    e = cloud_watch.cloud_client.CloudError(msg)
+    if status is not None:
+        e.status = status
+    return e
+
+
 def test_rejected_answer_falls_back_to_nudge(capsys):
-    # e.g. input during history replay, when the replayed wait is long gone
+    # the server says the run no longer waits (409): keep the text as a nudge
     c, s = mock.Mock(), cloud_watch.WatchState()
-    c.respond.side_effect = cloud_watch.cloud_client.CloudError("login_fix: respond needs waiting, task is running")
+    c.respond.side_effect = _err("login_fix: respond needs waiting, task is running", 409)
     s.observe(_q())
     s.observe(_status("waiting"))
     cloud_watch.handle_input(c, "login_fix", "web", s)
@@ -178,7 +186,7 @@ def test_held_answer_becomes_nudge_when_no_wait_follows():
 
 def test_send_reports_errors_and_continues(capsys):
     c = mock.Mock()
-    c.respond.side_effect = cloud_watch.cloud_client.CloudError("login_fix: respond needs waiting")
+    c.respond.side_effect = _err("login_fix: respond needs waiting", 409)
     c.task.side_effect = cloud_watch.cloud_client.CloudError("cloud unreachable: http://x")
     cloud_watch._send(c, "login_fix", [("respond", "a"), ("refresh", ""), ("nudge", "b")], cloud_watch.WatchState())
     assert [x.args for x in c.nudge.call_args_list] == [("login_fix", "a"), ("login_fix", "b")]
@@ -204,6 +212,7 @@ def test_resume_after_question_answers(capsys):
     cfg = {"url": "http://x", "token": "tok"}
     client = mock.Mock()
     client.task.return_value = {"name": "login_fix", "status": "waiting", "waiting_on": "question"}
+    client.events.return_value = [{"id": 41, "kind": "question"}, {"id": 42, "kind": "status"}]
     seen = []
 
     def events(*a, **k):
@@ -228,6 +237,53 @@ def test_resume_after_question_answers(capsys):
     client.task.assert_called_once_with("login_fix")
     client.respond.assert_called_once_with("login_fix", "web")
     assert not client.nudge.called
+
+
+@pytest.mark.parametrize("err", [_err("cloud unreachable: http://x"), _err("login_fix: HTTP 502", 502)])
+def test_transient_answer_failure_keeps_the_wait(capsys, err):
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    c.respond.side_effect = [err, None]
+    s.seed({"status": "waiting", "waiting_on": "question"})
+    cloud_watch.handle_input(c, "login_fix", "web", s)
+    assert not c.nudge.called
+    assert "type it again" in capsys.readouterr().err
+    cloud_watch.handle_input(c, "login_fix", "web", s)  # the retry is still an answer
+    assert [x.args for x in c.respond.call_args_list] == [("login_fix", "web")] * 2
+    assert not c.nudge.called
+
+
+def test_history_never_opens_a_wait():
+    # replayed from 0: an old question and its wait must not take answers meant for the live run
+    s = cloud_watch.WatchState()
+    s.history_until = 10
+    s.seed({"status": "running"})
+    for ev in ({"id": 3, **_q()}, {"id": 4, **_status("waiting")}):
+        assert s.observe(ev) == []
+    assert s.route("web") == "nudge"
+    s.observe({"id": 11, **_q()})  # a live question after the marker
+    assert s.route("web") == "hold"
+    assert s.observe({"id": 12, **_status("waiting")}) == [("respond", "web")]
+
+
+def test_history_keeps_the_seeded_wait():
+    s = cloud_watch.WatchState()
+    s.history_until = 10
+    s.seed({"status": "waiting", "waiting_on": "question"})
+    s.observe({"id": 9, **_status("queued")})  # an old status from replay does not close today's wait
+    assert s.route("web") == "respond"
+
+
+def test_start_state_marks_history_then_seeds():
+    c, s, order = mock.Mock(), cloud_watch.WatchState(), []
+    c.events.side_effect = lambda ref: order.append("events") or [{"id": 2}, {"id": 7}, {"kind": "x"}]
+    c.task.side_effect = lambda ref: order.append("task") or {"status": "waiting", "waiting_on": "question"}
+    cloud_watch._start_state(c, "login_fix", s)
+    assert order == ["events", "task"] and s.history_until == 7 and s.route("a") == "respond"
+    c2, s2 = mock.Mock(), cloud_watch.WatchState()
+    c2.events.side_effect = _err("cloud unreachable: http://x")
+    c2.task.return_value = {"status": "running"}
+    cloud_watch._start_state(c2, "login_fix", s2)
+    assert s2.history_until == 0 and s2.route("a") == "nudge"
 
 
 def _run(evts, capsys):
