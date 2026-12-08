@@ -145,7 +145,7 @@ class WatchState:
                 self.waiting_on, self.confirmed = on, True
 
     def observe(self, event) -> list[tuple[str, str]]:
-        """Track the wait; return held answers to send now as ("respond" | "nudge", text)."""
+        """Track the wait; return what to do now: ("respond" | "nudge", text) or ("refresh", "")."""
         if not isinstance(event, dict):
             return []
         d = event.get("data")
@@ -157,24 +157,32 @@ class WatchState:
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
                 self.waiting_on, self.confirmed = "plan", False
             elif kind == "status" and d.get("to") == "waiting":
+                if self.waiting_on is None:
+                    return [("refresh", "")]  # the cursor skipped what it waits on: ask the server
+                if self.waiting_on == "question" and self.pending:
+                    return [("respond", self._take())]  # one answer per wait
                 self.confirmed = True
-                if self.waiting_on == "question":
-                    return self._flush("respond")
             elif kind == "status":
                 self.waiting_on, self.confirmed = None, False
-                return self._flush("nudge")  # the wait never came: keep the text as a nudge
+                return [("nudge", t) for t in self._drain()]  # the wait never came: keep the text as a nudge
         return []
 
-    def _flush(self, action: str) -> list[tuple[str, str]]:
-        out, self.pending = [(action, t) for t in self.pending], []
+    def _drain(self) -> list[str]:
+        out, self.pending = self.pending, []
         return out
 
+    def _take(self) -> str:
+        """Consume the question wait with every held line as one answer (caller holds the lock)."""
+        self.waiting_on, self.confirmed = None, False
+        return "\n".join(self._drain())
+
     def route(self, text: str) -> str:
-        """"respond", "hold" (kept until the run waits) or "nudge" for a plain line."""
+        """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line."""
         with self.locked:
             if self.waiting_on != "question":
                 return "nudge"
             if self.confirmed:
+                self.waiting_on, self.confirmed = None, False
                 return "respond"
             self.pending.append(text)
             return "hold"
@@ -182,6 +190,15 @@ class WatchState:
     def get(self) -> str | None:
         with self.locked:
             return self.waiting_on
+
+
+def _answer(client, ref: str, text: str) -> None:
+    """Send an answer; if the server no longer takes one, keep the text as a nudge."""
+    try:
+        client.respond(ref, text)
+    except cloud_client.CloudError as e:
+        print(clean(e) + " (sent as a nudge)", file=sys.stderr, flush=True)
+        client.nudge(ref, text)
 
 
 def handle_input(client, ref: str, line: str, state: WatchState | None = None) -> None:
@@ -197,17 +214,27 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None) -
     else:
         action = state.route(text)
         if action == "respond":
-            client.respond(ref, text)
+            _answer(client, ref, text)
         elif action == "nudge":
             client.nudge(ref, text)
         else:
             print("\u00b7 answer held until the run waits for it", file=sys.stderr, flush=True)
 
 
-def _send(client, ref: str, actions) -> None:
+def _do(client, ref: str, action: str, text: str, state: WatchState | None) -> None:
+    if action == "refresh":
+        if state is not None:
+            state.seed(client.task(ref))
+    elif action == "respond":
+        _answer(client, ref, text)
+    else:
+        client.nudge(ref, text)
+
+
+def _send(client, ref: str, actions, state: WatchState | None = None) -> None:
     for action, text in actions:
         try:
-            (client.respond if action == "respond" else client.nudge)(ref, text)
+            _do(client, ref, action, text, state)
         except cloud_client.CloudError as e:
             print(clean(e), file=sys.stderr, flush=True)
 
@@ -262,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
             line = render(ev)
             if line:
                 print(line, flush=True)
-            _send(client, a.ref, held)
+            _send(client, a.ref, held, state)
             if _finished(ev, terminal):
                 return 0
             terminal = terminal or _is_terminal(ev)

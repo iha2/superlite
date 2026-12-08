@@ -122,9 +122,50 @@ def test_answer_in_question_gap_is_held_then_sent():
     assert held == [("respond", "web")]
     cloud_watch._send(c, "login_fix", held)
     c.respond.assert_called_once_with("login_fix", "web")
-    cloud_watch.handle_input(c, "login_fix", "more", s)
-    assert c.respond.call_args_list[-1].args == ("login_fix", "more")
-    assert not c.nudge.called
+    cloud_watch.handle_input(c, "login_fix", "more", s)  # the wait is used up: later text is a nudge
+    c.respond.assert_called_once_with("login_fix", "web")
+    c.nudge.assert_called_once_with("login_fix", "more")
+
+
+def test_held_lines_go_as_one_answer():
+    s = cloud_watch.WatchState()
+    s.observe(_q())
+    assert s.route("web") == "hold" and s.route("and mobile") == "hold"
+    assert s.observe(_status("waiting")) == [("respond", "web\nand mobile")]
+    assert s.route("later") == "nudge"
+
+
+def test_one_answer_per_wait():
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.observe(_q())
+    s.observe(_status("waiting"))
+    cloud_watch.handle_input(c, "login_fix", "web", s)
+    cloud_watch.handle_input(c, "login_fix", "also this", s)
+    c.respond.assert_called_once_with("login_fix", "web")
+    c.nudge.assert_called_once_with("login_fix", "also this")
+
+
+def test_rejected_answer_falls_back_to_nudge(capsys):
+    # e.g. input during history replay, when the replayed wait is long gone
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    c.respond.side_effect = cloud_watch.cloud_client.CloudError("login_fix: respond needs waiting, task is running")
+    s.observe(_q())
+    s.observe(_status("waiting"))
+    cloud_watch.handle_input(c, "login_fix", "web", s)
+    c.nudge.assert_called_once_with("login_fix", "web")
+    assert "sent as a nudge" in capsys.readouterr().err
+
+
+def test_waiting_without_context_refreshes_from_server():
+    # --after landed between the question event and the waiting status: only the server knows the reason
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "running"})
+    held = s.observe(_status("waiting"))
+    assert held == [("refresh", "")]
+    c.task.return_value = {"status": "waiting", "waiting_on": "question"}
+    cloud_watch._send(c, "login_fix", held, s)
+    c.task.assert_called_once_with("login_fix")
+    assert s.route("web") == "respond"
 
 
 def test_held_answer_becomes_nudge_when_no_wait_follows():
@@ -132,15 +173,17 @@ def test_held_answer_becomes_nudge_when_no_wait_follows():
     s.observe(_q())
     cloud_watch.handle_input(c, "login_fix", "web", s)
     assert s.observe(_status("running")) == [("nudge", "web")]
-    assert s.observe(_status("waiting")) == []
+    assert s.observe(_status("waiting")) == [("refresh", "")]  # no context left: ask the server
 
 
 def test_send_reports_errors_and_continues(capsys):
     c = mock.Mock()
     c.respond.side_effect = cloud_watch.cloud_client.CloudError("login_fix: respond needs waiting")
-    cloud_watch._send(c, "login_fix", [("respond", "a"), ("nudge", "b")])
-    c.nudge.assert_called_once_with("login_fix", "b")
-    assert "respond needs waiting" in capsys.readouterr().err
+    c.task.side_effect = cloud_watch.cloud_client.CloudError("cloud unreachable: http://x")
+    cloud_watch._send(c, "login_fix", [("respond", "a"), ("refresh", ""), ("nudge", "b")], cloud_watch.WatchState())
+    assert [x.args for x in c.nudge.call_args_list] == [("login_fix", "a"), ("login_fix", "b")]
+    err = capsys.readouterr().err
+    assert "respond needs waiting" in err and "cloud unreachable" in err
 
 
 @pytest.mark.parametrize("task, want", [
