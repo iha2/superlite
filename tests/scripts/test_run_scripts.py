@@ -313,21 +313,29 @@ def test_pytest_cmd_falls_back_to_uv_when_pytest_missing(monkeypatch):
 
 def test_run_tree_kills_grandchild_on_timeout(tmp_path):
     import _pyrun
+    import testprobe
     pidfile = tmp_path / "pid"
-    child = ("import subprocess,sys,time;"
+    child = ("import os,subprocess,sys,time;"
              "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
-             f"open(r'{pidfile}','w').write(str(p.pid));time.sleep(60)")
+             f"open(r'{pidfile}','w').write(f'{{p.pid}} {{os.getpid()}}');time.sleep(60)")
     with pytest.raises(subprocess.TimeoutExpired):
         _pyrun.run_tree([sys.executable, "-c", child], timeout=3, capture_output=True)
-    gpid = int(pidfile.read_text())
-    time.sleep(1)
-    if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {gpid}"], capture_output=True,
-                             text=True).stdout
-        assert str(gpid) not in out
-    else:
-        with pytest.raises(OSError):
+    gpid, parent = map(int, pidfile.read_text().split())
+
+    def alive():
+        if os.name == "nt":
+            entry = testprobe.read_table()[0].get(gpid)
+            return entry is not None and entry[0] == parent
+        try:
             os.kill(gpid, 0)
+        except OSError:
+            return False
+        return True
+
+    end = time.monotonic() + 5.0
+    while alive() and time.monotonic() < end:
+        time.sleep(0.1)
+    assert not alive()
 
 
 def test_launch_probes_passes_review_focus_categories(tmp_path, monkeypatch):
