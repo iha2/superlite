@@ -526,6 +526,9 @@ def test_many_quoted_variables_are_decided_quickly(proj):
     t = time.perf_counter()
     assert bash(proj, cmd).returncode == 0
     assert time.perf_counter() - t < 3
+    t = time.perf_counter()  # with a session id the run-claim check runs too
+    assert run(proj, "Bash", {"command": cmd}, session_id="s1").returncode == 0
+    assert time.perf_counter() - t < 3
 
 
 # --- session ownership and stop: a run gates only the session that owns it -----------------------------------
@@ -581,6 +584,15 @@ def test_nested_worktree_session_not_gated(proj):
 
     assert edit_in_wt("owner-1").returncode == 2  # the parent run is found and gates its owner
     assert edit_in_wt("side-2").returncode == 0
+
+
+def test_first_build_prime_claims_without_superlite_dir(tmp_path):
+    r = _claim(tmp_path, "owner-1", 'bash "$CLI" build_prime --plan docs/plans/p.md')
+    assert r.returncode == 0
+    assert (tmp_path / ".superlite" / "run-owner").read_text().strip() == "owner-1"
+    (tmp_path / ".superlite" / "prime.md").write_text("prime")  # what build_prime then writes
+    assert _edit(tmp_path, "owner-1").returncode == 2
+    assert _edit(tmp_path, "other-2").returncode == 0
 
 
 def test_monitor_dispatch_claims(proj):
