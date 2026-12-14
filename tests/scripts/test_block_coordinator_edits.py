@@ -586,6 +586,34 @@ def test_nested_worktree_session_not_gated(proj):
     assert edit_in_wt("side-2").returncode == 0
 
 
+def test_env_assignment_prefix_claims(proj):
+    _claim(proj, "owner-1")
+    _claim(proj, "new-2", 'SUPERLITE_PYTHON=python3 bash "$CLI" dispatch --plan p.md')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-2"
+    _claim(proj, "new-3", 'A=1 B="x y" superlite-cli wave0')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
+
+
+def test_nested_worktree_claim_targets_its_own_run(proj):
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
+    _claim(proj, "hub-1")
+    wt = proj / ".claude" / "worktrees" / "side"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+
+    def call(tool, tool_input, sid):
+        raw = json.dumps({"tool_name": tool, "tool_input": tool_input, "session_id": sid, "cwd": str(wt)})
+        return run(wt, None, None, raw=raw)
+
+    assert call("Bash", {"command": 'bash "$CLI" build_prime --plan docs/plans/p.md'}, "side-2").returncode == 0
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"  # the hub run keeps its owner
+    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
+    assert _edit(proj, "hub-1").returncode == 2  # the hub coordinator is still gated
+    (wt / ".superlite" / "prime.md").write_text("prime")  # what build_prime writes in the worktree
+    assert call("Edit", {"file_path": str(wt / "src" / "a.py")}, "side-2").returncode == 2
+    assert call("Edit", {"file_path": str(wt / "src" / "a.py")}, "hub-1").returncode == 0
+
+
 def test_first_build_prime_claims_without_superlite_dir(tmp_path):
     r = _claim(tmp_path, "owner-1", 'bash "$CLI" build_prime --plan docs/plans/p.md')
     assert r.returncode == 0

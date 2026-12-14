@@ -253,30 +253,41 @@ if [ -n "$claim_cmd" ]; then
     if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"; else claim_cmd="${claim_cmd}Q"; fi
   done
   claim_cmd="$claim_cmd$claim_s"
-  re_inv='(^|[;&|('"$nl"'])[[:space:]]*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
+  re_inv='(^|[;&|('"$nl"'])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
   re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
   re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
   [[ $claim_cmd =~ $re_claim || $claim_cmd =~ $re_claim_lint ]] && claim_pending=1
 fi
+# rsd: the run this session claims and is checked against. The superlite scripts write to the .superlite of the
+# checkout they run in (a linked worktree has its own), so when that checkout has its own run, or this call starts
+# one there, it is that run, not the hub run up_to_run found above it.
+co="${in_cwd:-$proj0}"; co="${co//\\//}"; d="$co"
+while [ ! -e "$d/.git" ]; do
+  up="${d%/*}"; { [ -z "$up" ] || [ "$up" = "$d" ]; } && { d="$co"; break; }; d="$up"
+done
+rsd="$sd"
+if [ "$d/.superlite" != "$sd" ] && { [ "$claim_pending" = 1 ] || [ -f "$d/.superlite/stable.json" ] \
+     || [ -f "$d/.superlite/prime.md" ] || [ -f "$d/.superlite/pool.json" ]; }; then rsd="$d/.superlite"; fi
 # claim_run: called by hooks/pre-tool once the guards have allowed the call, so a denied dispatch claims nothing.
 # The stop note is kept as stopped.prev.md.
 claim_run() {
   [ "$claim_pending" = 1 ] || return 0
-  [ -d "$sd" ] || mkdir -p "$sd" 2>/dev/null || return 0   # build_prime creates .superlite for a new run
-  printf '%s\n' "$sid" > "$sd/run-owner" 2>/dev/null
-  [ -f "$sd/stopped.md" ] && mv -f "$sd/stopped.md" "$sd/stopped.prev.md" 2>/dev/null
+  [ -d "$rsd" ] || mkdir -p "$rsd" 2>/dev/null || return 0   # build_prime creates .superlite for a new run
+  printf '%s\n' "$sid" > "$rsd/run-owner" 2>/dev/null
+  [ -f "$rsd/stopped.md" ] && mv -f "$rsd/stopped.md" "$rsd/stopped.prev.md" 2>/dev/null
   return 0
 }
 active=0
 { [ -f "$sd/stable.json" ] || [ -f "$sd/prime.md" ] || [ -f "$sd/pool.json" ]; } && active=1
-coord="$active"
-[ "$coord" = 1 ] && [ -f "$sd/stopped.md" ] && coord=0
-if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$sd/run-owner" ]; then
-  IFS= read -r run_owner < "$sd/run-owner" || true
+coord=0
+{ [ -f "$rsd/stable.json" ] || [ -f "$rsd/prime.md" ] || [ -f "$rsd/pool.json" ]; } && coord=1
+[ "$coord" = 1 ] && [ -f "$rsd/stopped.md" ] && coord=0
+if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$rsd/run-owner" ]; then
+  IFS= read -r run_owner < "$rsd/run-owner" || true
   run_owner="${run_owner%$'\r'}"
   [ -n "$run_owner" ] && [ "$run_owner" != "$sid" ] && coord=0
 fi
 # A call that claims the run is checked as its coordinator: `superlite-cli dispatch; sed -i ... src/x` must not slip
 # past the guard on the old owner or stop state. The claim itself is written only once every guard has allowed it.
-[ "$active" = 1 ] && [ "$claim_pending" = 1 ] && coord=1
+[ "$claim_pending" = 1 ] && { [ -f "$rsd/stable.json" ] || [ -f "$rsd/prime.md" ] || [ -f "$rsd/pool.json" ]; } && coord=1
 true
