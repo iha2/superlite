@@ -595,46 +595,6 @@ def test_env_assignment_prefix_claims(proj):
     assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
 
 
-def test_nested_worktree_claim_targets_its_own_run(proj):
-    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
-    _claim(proj, "hub-1")
-    wt = proj / ".claude" / "worktrees" / "side"
-    wt.mkdir(parents=True)
-    (wt / ".git").write_text("gitdir: elsewhere\n")
-
-    def call(tool, tool_input, sid):
-        raw = json.dumps({"tool_name": tool, "tool_input": tool_input, "session_id": sid, "cwd": str(wt)})
-        return run(wt, None, None, raw=raw)
-
-    assert call("Bash", {"command": 'bash "$CLI" build_prime --plan docs/plans/p.md'}, "side-2").returncode == 0
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"  # the hub run keeps its owner
-    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
-    assert _edit(proj, "hub-1").returncode == 2  # the hub coordinator is still gated
-    (wt / ".superlite" / "prime.md").write_text("prime")  # what build_prime writes in the worktree
-    assert call("Edit", {"file_path": str(wt / "src" / "a.py")}, "side-2").returncode == 2
-    assert call("Edit", {"file_path": str(wt / "src" / "a.py")}, "hub-1").returncode == 0
-
-
-def test_nested_worktree_run_uses_its_own_state_for_checks(proj):
-    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
-    (proj / ".superlite" / "dispatch.json").write_text(json.dumps({"batches": [["T9"]]}))
-    _claim(proj, "hub-1")
-    wt = proj / ".claude" / "worktrees" / "side"
-    (wt / ".superlite").mkdir(parents=True)
-    (wt / ".git").write_text("gitdir: elsewhere\n")
-    (wt / ".superlite" / "prime.md").write_text("prime")
-    (wt / ".superlite" / "run-owner").write_text("side-2\n")
-    (wt / ".superlite" / "dispatch.json").write_text(json.dumps({"batches": [["T1"]]}))
-
-    def call(tool, tool_input):
-        raw = json.dumps({"tool_name": tool, "tool_input": tool_input, "session_id": "side-2", "cwd": str(wt)})
-        return run(wt, None, None, raw=raw)
-
-    assert call("Task", {"subagent_type": "implementer", "prompt": "Your batch: T1"}).returncode == 0
-    assert call("Task", {"subagent_type": "implementer", "prompt": "Your batch: T9"}).returncode == 2  # hub-only
-    assert call("Write", {"file_path": str(wt / ".superlite" / "stopped.md")}).returncode == 0
-    assert call("Write", {"file_path": str(wt / "src" / "a.py")}).returncode == 2
-    assert call("Write", {"file_path": str(proj / ".superlite" / "orchestrator.json")}).returncode == 2
 
 
 def test_quoted_claim_words_still_claim(proj):
@@ -646,22 +606,6 @@ def test_quoted_claim_words_still_claim(proj):
     _claim(proj, "nope", 'git commit -m "superlite-cli dispatch"')
     assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
 
-
-def test_cd_into_worktree_claims_the_worktree_run(proj):
-    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
-    (proj / ".git").mkdir()
-    _claim(proj, "hub-1")
-    wt = proj / ".claude" / "worktrees" / "side"
-    wt.mkdir(parents=True)
-    (wt / ".git").write_text("gitdir: elsewhere\n")
-    r = _claim(proj, "side-2", 'cd .claude/worktrees/side && bash "$CLI" dispatch --plan docs/plans/p.md')
-    assert r.returncode == 0
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
-    for amb in ('cd "$W" && bash "$CLI" dispatch', 'cd a && cd b && bash "$CLI" dispatch',
-                'pushd x && bash "$CLI" dispatch', 'cd .. && bash "$CLI" dispatch'):
-        _claim(proj, "amb-3", amb)
-        assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1", amb
 
 
 def test_claim_elsewhere_does_not_move_this_calls_checks(proj):
@@ -675,17 +619,6 @@ def test_claim_elsewhere_does_not_move_this_calls_checks(proj):
     assert _claim(proj, "hub-1", cmd).returncode == 2
     assert not (wt / ".superlite" / "run-owner").exists()  # denied: nothing claimed
 
-
-def test_worktree_run_gated_when_hub_has_no_superlite(tmp_path):
-    (tmp_path / ".git").mkdir()
-    wt = tmp_path / ".claude" / "worktrees" / "side"
-    (wt / ".superlite").mkdir(parents=True)
-    (wt / ".git").write_text("gitdir: elsewhere\n")
-    (wt / ".superlite" / "prime.md").write_text("prime")
-    (wt / ".superlite" / "run-owner").write_text("side-2\n")
-    raw = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(wt / "src" / "a.py")},
-                      "session_id": "side-2", "cwd": str(wt)})
-    assert run(tmp_path, None, None, raw=raw).returncode == 2
 
 
 def test_resume_without_session_id_rearms_guard(proj):
@@ -711,15 +644,6 @@ def _hub_and_worktree(proj, wt_run=False):
     return wt
 
 
-def test_lint_claims_the_plans_checkout(proj):
-    wt = _hub_and_worktree(proj)
-    r = _claim(proj, "side-2", 'superlite-cli plan_tools lint --stable --plan .claude/worktrees/side/docs/plans/p.md')
-    assert r.returncode == 0
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
-    _claim(proj, "side-3", 'bash "$CLI" dispatch --plan "$P/p.md"')  # unknown plan folder: no claim
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-
 
 def test_claim_into_other_checkout_still_checks_writes(proj):
     wt = _hub_and_worktree(proj, wt_run=True)
@@ -729,34 +653,6 @@ def test_claim_into_other_checkout_still_checks_writes(proj):
     assert (wt / ".superlite" / "stopped.md").exists()
 
 
-def test_claim_into_sibling_worktree_checks_its_writes(proj):
-    (proj / ".git").mkdir()
-    a = proj / ".claude" / "worktrees" / "A"
-    b = proj / ".claude" / "worktrees" / "B"
-    for wt, owner in ((a, "a-1"), (b, "b-1")):
-        (wt / ".superlite").mkdir(parents=True)
-        (wt / ".git").write_text("gitdir: elsewhere\n")
-        (wt / ".superlite" / "prime.md").write_text("prime")
-        (wt / ".superlite" / "run-owner").write_text(f"{owner}\n")
-    (b / ".superlite" / "stopped.md").write_text("note\n")
-    cmd = f'cd {b} && bash "$CLI" dispatch --plan docs/plans/p.md; sed -i s/a/b/ src/app.py'
-    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "a-1", "cwd": str(a)})
-    assert run(proj, None, None, raw=raw).returncode == 2
-    assert (b / ".superlite" / "run-owner").read_text() == "b-1\n"
-    assert (b / ".superlite" / "stopped.md").exists()
-
-
-def test_build_prime_out_and_dispatch_pool_claim_their_checkout(proj):
-    wt = _hub_and_worktree(proj)
-    _claim(proj, "side-2", 'bash "$CLI" build_prime --plan .claude/worktrees/side/docs/plans/p.md '
-                           '--out .claude/worktrees/side/.superlite/prime.md')
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
-    _claim(proj, "side-3", 'superlite-cli dispatch --pool .claude/worktrees/side/.superlite/pool.json')
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-3"
-    _claim(proj, "side-4", 'bash "$CLI" build_prime --out "$X/prime.md"')  # unknown output folder: no claim
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
 
 
 def test_claim_without_superlite_dir_still_checks_writes(tmp_path):
@@ -764,18 +660,6 @@ def test_claim_without_superlite_dir_still_checks_writes(tmp_path):
     assert r.returncode == 2
     assert not (tmp_path / ".superlite" / "run-owner").exists()
 
-
-def test_worktree_run_protects_files_through_variable_paths(tmp_path):
-    (tmp_path / ".git").mkdir()
-    wt = tmp_path / ".claude" / "worktrees" / "side"
-    (wt / ".superlite").mkdir(parents=True)
-    (tmp_path / ".superlite").mkdir()  # idle hub
-    (wt / ".git").write_text("gitdir: elsewhere\n")
-    (wt / ".superlite" / "prime.md").write_text("prime")
-    cmd = 'P=.; echo x > "$P/.superlite"/orchestrator.json'
-    for sid in ("side-2", "other-3"):
-        raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": sid, "cwd": str(wt)})
-        assert run(tmp_path, None, None, raw=raw).returncode == 2, sid
 
 
 def test_help_invocations_do_not_claim(proj):
@@ -801,42 +685,7 @@ def test_next_commands_words_do_not_leak_into_the_claim(proj):
     assert not (wt / ".superlite" / "run-owner").exists()
 
 
-def test_subshell_cd_does_not_move_the_claim(proj):
-    wt = _hub_and_worktree(proj, wt_run=True)
-    _claim(proj, "new-2", '(cd .claude/worktrees/side && :); superlite-cli dispatch --plan docs/plans/p.md')
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-    assert (wt / ".superlite" / "run-owner").read_text() == "side-old\n"
 
-
-def test_build_prime_claims_the_folder_it_writes(proj):
-    (proj / ".git").mkdir()
-    _claim(proj, "hub-1")
-    app = proj / "app"
-    app.mkdir()
-    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": 'bash "$CLI" build_prime --plan ../docs/plans/p.md'},
-                      "session_id": "app-2", "cwd": str(app)})
-    assert run(proj, None, None, raw=raw).returncode == 0
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-    assert (app / ".superlite" / "run-owner").read_text().strip() == "app-2"
-    (app / ".superlite" / "prime.md").write_text("prime")  # what build_prime writes there
-    edit = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(app / "src" / "a.py")},
-                       "session_id": "app-2", "cwd": str(app)})
-    assert run(proj, None, None, raw=edit).returncode == 2  # later checks select that run
-    _claim(proj, "x-3", 'bash "$CLI" build_prime --out /tmp/elsewhere/prime.md')  # not a run folder: no claim
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
-
-
-def test_dispatch_claims_checkout_root_not_nested_run(proj):
-    (proj / ".git").mkdir()
-    _claim(proj, "hub-1")
-    (proj / ".superlite" / "stopped.md").write_text("note\n")
-    app = proj / "app"
-    (app / ".superlite").mkdir(parents=True)
-    (app / ".superlite" / "prime.md").write_text("prime")
-    _claim(proj, "hub-2", "superlite-cli dispatch --plan app/docs/plans/p.md")
-    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-2"
-    assert not (proj / ".superlite" / "stopped.md").exists()
-    assert not (app / ".superlite" / "run-owner").exists()
 
 
 def test_cd_dot_does_not_hide_project_paths(proj):
@@ -845,22 +694,6 @@ def test_cd_dot_does_not_hide_project_paths(proj):
     cmd = f'cd . && bash "$CLI" dispatch; sed -i s/a/b/ {proj}/src/app.py'
     assert _claim(proj, "owner-1", cmd).returncode == 2
 
-
-def test_worktree_run_cannot_reach_hub_protected_files(proj):
-    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
-    wt = proj / ".claude" / "worktrees" / "side"
-    (wt / ".superlite").mkdir(parents=True)
-    (wt / ".git").write_text("gitdir: elsewhere\n")
-    (wt / ".superlite" / "prime.md").write_text("prime")
-    (wt / ".superlite" / "run-owner").write_text("side-2\n")
-
-    def write(path):
-        raw = json.dumps({"tool_name": "Write", "tool_input": {"file_path": path}, "session_id": "side-2", "cwd": str(wt)})
-        return run(wt, None, None, raw=raw)
-
-    for path in (f"{proj}/.superlite/./orchestrator.json", f"{proj}/.superlite/x/../feature.json",
-                 "../../../.superlite/orchestrator.json"):
-        assert write(path).returncode == 2, path
 
 
 def test_first_build_prime_claims_without_superlite_dir(tmp_path):
@@ -955,3 +788,47 @@ def test_denied_dispatch_claims_nothing(proj):
     assert r.returncode == 2
     assert sl.joinpath("run-owner").read_text() == "owner-1\n"
     assert sl.joinpath("stopped.md").read_text() == "note\n"
+
+
+def test_dispatch_queries_do_not_claim(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    for cmd in ("superlite-cli dispatch ready", 'bash "$CLI" dispatch assign T1 a1', 'bash "$CLI" dispatch "ready"'):
+        _claim(proj, "other-2", cmd)
+        assert (proj / ".superlite" / "run-owner").read_text().strip() == "owner-1", cmd
+        assert (proj / ".superlite" / "stopped.md").exists(), cmd
+    _claim(proj, "new-3", 'superlite-cli dispatch ready; bash "$CLI" dispatch --plan p.md')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
+
+
+def test_session_id_fallbacks_and_crlf_owner(proj):
+    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": "superlite-cli dispatch"},
+                      "conversation_id": "cur-1"})
+    run(proj, None, None, raw=raw)
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "cur-1"
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(proj), "CLAUDE_CODE_SESSION_ID": "env-2"}
+    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": "superlite-cli dispatch"}})
+    subprocess.run([BASH, str(HOOK)], input=raw, capture_output=True, text=True, env=env)
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "env-2"
+    (proj / ".superlite" / "run-owner").write_bytes(b"owner-1\r\n")
+    assert _edit(proj, "owner-1").returncode == 2
+    assert _edit(proj, "other-2").returncode == 0
+
+
+def test_powershell_claims(proj):
+    run(proj, "PowerShell", {"command": "superlite-cli dispatch --plan p.md"}, session_id="ps-1")
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "ps-1"
+
+
+def test_human_gate_applies_to_non_owner_sessions(proj):
+    (proj / ".superlite" / "run-owner").write_text("owner-1\n")
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "human", "approved": false}')
+    r = run(proj, "Task", {"subagent_type": "implementer", "prompt": "Build T1"}, session_id="other-2")
+    assert r.returncode == 2
+
+
+def test_long_command_is_not_parsed_for_claims(proj):
+    _claim(proj, "owner-1")
+    body = "x " * 5000
+    _claim(proj, "other-2", f"cat > docs/plans/p.md <<'EOF'\n{body}\nsuperlite-cli dispatch\nEOF")
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "owner-1"

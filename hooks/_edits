@@ -11,8 +11,8 @@
 #     TRYOUT-PENDING (feature flow: mode human and .superlite/feature.json has status tryout) is the
 #     same denial, for the integration build, until `superlite-cli proto tryout --approve` records the try-out.
 #  3. Active run (.superlite/stable.json, prime.md or pool.json exists, no stopped.md, and this session is the
-#     one in .superlite/run-owner when that file exists; see _preamble): project code is not written
-#     by the coordinator; allowed targets are docs/plans/**, SPEC*.md, docs/**/*.md, .agents/**, spikes/**/*.md,
+#     one in .superlite/run-owner when that file exists, or this call claims the run; see _preamble `coord`):
+#     project code is not written by the coordinator; allowed targets are docs/plans/**, SPEC*.md, docs/**/*.md, .agents/**, spikes/**/*.md,
 #     a Markdown file at the project root (README.md) and .superlite/** except .superlite/sandboxes/** (the
 #     feature prototype's worktree is project code too). Other Markdown (skills/**/SKILL.md, agents/*.md) is
 #     product code in a plugin repo. In Bash a relative target is read from the project root, or from the folder
@@ -141,7 +141,7 @@ case "$tool" in Shell|Monitor) tool=Bash ;; esac
 re_cursor='"hook_event_name"[[:space:]]*:[[:space:]]*"preToolUse"'
 cursor=0; [[ $input =~ $re_cursor ]] && cursor=1
 
-{ [ -d "$sd" ] || [ -d "$rsd" ] || [ "$claim_pending" = 1 ]; } || return 0   # a worktree run counts when the hub has no .superlite; a claiming call is always checked
+{ [ -d "$sd" ] || [ "$claim_pending" = 1 ]; } || return 0   # a claiming call (a first build_prime) is always checked
 
 human=0; tryout=0
 if [ -f "$sd/orchestrator.json" ]; then
@@ -172,7 +172,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
     elif [ "$coord" = 1 ]; then
       jstr prompt; pr="$REPLY"
       [ -n "$pr" ] || { jstr description; pr="$REPLY"; }
-      if [ -f "$rsd/dispatch.json" ]; then
+      if [ -f "$sd/dispatch.json" ]; then
         case "$st" in *implementer*|Implementer*|generalPurpose|general-purpose|"")
           # Shared prime: list every stable task, then wait for READY. Not a batch assignment.
           prime_only=0
@@ -194,7 +194,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
               rest="${rest#*"$tid"}"
             done
             ids="${ids# }"
-            IFS= read -r -d '' dj < "$rsd/dispatch.json" || true
+            IFS= read -r -d '' dj < "$sd/dispatch.json" || true
             ok=0
             re_batch='\[[[:space:]]*"T[0-9]+"([[:space:]]*,[[:space:]]*"T[0-9]+")*[[:space:]]*\]'
             rest="$dj"
@@ -230,8 +230,8 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
         esac
       fi
       # Question guard: while a task waits for an answer, deny a fixer/new implementer for it.
-      if [ -z "$hit" ] && [ -f "$rsd/questions.json" ]; then
-        IFS= read -r -d '' qj < "$rsd/questions.json" || true
+      if [ -z "$hit" ] && [ -f "$sd/questions.json" ]; then
+        IFS= read -r -d '' qj < "$sd/questions.json" || true
         re_tid='T[0-9]+'
         rest="$pr"
         while [[ $rest =~ $re_tid ]]; do
@@ -247,9 +247,9 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
         done
       fi
       # Tier guard: BLOCKED task must go to a fixer at least the required tier.
-      if [ -z "$hit" ] && [ -f "$rsd/blocked.json" ]; then
+      if [ -z "$hit" ] && [ -f "$sd/blocked.json" ]; then
         case "$st" in *fixer*|*Fixer*)
-          IFS= read -r -d '' bj < "$rsd/blocked.json" || true
+          IFS= read -r -d '' bj < "$sd/blocked.json" || true
           re_tid='T[0-9]+'
           rest="$pr"
           while [[ $rest =~ $re_tid ]]; do
@@ -278,16 +278,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
   [ -n "$hit" ] || return 0
 fi
 
-# Code paths are judged against the checkout of the run this session coordinates (rsd, see _preamble): a nested
-# worktree with its own run is its own project. The hub's protected files stay protected from there.
-norm "$proj"; lower "$NORM"; hubl="$LOWER"
-cproj="$proj"; [ "$rsd" != "$sd" ] && cproj="${rsd%/.superlite}"
-norm "$cproj"; projn="$NORM"; lower "$projn"; projl="$LOWER"
-# A call that claims another checkout's run (a sibling worktree) is also judged against that checkout.
-claimn=""; claiml=""
-if [ "$claim_pending" = 1 ] && [ "$claim_sd" != "$rsd" ]; then
-  norm "${claim_sd%/.superlite}"; claimn="$NORM"; lower "$claimn"; claiml="$LOWER"
-fi
+norm "$proj"; projn="$NORM"; lower "$projn"; projl="$LOWER"
 
 prot=0
 qph=$'\x04'   # the unknown part of a quoted word (from its first $, backtick or glob char); no real path holds this byte
@@ -300,32 +291,15 @@ project_code() {
     lower "$p"
     case "$LOWER" in
       *.superlite/human-replies.jsonl|*.superlite/orchestrator.json|*.superlite/feature.json) prot=1; return 0 ;;
-      *"$qph"*/human-replies.jsonl|*"$qph"*/orchestrator.json|*"$qph"*/feature.json) { [ "$active" = 1 ] || [ "$ractive" = 1 ]; } && { prot=1; return 0; } ;;   # protected files ignore ownership   # "$P/.superlite"/orchestrator.json
+      *"$qph"*/human-replies.jsonl|*"$qph"*/orchestrator.json|*"$qph"*/feature.json) [ "$active" = 1 ] && { prot=1; return 0; } ;;   # "$P/.superlite"/orchestrator.json
     esac ;;
   esac
   case "$p" in *"$qph"*) p="${p%%"$qph"*}"; [ -n "$p" ] && p="${p}x" ;; esac   # judge the text before the unknown part
   case "$p" in ''|*'$'*|'~'*|/dev/*|-*) return 1 ;; esac
   case "$p" in
     /*) lower "$p"; pl="$LOWER"
-        case "$pl" in "$hubl"/*)   # the hub's protected files, also when the project is a nested worktree run
-          case "${pl:${#hubl}}" in
-            /.superlite/human-replies.jsonl|/.superlite/orchestrator.json|/.superlite/feature.json) prot=1; return 0 ;;
-            */./*|*/../*)
-              case "$pl" in *.superlite*/human-replies.jsonl|*.superlite*/orchestrator.json|*.superlite*/feature.json)
-                prot=1; return 0 ;; esac ;;
-          esac ;;
-        esac
-        case "$pl" in
-          "$projl"/*) rel="${p:$((${#projn}+1))}" ;;
-          *) [ -n "$claiml" ] || return 1
-             case "$pl" in "$claiml"/*) rel="${p:$((${#claimn}+1))}" ;; *) return 1 ;; esac ;;
-        esac ;;
+        case "$pl" in "$projl"/*) rel="${p:$((${#projn}+1))}" ;; *) return 1 ;; esac ;;
     *) rel="${p#./}"; [ "$cdbase" = "$qph" ] && lost=1 ;;   # lost: a cd the hook could not follow
-  esac
-  case "$rel" in ../*)   # climbs out of the project (a nested worktree run): a protected file is still protected
-    lower "$rel"
-    case "$LOWER" in *.superlite*/human-replies.jsonl|*.superlite*/orchestrator.json|*.superlite*/feature.json)
-      prot=1; return 0 ;; esac ;;
   esac
   case "$rel" in ''|.|..|../*) return 1 ;; esac
   lower "$rel"; pl="$LOWER"

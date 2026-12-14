@@ -234,21 +234,20 @@ jstr session_id; sid="$REPLY"
 [ -n "$sid" ] || sid="${CLAUDE_CODE_SESSION_ID:-}"
 re_subagent='"(agent_id|parent_tool_call_id)"[[:space:]]*:[[:space:]]*"[^"]'
 re_shell='"tool_name"[[:space:]]*:[[:space:]]*"(Bash|Shell|PowerShell|Monitor)"'
-claim_pending=0; claim_cmd=""; claim_dir=""
+claim_pending=0; claim_cmd=""
 if [[ $input =~ $re_shell ]] && ! [[ $input =~ $re_subagent ]]; then   # no session id: still a claim (stop note)
   jstr command; claim_cmd="$REPLY"
   case "$claim_cmd" in *superlite-cli*|*CLI*) ;; *) claim_cmd="" ;; esac   # most commands: no CLI, no quote parsing
   case "$claim_cmd" in *build_prime*|*dispatch*|*wave0*|*plan_tools*) ;; *) claim_cmd="" ;; esac
+  [ "${#claim_cmd}" -gt 8192 ] && claim_cmd=""   # a long command (a heredoc plan) is not parsed: no claim
 fi
 if [ -n "$claim_cmd" ]; then
   jdecode claim_cmd edits; join_continuations claim_cmd   # real quotes and newlines
   # Quoted spans are text, not commands: a span that is the CLI itself ("$CLI", "/x/superlite-cli") stays as
   # superlite-cli, any other becomes Q, so `git commit -m "x; superlite-cli dispatch"` claims nothing.
   re_q="^([^\"']*)([\"'])(.*)$"; re_cli_span='(^|/)superlite-cli$|^\$CLI$|^\$\{CLI\}$'
-  re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable|-h|--help)$'
+  re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable|-h|--help|ready|assign)$'
   claim_q=$'\x06'   # stands for quoted prose; no real path or word holds this byte
-  claim_sp=$'\x07'  # a space inside a quoted --plan/--out/--pool path
-  re_locopt_end='--(plan|out|pool)[= ]$'; re_eq='(=|[[:space:]])'
   claim_s="$claim_cmd"; claim_cmd=""
   while [[ $claim_s =~ $re_q ]]; do
     claim_cmd="$claim_cmd${BASH_REMATCH[1]}"; claim_qc="${BASH_REMATCH[2]}"; claim_s="${BASH_REMATCH[3]}"
@@ -256,15 +255,15 @@ if [ -n "$claim_cmd" ]; then
     case "$claim_s" in *"$claim_qc"*) claim_s="${claim_s#*"$claim_qc"}" ;; *) claim_s="" ;; esac
     if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"
     elif [[ $claim_span =~ $re_claim_word ]]; then claim_cmd="$claim_cmd$claim_span"   # "dispatch", "--stable"
-    elif [[ $claim_cmd =~ $re_locopt_end ]]; then claim_cmd="$claim_cmd${claim_span// /$claim_sp}"
     else claim_cmd="$claim_cmd$claim_q"; fi
   done
   claim_cmd="$claim_cmd$claim_s"
   re_inv='(^|[;&|('"$nl"'])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
   re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
   re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
-  # The first invocation that is not a help request (-h, --help: argparse prints and exits, nothing runs) claims.
-  re_help='(^|[[:space:]])(-h|--help)([[:space:]]|$)'
+  # The first invocation that runs a build claims. Not one: a help request (-h, --help: argparse prints and exits)
+  # or a dispatch query (`dispatch ready`, `dispatch assign`).
+  re_help='(^|[[:space:]])(-h|--help)([[:space:]]|$)|dispatch[[:space:]]+(ready|assign)([[:space:]]|$)'
   claim_rest="$claim_cmd"; claim_done=""; claim_m=""
   while [[ $claim_rest =~ $re_claim || $claim_rest =~ $re_claim_lint ]]; do
     claim_m="${BASH_REMATCH[0]}"; claim_before="${claim_rest%%"$claim_m"*}"
@@ -276,113 +275,27 @@ if [ -n "$claim_cmd" ]; then
     [[ $claim_seg =~ $re_help ]] || break
     claim_done="$claim_done$claim_before$claim_m"; claim_rest="${claim_rest#*"$claim_m"}"; claim_m=""
   done
-  if [ -n "$claim_m" ]; then
-    claim_pending=1; claim_pre="$claim_done$claim_before"
-    # A cd before the invocation moves the checkout the run is claimed in. One plain `cd DIR` is followed; any other
-    # (several, pushd/popd, in a subshell or group, a quoted, $, ~ or .. folder) is ambiguous: no claim.
-    re_cd='(^|[;&|('"$nl"'])[[:space:]]*(cd|pushd|popd)([[:space:]]+([^[:space:];&|()]+))?([[:space:];&|)]|$)'
-    claim_ncd=0; claim_cdarg=""; claim_cdcmd=""
-    case "$claim_pre" in *'('*|*'{'*) [[ $claim_pre =~ $re_cd ]] && claim_pending=0 ;; esac   # a cd in ( ) or { }: scope unknown
-    while [[ $claim_pre =~ $re_cd ]]; do
-      claim_ncd=$((claim_ncd+1)); claim_cdcmd="${BASH_REMATCH[2]}"; claim_cdarg="${BASH_REMATCH[4]}"
-      claim_pre="${claim_pre#*"${BASH_REMATCH[0]}"}"
-    done
-    if [ "$claim_ncd" -gt 0 ]; then
-      claim_cdarg="${claim_cdarg//\\//}"; claim_cdarg="${claim_cdarg%/}"
-      case "$claim_ncd:$claim_cdcmd:$claim_cdarg" in
-        1:cd:) claim_pending=0 ;;
-        1:cd:*"$claim_q"*|1:cd:*'$'*|1:cd:'~'*|1:cd:-*|1:cd:..|1:cd:../*|1:cd:*/..|1:cd:*/../*) claim_pending=0 ;;
-        1:cd:/*|1:cd:[A-Za-z]:/*) claim_dir="$claim_cdarg" ;;
-        1:cd:*) claim_dir="${in_cwd:-$proj0}"; claim_dir="${claim_dir//\\//}/${claim_cdarg#./}" ;;
-        *) claim_pending=0 ;;
-      esac
-    fi
-    # Where the command keeps its state: lint --stable, dispatch and wave0 in the plan's checkout
-    # (plan_tools.run_dir); dispatch without --plan reads the plan from its --pool; build_prime writes --out
-    # (default .superlite/prime.md where it runs). A plain path is followed from the folder the command runs in; an
-    # unknown ($, ~, quoted prose) or .. folder is ambiguous and claims nothing.
-    claim_opt=""
-    case "$claim_m" in
-      *build_prime*) re_o="--out$re_eq"; [[ $claim_seg =~ $re_o ]] && claim_opt=out ;;
-      *dispatch*) re_o="--plan$re_eq"; re_o2="--pool$re_eq"
-                  if [[ $claim_seg =~ $re_o ]]; then claim_opt=plan; elif [[ $claim_seg =~ $re_o2 ]]; then claim_opt=pool; fi ;;
-      *) re_o="--plan$re_eq"; [[ $claim_seg =~ $re_o ]] && claim_opt=plan ;;
-    esac
-    if [ "$claim_pending" = 1 ] && [ -n "$claim_opt" ]; then
-      re_loc="--$claim_opt"'(=|[[:space:]]+)([^[:space:];&|()]+)'
-      if [[ $claim_seg =~ $re_loc ]]; then
-        claim_loc="${BASH_REMATCH[2]//$claim_sp/ }"; claim_loc="${claim_loc//\\//}"
-        case "$claim_loc" in
-          *"$claim_q"*|*'$'*|'~'*) claim_pending=0 ;;
-          */*) case "$claim_loc" in
-                 /*|[A-Za-z]:/*) claim_dir="${claim_loc%/*}" ;;
-                 *) claim_dir="${claim_dir:-${in_cwd:-$proj0}}"; claim_dir="${claim_dir//\\//}/${claim_loc%/*}" ;;
-               esac
-               case "$claim_dir" in ..|../*|*/..|*/../*) claim_pending=0 ;; esac ;;
-        esac
-      else
-        claim_pending=0   # the option is there but its value is not readable
-      fi
-    fi
-  fi
-fi
-# The superlite scripts write to the .superlite of the checkout they run in (a linked worktree has its own), not
-# always the hub run up_to_run found above it.
-# checkout_run DIR [NEW]: into CRUN, the .superlite of the checkout holding DIR when that checkout has its own run
-# or (for the guard) the nearest folder between DIR and that checkout whose .superlite holds a run; NEW=1 (a claim
-# by lint, dispatch or wave0, which keep state at the checkout root): the checkout's .superlite. Else the found run (sd). A . component in DIR is dropped first.
-checkout_run() {
-  local co="${1//\\//}" d up
-  while [[ $co == */./* ]]; do co="${co//\/.\//\/}"; done
-  co="${co%/.}"; co="${co#./}"
-  d="$co"
-  while :; do   # the nearest folder at or above DIR whose .superlite holds a run, up to the checkout root
-    { [ -f "$d/.superlite/stable.json" ] || [ -f "$d/.superlite/prime.md" ] || [ -f "$d/.superlite/pool.json" ]; } \
-      && [ "${2:-0}" != 1 ] && { CRUN="$d/.superlite"; return 0; }   # NEW=1 (a claim) goes on to the checkout root
-    [ -e "$d/.git" ] && break
-    up="${d%/*}"; { [ -z "$up" ] || [ "$up" = "$d" ]; } && { d="${sd%/.superlite}"; break; }; d="$up"   # no checkout
-  done
-  CRUN="$sd"
-  [ "${2:-0}" = 1 ] && [ "$d/.superlite" != "$sd" ] && CRUN="$d/.superlite"
-  return 0
-}
-# rsd: the run this session is checked against, from its own working folder; the guard judges the whole call by it.
-# claim_sd: the run a claim is written to, from the folder the invocation runs in (a plain `cd DIR` before it).
-checkout_run "${in_cwd:-$proj0}"; rsd="$CRUN"
-claim_sd="$rsd"
-if [ "$claim_pending" = 1 ]; then
-  case "$claim_m" in
-    *build_prime*)   # writes prime.md into its --out folder, by default .superlite where it runs
-      if [ "$claim_opt" = out ]; then claim_sd="$claim_dir"; else claim_sd="${claim_dir:-${in_cwd:-$proj0}}/.superlite"; fi
-      claim_sd="${claim_sd//\\//}"
-      while [[ $claim_sd == */./* ]]; do claim_sd="${claim_sd//\/.\//\/}"; done
-      case "$claim_sd" in */.superlite) ;; *) claim_pending=0; claim_sd="$rsd" ;; esac ;;   # not a run folder
-    *) checkout_run "${claim_dir:-${in_cwd:-$proj0}}" 1; claim_sd="$CRUN" ;;
-  esac
+  [ -n "$claim_m" ] && claim_pending=1
 fi
 # claim_run: called by hooks/pre-tool once the guards have allowed the call, so a denied dispatch claims nothing.
-# The stop note is kept as stopped.prev.md.
+# The stop note is kept as stopped.prev.md. The claim is written to the run found above (sd).
 claim_run() {
   [ "$claim_pending" = 1 ] || return 0
-  [ -d "$claim_sd" ] || mkdir -p "$claim_sd" 2>/dev/null || return 0   # build_prime creates .superlite for a new run
-  [ -n "$sid" ] && printf '%s\n' "$sid" > "$claim_sd/run-owner" 2>/dev/null
-  [ -f "$claim_sd/stopped.md" ] && mv -f "$claim_sd/stopped.md" "$claim_sd/stopped.prev.md" 2>/dev/null
+  [ -d "$sd" ] || mkdir -p "$sd" 2>/dev/null || return 0   # build_prime creates .superlite for a new run
+  [ -n "$sid" ] && printf '%s\n' "$sid" > "$sd/run-owner" 2>/dev/null
+  [ -f "$sd/stopped.md" ] && mv -f "$sd/stopped.md" "$sd/stopped.prev.md" 2>/dev/null
   return 0
 }
 active=0
 { [ -f "$sd/stable.json" ] || [ -f "$sd/prime.md" ] || [ -f "$sd/pool.json" ]; } && active=1
-ractive=0   # the selected run (rsd) is on, whoever owns it and stopped or not
-{ [ -f "$rsd/stable.json" ] || [ -f "$rsd/prime.md" ] || [ -f "$rsd/pool.json" ]; } && ractive=1
-coord="$ractive"
-[ "$coord" = 1 ] && [ -f "$rsd/stopped.md" ] && coord=0
-if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$rsd/run-owner" ]; then
-  IFS= read -r run_owner < "$rsd/run-owner" || true
+coord="$active"
+[ "$coord" = 1 ] && [ -f "$sd/stopped.md" ] && coord=0
+if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$sd/run-owner" ]; then
+  IFS= read -r run_owner < "$sd/run-owner" || true
   run_owner="${run_owner%$'\r'}"
   [ -n "$run_owner" ] && [ "$run_owner" != "$sid" ] && coord=0
 fi
 # A call that claims the run is checked as its coordinator: `superlite-cli dispatch; sed -i ... src/x` must not slip
 # past the guard on the old owner or stop state. The claim itself is written only once every guard has allowed it.
-# That holds when it claims another checkout's run too: the earlier and later writes of the call are judged as the
-# coordinator's, against this session's project (cproj), which holds the nested worktree.
 [ "$claim_pending" = 1 ] && coord=1
 true
