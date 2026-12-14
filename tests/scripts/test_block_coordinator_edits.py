@@ -663,6 +663,25 @@ def test_cd_into_worktree_claims_the_worktree_run(proj):
         assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1", amb
 
 
+def test_claim_elsewhere_does_not_move_this_calls_checks(proj):
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
+    (proj / ".git").mkdir()
+    _claim(proj, "hub-1")
+    wt = proj / ".claude" / "worktrees" / "side"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+    cmd = f'sed -i s/a/b/ {proj}/src/a.py; cd .claude/worktrees/side && bash "$CLI" dispatch --plan docs/plans/p.md'
+    assert _claim(proj, "hub-1", cmd).returncode == 2
+    assert not (wt / ".superlite" / "run-owner").exists()  # denied: nothing claimed
+
+
+def test_cd_dot_does_not_hide_project_paths(proj):
+    (proj / ".git").mkdir()
+    _claim(proj, "owner-1")
+    cmd = f'cd . && bash "$CLI" dispatch; sed -i s/a/b/ {proj}/src/app.py'
+    assert _claim(proj, "owner-1", cmd).returncode == 2
+
+
 def test_worktree_run_cannot_reach_hub_protected_files(proj):
     (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
     wt = proj / ".claude" / "worktrees" / "side"
