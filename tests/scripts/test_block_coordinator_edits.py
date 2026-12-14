@@ -729,6 +729,36 @@ def test_claim_into_other_checkout_still_checks_writes(proj):
     assert (wt / ".superlite" / "stopped.md").exists()
 
 
+def test_claim_into_sibling_worktree_checks_its_writes(proj):
+    (proj / ".git").mkdir()
+    a = proj / ".claude" / "worktrees" / "A"
+    b = proj / ".claude" / "worktrees" / "B"
+    for wt, owner in ((a, "a-1"), (b, "b-1")):
+        (wt / ".superlite").mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: elsewhere\n")
+        (wt / ".superlite" / "prime.md").write_text("prime")
+        (wt / ".superlite" / "run-owner").write_text(f"{owner}\n")
+    (b / ".superlite" / "stopped.md").write_text("note\n")
+    cmd = f'cd {b} && bash "$CLI" dispatch --plan docs/plans/p.md; sed -i s/a/b/ src/app.py'
+    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "a-1", "cwd": str(a)})
+    assert run(proj, None, None, raw=raw).returncode == 2
+    assert (b / ".superlite" / "run-owner").read_text() == "b-1\n"
+    assert (b / ".superlite" / "stopped.md").exists()
+
+
+def test_build_prime_out_and_dispatch_pool_claim_their_checkout(proj):
+    wt = _hub_and_worktree(proj)
+    _claim(proj, "side-2", 'bash "$CLI" build_prime --plan .claude/worktrees/side/docs/plans/p.md '
+                           '--out .claude/worktrees/side/.superlite/prime.md')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
+    _claim(proj, "side-3", 'superlite-cli dispatch --pool .claude/worktrees/side/.superlite/pool.json')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-3"
+    _claim(proj, "side-4", 'bash "$CLI" build_prime --out "$X/prime.md"')  # unknown output folder: no claim
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")

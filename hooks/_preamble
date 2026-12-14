@@ -247,7 +247,8 @@ if [ -n "$claim_cmd" ]; then
   re_q="^([^\"']*)([\"'])(.*)$"; re_cli_span='(^|/)superlite-cli$|^\$CLI$|^\$\{CLI\}$'
   re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable)$'
   claim_q=$'\x06'   # stands for quoted prose; no real path or word holds this byte
-  claim_sp=$'\x07'  # a space inside a quoted --plan path
+  claim_sp=$'\x07'  # a space inside a quoted --plan/--out/--pool path
+  re_locopt_end='--(plan|out|pool)[= ]$'; re_eq='(=|[[:space:]])'
   claim_s="$claim_cmd"; claim_cmd=""
   while [[ $claim_s =~ $re_q ]]; do
     claim_cmd="$claim_cmd${BASH_REMATCH[1]}"; claim_qc="${BASH_REMATCH[2]}"; claim_s="${BASH_REMATCH[3]}"
@@ -255,7 +256,7 @@ if [ -n "$claim_cmd" ]; then
     case "$claim_s" in *"$claim_qc"*) claim_s="${claim_s#*"$claim_qc"}" ;; *) claim_s="" ;; esac
     if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"
     elif [[ $claim_span =~ $re_claim_word ]]; then claim_cmd="$claim_cmd$claim_span"   # "dispatch", "--stable"
-    elif [[ $claim_cmd == *"--plan " || $claim_cmd == *"--plan=" ]]; then claim_cmd="$claim_cmd${claim_span// /$claim_sp}"
+    elif [[ $claim_cmd =~ $re_locopt_end ]]; then claim_cmd="$claim_cmd${claim_span// /$claim_sp}"
     else claim_cmd="$claim_cmd$claim_q"; fi
   done
   claim_cmd="$claim_cmd$claim_s"
@@ -283,22 +284,33 @@ if [ -n "$claim_cmd" ]; then
         *) claim_pending=0 ;;
       esac
     fi
-    # lint --stable, dispatch and wave0 keep their state in the plan's checkout (plan_tools.run_dir); build_prime
-    # writes .superlite/prime.md where it runs. A plain --plan PATH is followed from the folder the command runs in.
-    case "$claim_m" in *build_prime*) ;; *)
-      re_plan='--plan(=|[[:space:]]+)([^[:space:];&|()]+)'
-      if [ "$claim_pending" = 1 ] && [[ $claim_seg =~ $re_plan ]]; then
-        claim_plan="${BASH_REMATCH[2]//$claim_sp/ }"; claim_plan="${claim_plan//\\//}"
-        case "$claim_plan" in
-          *"$claim_q"*|*'$'*|'~'*) claim_pending=0 ;;   # unknown plan folder: ambiguous
-          */*) case "$claim_plan" in
-                 /*|[A-Za-z]:/*) claim_dir="${claim_plan%/*}" ;;
-                 *) claim_dir="${claim_dir:-${in_cwd:-$proj0}}"; claim_dir="${claim_dir//\\//}/${claim_plan%/*}" ;;
+    # Where the command keeps its state: lint --stable, dispatch and wave0 in the plan's checkout
+    # (plan_tools.run_dir); dispatch without --plan reads the plan from its --pool; build_prime writes --out
+    # (default .superlite/prime.md where it runs). A plain path is followed from the folder the command runs in; an
+    # unknown ($, ~, quoted prose) or .. folder is ambiguous and claims nothing.
+    claim_opt=""
+    case "$claim_m" in
+      *build_prime*) re_o="--out$re_eq"; [[ $claim_seg =~ $re_o ]] && claim_opt=out ;;
+      *dispatch*) re_o="--plan$re_eq"; re_o2="--pool$re_eq"
+                  if [[ $claim_seg =~ $re_o ]]; then claim_opt=plan; elif [[ $claim_seg =~ $re_o2 ]]; then claim_opt=pool; fi ;;
+      *) re_o="--plan$re_eq"; [[ $claim_seg =~ $re_o ]] && claim_opt=plan ;;
+    esac
+    if [ "$claim_pending" = 1 ] && [ -n "$claim_opt" ]; then
+      re_loc="--$claim_opt"'(=|[[:space:]]+)([^[:space:];&|()]+)'
+      if [[ $claim_seg =~ $re_loc ]]; then
+        claim_loc="${BASH_REMATCH[2]//$claim_sp/ }"; claim_loc="${claim_loc//\\//}"
+        case "$claim_loc" in
+          *"$claim_q"*|*'$'*|'~'*) claim_pending=0 ;;
+          */*) case "$claim_loc" in
+                 /*|[A-Za-z]:/*) claim_dir="${claim_loc%/*}" ;;
+                 *) claim_dir="${claim_dir:-${in_cwd:-$proj0}}"; claim_dir="${claim_dir//\\//}/${claim_loc%/*}" ;;
                esac
                case "$claim_dir" in ..|../*|*/..|*/../*) claim_pending=0 ;; esac ;;
         esac
-      fi ;;
-    esac
+      else
+        claim_pending=0   # the option is there but its value is not readable
+      fi
+    fi
   fi
 fi
 # The superlite scripts write to the .superlite of the checkout they run in (a linked worktree has its own), not

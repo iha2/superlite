@@ -283,6 +283,11 @@ fi
 norm "$proj"; lower "$NORM"; hubl="$LOWER"
 cproj="$proj"; [ "$rsd" != "$sd" ] && cproj="${rsd%/.superlite}"
 norm "$cproj"; projn="$NORM"; lower "$projn"; projl="$LOWER"
+# A call that claims another checkout's run (a sibling worktree) is also judged against that checkout.
+claimn=""; claiml=""
+if [ "$claim_pending" = 1 ] && [ "$claim_sd" != "$rsd" ]; then
+  norm "${claim_sd%/.superlite}"; claimn="$NORM"; lower "$claimn"; claiml="$LOWER"
+fi
 
 prot=0
 qph=$'\x04'   # the unknown part of a quoted word (from its first $, backtick or glob char); no real path holds this byte
@@ -310,7 +315,11 @@ project_code() {
                 prot=1; return 0 ;; esac ;;
           esac ;;
         esac
-        case "$pl" in "$projl"/*) rel="${p:$((${#projn}+1))}" ;; *) return 1 ;; esac ;;
+        case "$pl" in
+          "$projl"/*) rel="${p:$((${#projn}+1))}" ;;
+          *) [ -n "$claiml" ] || return 1
+             case "$pl" in "$claiml"/*) rel="${p:$((${#claimn}+1))}" ;; *) return 1 ;; esac ;;
+        esac ;;
     *) rel="${p#./}"; [ "$cdbase" = "$qph" ] && lost=1 ;;   # lost: a cd the hook could not follow
   esac
   case "$rel" in ../*)   # climbs out of the project (a nested worktree run): a protected file is still protected
