@@ -614,6 +614,28 @@ def test_nested_worktree_claim_targets_its_own_run(proj):
     assert call("Edit", {"file_path": str(wt / "src" / "a.py")}, "hub-1").returncode == 0
 
 
+def test_nested_worktree_run_uses_its_own_state_for_checks(proj):
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
+    (proj / ".superlite" / "dispatch.json").write_text(json.dumps({"batches": [["T9"]]}))
+    _claim(proj, "hub-1")
+    wt = proj / ".claude" / "worktrees" / "side"
+    (wt / ".superlite").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+    (wt / ".superlite" / "prime.md").write_text("prime")
+    (wt / ".superlite" / "run-owner").write_text("side-2\n")
+    (wt / ".superlite" / "dispatch.json").write_text(json.dumps({"batches": [["T1"]]}))
+
+    def call(tool, tool_input):
+        raw = json.dumps({"tool_name": tool, "tool_input": tool_input, "session_id": "side-2", "cwd": str(wt)})
+        return run(wt, None, None, raw=raw)
+
+    assert call("Task", {"subagent_type": "implementer", "prompt": "Your batch: T1"}).returncode == 0
+    assert call("Task", {"subagent_type": "implementer", "prompt": "Your batch: T9"}).returncode == 2  # hub-only
+    assert call("Write", {"file_path": str(wt / ".superlite" / "stopped.md")}).returncode == 0
+    assert call("Write", {"file_path": str(wt / "src" / "a.py")}).returncode == 2
+    assert call("Write", {"file_path": str(proj / ".superlite" / "orchestrator.json")}).returncode == 2
+
+
 def test_first_build_prime_claims_without_superlite_dir(tmp_path):
     r = _claim(tmp_path, "owner-1", 'bash "$CLI" build_prime --plan docs/plans/p.md')
     assert r.returncode == 0

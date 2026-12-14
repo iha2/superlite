@@ -172,7 +172,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
     elif [ "$coord" = 1 ]; then
       jstr prompt; pr="$REPLY"
       [ -n "$pr" ] || { jstr description; pr="$REPLY"; }
-      if [ -f "$sd/dispatch.json" ]; then
+      if [ -f "$rsd/dispatch.json" ]; then
         case "$st" in *implementer*|Implementer*|generalPurpose|general-purpose|"")
           # Shared prime: list every stable task, then wait for READY. Not a batch assignment.
           prime_only=0
@@ -194,7 +194,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
               rest="${rest#*"$tid"}"
             done
             ids="${ids# }"
-            IFS= read -r -d '' dj < "$sd/dispatch.json" || true
+            IFS= read -r -d '' dj < "$rsd/dispatch.json" || true
             ok=0
             re_batch='\[[[:space:]]*"T[0-9]+"([[:space:]]*,[[:space:]]*"T[0-9]+")*[[:space:]]*\]'
             rest="$dj"
@@ -230,8 +230,8 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
         esac
       fi
       # Question guard: while a task waits for an answer, deny a fixer/new implementer for it.
-      if [ -z "$hit" ] && [ -f "$sd/questions.json" ]; then
-        IFS= read -r -d '' qj < "$sd/questions.json" || true
+      if [ -z "$hit" ] && [ -f "$rsd/questions.json" ]; then
+        IFS= read -r -d '' qj < "$rsd/questions.json" || true
         re_tid='T[0-9]+'
         rest="$pr"
         while [[ $rest =~ $re_tid ]]; do
@@ -247,9 +247,9 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
         done
       fi
       # Tier guard: BLOCKED task must go to a fixer at least the required tier.
-      if [ -z "$hit" ] && [ -f "$sd/blocked.json" ]; then
+      if [ -z "$hit" ] && [ -f "$rsd/blocked.json" ]; then
         case "$st" in *fixer*|*Fixer*)
-          IFS= read -r -d '' bj < "$sd/blocked.json" || true
+          IFS= read -r -d '' bj < "$rsd/blocked.json" || true
           re_tid='T[0-9]+'
           rest="$pr"
           while [[ $rest =~ $re_tid ]]; do
@@ -278,7 +278,11 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
   [ -n "$hit" ] || return 0
 fi
 
-norm "$proj"; projn="$NORM"; lower "$projn"; projl="$LOWER"
+# Code paths are judged against the checkout of the run this session coordinates (rsd, see _preamble): a nested
+# worktree with its own run is its own project. The hub's protected files stay protected from there.
+norm "$proj"; lower "$NORM"; hubl="$LOWER"
+cproj="$proj"; [ "$rsd" != "$sd" ] && cproj="${rsd%/.superlite}"
+norm "$cproj"; projn="$NORM"; lower "$projn"; projl="$LOWER"
 
 prot=0
 qph=$'\x04'   # the unknown part of a quoted word (from its first $, backtick or glob char); no real path holds this byte
@@ -298,6 +302,8 @@ project_code() {
   case "$p" in ''|*'$'*|'~'*|/dev/*|-*) return 1 ;; esac
   case "$p" in
     /*) lower "$p"; pl="$LOWER"
+        case "$pl" in "$hubl"/.superlite/human-replies.jsonl|"$hubl"/.superlite/orchestrator.json|"$hubl"/.superlite/feature.json)
+          prot=1; return 0 ;; esac
         case "$pl" in "$projl"/*) rel="${p:$((${#projn}+1))}" ;; *) return 1 ;; esac ;;
     *) rel="${p#./}"; [ "$cdbase" = "$qph" ] && lost=1 ;;   # lost: a cd the hook could not follow
   esac
