@@ -790,6 +790,17 @@ def test_help_invocations_do_not_claim(proj):
     assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
 
 
+def test_next_commands_words_do_not_leak_into_the_claim(proj):
+    wt = _hub_and_worktree(proj)
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    _claim(proj, "new-2", "superlite-cli dispatch; echo --help")
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-2"
+    assert not (proj / ".superlite" / "stopped.md").exists()
+    _claim(proj, "new-3", "superlite-cli dispatch\necho --plan .claude/worktrees/side/docs/plans/p.md")
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
+    assert not (wt / ".superlite" / "run-owner").exists()
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")

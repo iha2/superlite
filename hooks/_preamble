@@ -268,7 +268,11 @@ if [ -n "$claim_cmd" ]; then
   claim_rest="$claim_cmd"; claim_done=""; claim_m=""
   while [[ $claim_rest =~ $re_claim || $claim_rest =~ $re_claim_lint ]]; do
     claim_m="${BASH_REMATCH[0]}"; claim_before="${claim_rest%%"$claim_m"*}"
-    claim_seg="${claim_rest#*"$claim_m"}"; claim_seg="${claim_seg%%[;&|]*}"; claim_seg="$claim_m ${claim_seg%%"$nl"*}"
+    # This invocation's own words: the match plus what follows, without the separator it starts with, cut at the
+    # next command boundary (the match itself can end on one: `dispatch;`).
+    claim_seg="$claim_m${claim_rest#*"$claim_m"}"
+    case "$claim_seg" in [\;\&\|\(]*|"$nl"*) claim_seg="${claim_seg:1}" ;; esac
+    claim_seg="${claim_seg%%[;&|]*}"; claim_seg="${claim_seg%%"$nl"*}"
     [[ $claim_seg =~ $re_help ]] || break
     claim_done="$claim_done$claim_before$claim_m"; claim_rest="${claim_rest#*"$claim_m"}"; claim_m=""
   done
