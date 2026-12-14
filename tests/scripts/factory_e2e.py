@@ -21,8 +21,8 @@ def _git(cwd, *a):
 
 def env(tmp_path, cloud_url: str | None = None) -> dict:
     tmp = Path(tmp_path)
-    e = {k: v for k, v in os.environ.items()
-         if not k.startswith(("SUPERLITE_", "CLAUDE", "MEM_")) and k != "HOME"}
+    e = {k: v for k, v in os.environ.items()  # no HERDR/TMUX: `factory send` must never open a real runs pane
+         if not k.startswith(("SUPERLITE_", "CLAUDE", "MEM_", "HERDR_", "TMUX")) and k != "HOME"}
     home = tmp / "home"
     cwd = tmp / "repo"
     for d in (home, home / "sl", home / "claude", cwd):
@@ -31,7 +31,7 @@ def env(tmp_path, cloud_url: str | None = None) -> dict:
     _git(cwd, "remote", "add", "origin", "git@github.com:acme/app.git")
     e.update(HOME=str(home), USERPROFILE=str(home), SUPERLITE_HOME=str(home / "sl"),
              CLAUDE_HOME=str(home / "claude"), CLAUDE_CODE_SESSION_ID="test-session", SUPERLITE_FACTORY_PATH=str(MEMKIND),
-             PYTHONDONTWRITEBYTECODE="1", SUPERLITE_WATCH_INLINE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8", _cwd=str(cwd))
+             PYTHONDONTWRITEBYTECODE="1", SUPERLITE_WATCH_INLINE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8", SUPERLITE_NO_RUNS_PANE="1", _cwd=str(cwd))
     if cloud_url:
         e["SUPERLITE_CLOUD_URL"] = cloud_url
     return e

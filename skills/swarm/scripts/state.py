@@ -20,6 +20,11 @@ def run_dir(start: Path) -> Path:
     return (Path(top) if r.returncode == 0 and top else Path(start)) / _DIR
 
 
+def runs_tui_dir(root) -> Path:
+    """The runs TUI folder (state.json, downloaded plans) directly under the project root `root`."""
+    return Path(root) / _DIR / "runs-tui"
+
+
 def path(start: Path, name: str) -> Path:
     return run_dir(start) / name
 

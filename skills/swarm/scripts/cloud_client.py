@@ -15,6 +15,10 @@ class CloudError(Exception):
         super().__init__(message)
 
 
+# What a provider (this client, a fake, a test double) may raise: callers that must outlive a provider failure catch these.
+PROVIDER_ERRORS = (CloudError, OSError, ValueError, TypeError, AttributeError, LookupError, RuntimeError)
+
+
 class Client:
     def __init__(self, url: str, token: str, timeout: float = 5.0) -> None:
         self.url = url.rstrip("/")
@@ -93,3 +97,72 @@ class Client:
 
     def attach(self, ref: str) -> dict:
         return self._call("GET", self._task(ref, "/attach", "runs"), None, ref)
+
+    # --- runs TUI verbs (additive) ---
+
+    def visible_runs(self) -> list[dict]:
+        """GET /api/runs: every run the caller can see. An older cloud answers 404 (CloudError.status)."""
+        return self._call("GET", "/api/runs") or []
+
+    def plan(self, ref: str) -> list[dict]:
+        """GET /api/runs/{ref}/plan: [{path, kind, markdown}]. 404 on an older cloud."""
+        return self._call("GET", self._task(ref, "/plan", "runs"), None, ref) or []
+
+    def last_event_id(self) -> int:
+        """Newest workspace event id, from the X-Last-Event-Id header of GET /api/runs.
+
+        0 when the header is absent (older cloud) or unreadable; never opens the SSE stream."""
+        req = urllib.request.Request(self.url + "/api/runs")
+        req.add_header("Authorization", f"Bearer {self._token}")
+        req.add_header("Accept", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                val = r.headers.get("X-Last-Event-Id")
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+            return 0
+        try:
+            return max(0, int(val))
+        except (TypeError, ValueError):
+            return 0
+
+    def workspace_events(self, after: int = 0):
+        """GET /api/events (SSE), resuming after id `after` (query and Last-Event-ID).
+
+        Yields {"id", "kind", "data"} for each new event; ends when the connection closes (the caller
+        reconnects with the last id). HTTP errors raise CloudError with .status; a drop mid-stream ends quietly."""
+        import cloud_stream  # late: cloud_stream imports this module
+
+        req = urllib.request.Request(self.url + "/api/events" + (f"?after={after}" if after else ""))
+        req.add_header("Authorization", f"Bearer {self._token}")
+        req.add_header("Accept", "text/event-stream")
+        if after:
+            req.add_header("Last-Event-ID", str(after))
+        try:
+            r = urllib.request.urlopen(req, timeout=30)
+        except urllib.error.HTTPError as e:
+            msg = ""
+            try:
+                msg = str(json.loads(e.read() or b"{}").get("error") or "")
+            except (OSError, ValueError, AttributeError, http.client.HTTPException):
+                pass
+            err = CloudError(self._scrub(msg) or f"HTTP {e.code}")
+            err.status = e.code
+            raise err from None
+        except (urllib.error.URLError, OSError, ValueError):
+            raise CloudError(f"cloud unreachable: {self.url}") from None
+        try:
+            with r:
+                yield from self._events_from(r, after, cloud_stream)
+        except (OSError, ValueError, http.client.HTTPException):
+            return
+
+    @staticmethod
+    def _events_from(r, last: int, cloud_stream):
+        for fr in cloud_stream._frames(r):
+            if fr.get("keepalive"):
+                continue
+            got = cloud_stream._decode(fr, last)
+            if got is None:
+                continue
+            last = got[0]
+            yield {"id": got[0], "kind": fr["event"], "data": got[1]}

@@ -1,0 +1,208 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
+
+import cloud_client  # noqa: E402
+import cloud_watch  # noqa: E402
+from run_detail import Detail  # noqa: E402
+
+
+def err(status, msg="boom"):
+    e = cloud_client.CloudError(msg)
+    e.status = status
+    return e
+
+
+class Prov:
+    def __init__(self, task=None, events=None):
+        self._task = task or {}
+        self._events = events or []
+        self.calls = []
+        self.fail = None
+
+    def _do(self, *a):
+        self.calls.append(a)
+        if self.fail:
+            raise self.fail
+
+    def task(self, ref):
+        return self._task
+
+    def events(self, ref, after=0):
+        return [e for e in self._events if e["id"] > after]
+
+    def nudge(self, ref, text):
+        self._do("nudge", ref, text)
+
+    def respond(self, ref, text):
+        self._do("respond", ref, text)
+
+    def cancel(self, ref):
+        self._do("cancel", ref)
+
+
+def mkrun(status="running", waiting_on=None, name="migrate-db-index", **kw):
+    r = {"name": name, "ref": "r1", "status": status, "waiting_on": waiting_on,
+         "started_by": "human"}
+    r.update(kw)
+    return r
+
+
+def det(status="running", waiting_on=None, **kw):
+    run = mkrun(status, waiting_on, **kw)
+    p = Prov(task={"status": status, "waiting_on": waiting_on})
+    d = Detail(p, run)
+    d.start()
+    return d, p
+
+
+def test_prompt_kinds():
+    assert det("waiting", "question")[0].prompt() == "answer› "
+    assert det("waiting", "plan")[0].prompt() == "approve?› "
+    assert det("running")[0].prompt() == "nudge› "
+    assert det("done")[0].prompt() == "run ended"
+
+
+def test_nudge():
+    d, p = det()
+    assert d.submit("hurry up") == "→ sent"
+    assert p.calls == [("nudge", "r1", "hurry up")]
+
+
+def test_answer():
+    d, p = det("waiting", "question")
+    assert d.submit("use btree") == "→ answered"
+    assert p.calls == [("respond", "r1", "use btree")]
+
+
+def test_approve():
+    d, p = det("waiting", "plan")
+    assert d.submit("/approve") == "→ approved"
+    assert p.calls == [("respond", "r1", "approve")]
+
+
+def test_cancel_asks():
+    d, p = det(name="swarm-lint")
+    msg = d.submit("/cancel")
+    assert msg == "⊘ cancel swarm-lint? this stops the run for everyone · y cancel · N keep"
+    assert p.calls == []
+
+
+def test_cancel_needs_y():
+    d, p = det()
+    d.submit("/cancel")
+    assert d.confirm("n") == "kept running"
+    assert p.calls == []
+    d.submit("/cancel")
+    assert d.confirm("\r") == "kept running"
+    assert d.confirm("y") == ""  # nothing pending any more
+    assert p.calls == []
+    d.submit("/cancel")
+    assert d.confirm("y") == "⊘ cancel sent"
+    assert p.calls == [("cancel", "r1")]
+
+
+def test_401():
+    d, p = det()
+    p.fail = err(401)
+    assert d.submit("hi") == "⚿ login expired · run /superlite:factory login"
+    p.fail = err(500, "server down")
+    assert d.submit("hi") == "✗ server down"
+    p.fail = err(409, "run ended")
+    d.submit("/cancel")
+    assert d.confirm("y") == "✗ run ended"
+
+
+def test_handle_input_is_the_router(monkeypatch):
+    seen = []
+
+    def spy(client, ref, line, state=None, say=None):
+        seen.append((client, ref, line, state, say))
+        return "nudge"
+
+    monkeypatch.setattr(cloud_watch, "handle_input", spy)
+    d, p = det()
+    assert d.submit("hello") == "→ sent"
+    assert seen[0][:3] == (p, "r1", "hello")
+    assert isinstance(seen[0][3], cloud_watch.WatchState)
+    assert p.calls == []  # the spy replaced the sending
+    d.submit("/cancel")
+    d.confirm("y")
+    assert seen[-1][2] == "/cancel"
+
+
+def test_ended_rejects_input():
+    d, p = det("done")
+    assert d.ended()
+    assert d.submit("hello") == "run ended"
+    assert d.submit("/cancel") == "run ended"
+    assert p.calls == []
+
+
+def test_ended_by_event():
+    d, p = det()
+    d.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "done"}})
+    assert d.ended() and d.submit("x") == "run ended"
+
+
+def test_held_answer_sent_on_waiting():
+    d, p = det()
+    d.on_event({"id": 5, "kind": "question", "data": {"text": "which?"}})
+    assert d.prompt() == "answer› "
+    assert "held" in d.submit("btree")
+    assert p.calls == []
+    d.on_event({"id": 6, "kind": "status", "data": {"to": "waiting"}})
+    assert p.calls == [("respond", "r1", "btree")]
+
+
+def test_feed_render():
+    evs = [{"id": 1, "kind": "text", "data": {"text": "hello\nworld"}},
+           {"id": 2, "kind": "tool", "data": {"tool": "Read", "target": "a.py"}}]
+    p = Prov(task={"status": "running"}, events=evs)
+    d = Detail(p, mkrun())
+    d.start()
+    d.on_event({"id": 3, "kind": "nudge", "data": {"text": "go"}})
+    lines = d.feed_lines()
+    assert lines[0] == "⏺ hello" and lines[1] == "  world"
+    assert "⏺ Read(a.py)" in lines
+    assert lines[-1] == "» nudge: go"
+    assert not any("\x1b" in ln for ln in lines)
+    assert any("\x1b" in ln for ln in d.feed_lines(color=True))
+
+
+def test_header():
+    d, _ = det("waiting", "question")
+    assert d.header(2, 6, {}) == "← ? answer? migrate-db-index · waiting (question) · human   [2/6]"
+    assert d.header(2, 6, {"compact": True}).startswith("← ? migrate-db-index")
+    assert "answer?" not in d.header(2, 6, {"compact": True})
+    assert d.header(1, 1, {"ascii": True}).startswith("<- ")
+    plan, _ = det("waiting", "plan")
+    assert "▤ approve?" in plan.header(1, 1, {})
+
+
+def test_concurrent_events_and_feed():
+    import threading
+    d, _ = det()
+
+    def pump():
+        for i in range(200):
+            d.on_event({"id": 100 + i, "kind": "text", "data": {"text": f"t{i}"}})
+
+    t = threading.Thread(target=pump)
+    t.start()
+    for _ in range(50):
+        d.feed_lines()
+    t.join()
+    assert len(d.feed_lines()) == 200
+
+
+def test_start_accepts_an_iterator_of_events():
+    class P(Prov):
+        def events(self, ref, after=0):
+            return iter([{"id": 3, "kind": "x", "data": {}}, {"id": 7, "kind": "x", "data": {}}])
+
+    d = Detail(P(task={"status": "running"}), mkrun())
+    d.start()
+    assert d.state.history_until == 7
+    assert len(d.feed_lines()) >= 0 and len(d._events) == 2

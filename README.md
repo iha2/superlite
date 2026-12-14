@@ -96,6 +96,15 @@ A read-only view, offered when you approve the plan (reply `approve map`), or op
 - Without the mod (a terminal session, another harness), `/superlite:tail` prints the same run as a **live feed**: every agent start and finish from `metrics.jsonl` and every ledger line from `progress.md` (`superlite-cli tail --dir .superlite`).
 - `/superlite:watch <ref>`: opens a watch pane on a cloud run. On a real terminal the feed scrolls at the top, a pinned agent tree shows each agent's tier, task, clock and tokens (green running, grey done, red failed), and an input line at the bottom sends nudges, `/approve` and `/cancel`. With no tty or a dumb terminal it prints plain lines. Works on macOS, Linux and Windows.
 
+### Runs pane
+
+`superlite-cli runs_tui` (or `/superlite:runs-tui`) opens a side pane in herdr or tmux that lists every run you can see on your factory, live: a symbol and a word per status (`⠋ running`, `? answer?`, `▤ approve?`, `✔ done`, `✘ failed`), a step bar, and the age of the last change. It opens by itself at session start and after `/superlite:send`.
+
+- Keys: `↑↓` move, `⏎` open a run (feed, plus a box to nudge, answer or `/approve`; `/cancel` asks `y/N` first), `p` plan, `t` time window, `l` live only, `w` needs-you, `s` status, `c` symbols only, `?` help, `q` quit. In a run, `Esc` goes back and `[` `]` switch runs.
+- It closes on: `q`; `superlite-cli runs_tui close`; the session ending; the owning session dying; 20 idle minutes with no live run; `auto off`.
+- Auto off: `superlite-cli runs_tui auto off` (this project), `prefer off` (every project) or `SUPERLITE_NO_RUNS_PANE=1` (one shell).
+- Plans open in [innomd](https://pypi.org/project/innomd/) when installed (`uv tool install innomd==0.5.1`), else in a built-in viewer.
+
 ---
 
 ## Install

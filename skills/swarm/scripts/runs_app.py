@@ -1,0 +1,433 @@
+"""Runs TUI app: views and keys. Pure state; the runtime feeds keys and events and paints screen().
+
+Key names passed to key(k): "up" "down" "left" "right" "enter" "esc" "f1" "backspace" "pgup" "pgdn"
+"ctrl-c", "[" "]" and printable characters as themselves (" " is space).
+key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd), "install"
+(runtime runs plan_view.install_cmd()), or None.
+Views: welcome, list, detail, help, plan_pick, plan_read, install.
+List: up/down/j/k move, enter open, p plan, t window, l live, w needs-you, c compact, r refresh,
+? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
+f1 help, ? help only when the input is empty. Plan: enter read, d download all, esc back.
+"""
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import cloud_client  # noqa: E402
+import line_editor  # noqa: E402
+import plan_view  # noqa: E402
+import run_detail  # noqa: E402
+import runs_model  # noqa: E402
+import runs_render  # noqa: E402
+import state  # noqa: E402
+
+TOAST_S = 4.0
+FLASH_S = 3.0
+BOX_ROWS = 3
+BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
+DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"), ("/approve", ""), ("/cancel", ""),
+                ("p/→", "plan"), ("?", "help")]
+PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
+READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
+              ("esc/←", "back")]
+EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f"}
+
+
+class App:
+    def __init__(self, provider, root, clock, size):
+        self.p = provider
+        self.root = Path(root)
+        self.clock = clock
+        self.size = size
+        self.color = False
+        self.ascii = bool(os.environ.get("SUPERLITE_ASCII"))
+        self.which = shutil.which
+        self.conn = "live"
+        self.model = runs_model.RunsModel(clock())
+        self.compact = False
+        self._asked_innomd = False
+        self._refs: set = set()
+        self._toast = ("", 0.0)
+        self._plan_from = "list"
+        self._plan_run: dict = {}
+        self.detail = None
+        self.editor = line_editor.LineEditor()
+        self._confirm = False
+        self._flash = ("", 0.0)
+        self._ask = ""
+        self._back = "list"
+        self.docs: list = []
+        self._sel = 0
+        self.reader = None
+        self._doc_name = ""
+        st = self._load_state()
+        self.compact = bool(st.get("compact"))
+        f = st.get("filters")
+        if isinstance(f, dict):
+            for k in self.model.filters:
+                ok = {"window": runs_model.WINDOWS, "status": runs_model.STATUSES}.get(k)
+                if k in f and (ok is None or f[k] in ok):
+                    self.model.filters[k] = f[k]
+        self.view = "list" if st.get("welcomed") else "welcome"
+        self.refresh()
+
+    # -- state file ---------------------------------------------------
+    @property
+    def _path(self) -> Path:
+        return state.runs_tui_dir(self.root) / "state.json"
+
+    def _load_state(self) -> dict:
+        try:
+            d = json.loads(self._path.read_text())
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, **extra) -> None:
+        st = self._load_state()
+        st.update(compact=self.compact, filters=dict(self.model.filters), **extra)
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps(st))
+        except OSError:
+            pass
+
+    # -- data ---------------------------------------------------------
+    def refresh(self) -> None:
+        now = self.clock()
+        try:
+            runs = list(self.p.visible_runs())
+        except cloud_client.CloudError as e:
+            self.conn = "expired" if getattr(e, "status", None) == 401 else "disconnected"
+            return
+        except cloud_client.PROVIDER_ERRORS:
+            self.conn = "disconnected"
+            return
+        if self.conn in ("expired", "disconnected"):
+            self.conn = "live"
+        self.model.load(runs, now)
+        self._refs = {r["ref"] for r in runs if r.get("ref")}
+
+    def event(self, ev: dict) -> None:
+        if not isinstance(ev, dict):
+            return
+        now = self.clock()
+        d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        ref = d.get("ref") or ev.get("ref")
+        kind = ev.get("kind")
+        upd = None
+        if ref and kind == "status" and d.get("to"):
+            upd = {"ref": ref, "status": d["to"], "updated": now}
+            if d["to"] != "waiting":
+                upd["waiting_on"] = None
+        elif ref and kind in ("question", "plan"):
+            upd = {"ref": ref, "status": "waiting", "waiting_on": kind, "updated": now}
+        if upd:
+            old = self.model._runs.get(ref)
+            if old is not None and all(old.get(k) == v for k, v in upd.items() if k != "updated"):
+                upd = None  # a replay of what the snapshot already shows: keep its time
+        if upd:
+            if ref not in self._refs:
+                self._refs.add(ref)
+                upd = {"name": d.get("run") or ref.split("/")[-1], "title": "", "doing": "", "step": None,
+                       "access": "", "owner_handle": "", "started_by": "", "url": "", "waiting_on": None,
+                       "given": False, "shared": False, **upd}
+            self.model.apply(upd, now)
+        if self.detail is not None and ref == self.detail.ref:
+            self.detail.on_event(ev)
+            cur = next((r for r in self.model.visible() if r["ref"] == ref), None)
+            if cur is not None:
+                self.detail.run.update(status=cur["status"], waiting_on=cur.get("waiting_on"))
+
+    # -- keys ---------------------------------------------------------
+    def key(self, k: str):
+        now = self.clock()
+        self.model.touch(now)
+        if k == "ctrl-c":
+            return "quit"
+        return getattr(self, "_k_" + self.view)(k, now)
+
+    def _k_welcome(self, k, now):
+        self.view = "list"
+        self._save(welcomed=True)
+
+    def _k_list(self, k, now):
+        m = self.model
+        if k in ("down", "j"):
+            m.select(1)
+        elif k in ("up", "k"):
+            m.select(-1)
+        elif k in ("enter", "right"):
+            self._open_detail()
+        elif k == "p":
+            self._open_plan("list")
+        elif k == "t":
+            m.cycle_window()
+            self._save()
+        elif k == "s":
+            m.cycle_status()
+            self._save()
+        elif k == "l":
+            m.toggle_live()
+            self._save()
+        elif k == "w":
+            m.toggle_needs_you()
+            self._save()
+        elif k == "c":
+            self.compact = not self.compact
+            self._save()
+        elif k == "r":
+            self.refresh()
+        elif k in ("?", "f1"):
+            self._back, self.view = "list", "help"
+        elif k == "q":
+            return "quit"
+
+    def _open_detail(self):
+        run = self.model.selected()
+        if run is None:
+            return
+        self.model.select(0)  # pin the selection
+        self.detail = run_detail.Detail(self.p, run)
+        self.detail.start()
+        self.editor = line_editor.LineEditor()
+        self._confirm, self._flash, self._ask = False, ("", 0.0), ""
+        self.view = "detail"
+
+    def _k_detail(self, k, now):
+        d = self.detail
+        if self._confirm:
+            self._confirm = False
+            self._ask = ""
+            self._set_flash(d.confirm(k))
+            return
+        if k == "esc" or (k == "left" and not self.editor.buf):
+            self.view = "list"
+        elif k == "right" and not self.editor.buf:
+            self._open_plan("detail")
+        elif k == "f1" or (k == "?" and not self.editor.buf):
+            self._back, self.view = "detail", "help"
+        elif k in ("[", "]") and not self.editor.buf:
+            self._step(1 if k == "]" else -1)
+        elif k == "p" and not self.editor.buf:
+            self._open_plan("detail")
+        elif k == "enter":
+            line, self.editor = self.editor.buf, line_editor.LineEditor()
+            res = d.submit(line)
+            self._confirm = d._confirming
+            if self._confirm:
+                self._ask = res
+            else:
+                self._set_flash(res)
+        elif k in EDIT_KEYS:
+            self.editor.feed(EDIT_KEYS[k])
+        elif len(k) == 1 and k.isprintable():
+            self.editor.feed(k.encode())
+
+    def _step(self, delta):
+        vis = self.model.visible()
+        refs = [r["ref"] for r in vis]
+        if self.detail.ref not in refs:
+            return
+        i = refs.index(self.detail.ref) + delta
+        if 0 <= i < len(vis):
+            self.model._sel = refs[i]
+            self.editor = line_editor.LineEditor()
+            self._open_detail()
+
+    def _k_help(self, k, now):
+        if k in ("?", "f1", "esc", "q", "left"):
+            self.view = self._back
+
+    # -- plan ---------------------------------------------------------
+    def _open_plan(self, origin):
+        self._plan_from = origin
+        run = self.detail.run if origin == "detail" else self.model.selected()
+        if run is None:
+            return
+        self._plan_run = run
+        docs, err = plan_view.fetch(self.p, run["ref"])
+        if err:
+            self._set_toast(err)
+            return
+        if not docs:
+            self._set_toast("no plan for this run yet")
+            return
+        self.docs, self._sel = docs, 0
+        self.view = "plan_pick"
+
+    def _set_toast(self, text):
+        self._toast = (text, self.clock() + TOAST_S)
+        self._flash = ("", 0.0)
+
+    def _set_flash(self, text):
+        self._flash = (text, self.clock() + FLASH_S)
+
+    def _k_plan_pick(self, k, now):
+        if k in ("down", "j"):
+            self._sel = min(self._sel + 1, len(self.docs) - 1)
+        elif k in ("up", "k"):
+            self._sel = max(self._sel - 1, 0)
+        elif k in ("esc", "left"):
+            self.view = self._plan_from
+        elif k == "d":
+            self._download()
+        elif k == "o":
+            return self._browser()
+        elif k in ("enter", "right"):
+            return self._read()
+
+    def _browser(self):
+        url = (self._plan_run or {}).get("url") or ""
+        if not url:
+            self._set_toast("no browser link for this run")
+            return None
+        return f"browser:{url}"
+
+    def _download(self):
+        paths = plan_view.download(self.root, self._plan_run.get("name", ""), self.docs)
+        folder = Path(paths[0]).parent.name if paths else ""
+        n = len(paths)
+        self._set_toast(f"✔ saved {n} file{'s' if n != 1 else ''} → {state.DIR_NAME}/runs-tui/plans/{folder}/")
+
+    def _read(self):
+        doc = self.docs[self._sel]
+        path = plan_view.download(self.root, self._plan_run.get("name", ""), [doc])[0]
+        if plan_view.innomd_path(self.which):
+            return f"innomd:{path}"
+        if not self._asked_innomd:
+            self._asked_innomd, self.view = True, "install"
+            return None
+        self._start_reader(doc)
+
+    def _start_reader(self, doc):
+        self._doc_name = Path(doc.get("path") or "").name
+        self.reader = plan_view.Reader(doc.get("markdown") or "", max(self.size()[1] - 4, 1))
+        self.view = "plan_read"
+
+    def _k_install(self, k, now):
+        if k in ("y", "Y"):
+            self.view = "plan_pick"
+            return "install"
+        self._start_reader(self.docs[self._sel])
+
+    def _k_plan_read(self, k, now):
+        r = self.reader
+        if k in ("down", "j"):
+            r.scroll(1)
+        elif k in ("up", "k"):
+            r.scroll(-1)
+        elif k in ("pgdn", " "):
+            r.page(1)
+        elif k == "pgup":
+            r.page(-1)
+        elif k == "g":
+            r.top()
+        elif k == "G":
+            r.end()
+        elif k == "d":
+            self._download()
+        elif k == "o":
+            return self._browser()
+        elif k in ("esc", "left"):
+            self.view = "plan_pick"
+
+    # -- screen -------------------------------------------------------
+    def _opts(self, now):
+        o = {"compact": self.compact, "ascii": self.ascii, "color": self.color, "conn": self.conn,
+             "spin": int(now * 8)}
+        left = self.model.idle_left(now)
+        if left is not None and left <= 60:
+            o["countdown"] = left
+        text, until = self._toast
+        if text and now < until:
+            o["toast"] = text
+        return o
+
+    def screen(self) -> list:
+        now = self.clock()
+        cols, rows = self.size()
+        o = self._opts(now)
+        v = self.view
+        if v == "welcome":
+            return plan_view.welcome_lines(cols, o)
+        if v == "help":
+            return plan_view.help_lines(cols, o)
+        if v == "list":
+            return runs_render.list_screen(self.model, now, cols, rows, o)
+        toast = o.get("toast", "")
+        rule = "─" * cols
+        if v == "detail":
+            return self._detail_screen(cols, rows, o)[0]
+        name = self._plan_run.get("name", "")
+        if v == "plan_pick":
+            out = [f"← ▤ {name} · plan", rule, *plan_view.picker_lines(self.docs, self._sel, cols, o)]
+            out += [rule, self._toast_line(toast, PICK_HINTS, o)]
+        elif v == "plan_read":
+            r = self.reader
+            out = [f"← {self._doc_name} · {name}   {r.percent()}%", rule, *r.lines(cols, self.color), rule,
+                   self._toast_line(toast, READ_HINTS, o)]
+        else:  # install
+            out = ["innomd makes plans easier to read · install it now? "
+                   f"({' '.join(plan_view.install_cmd())}) y/N"]
+        return [runs_render.clip(x, cols) for x in out]
+
+    def _detail_screen(self, cols, rows, o):
+        """The run detail frame and the box cursor as a 1-based (row, col), or None."""
+        now = self.clock()
+        d = self.detail
+        vis = [r["ref"] for r in self.model.visible()]
+        pos = vis.index(d.ref) + 1 if d.ref in vis else 0
+        box, cur = self._input_box(d, cols, now, o)
+        feed = d.feed_lines(self.color)
+        n = max(rows - 3 - len(box), 1)
+        body = feed[-n:]
+        out = [d.header(pos, len(vis), o), "─" * cols, *body, *[""] * (n - len(body))]
+        top = len(out)
+        out += [*box, runs_render.hints(DETAIL_HINTS, o)]
+        out = [runs_render.clip(s, cols) for s in out]
+        return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
+
+    def _input_box(self, d, cols, now, o):
+        """The bordered input box rows and the cursor (row in box, cell col), None when there is none."""
+        mode = d.mode()
+        title, hold = run_detail.MODES[mode]
+        w, cur = max(cols - 4, 1), None
+        border, tone = ("2", "") if mode == "ended" else ("1;36", "1;33" if mode in ("answer", "approve") else "")
+        if self._confirm:
+            rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
+        elif mode == "ended":
+            rows = [("", "")]
+        elif self.editor.buf:
+            r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
+            rows, cur = [(t, "") for t in r], (cr, cc)
+        else:
+            rows, cur = [(hold, "2")], (0, 0)
+        text, until = self._flash
+        if not (text and now < until):
+            text, until = self._toast
+            tint = "32"
+        else:
+            tint = "31" if text[0] in "✗⚿" else "32"
+        if text and now < until:
+            code = tint
+        else:
+            text, code = BOX_FOOT, "2"
+        return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
+
+    def cursor(self):
+        """Where the real cursor sits (1-based row, col), or None to hide it."""
+        if self.view != "detail" or self._confirm or self.detail is None or self.detail.ended():
+            return None
+        cols, rows = self.size()
+        return self._detail_screen(cols, rows, self._opts(self.clock()))[1]
+
+    @staticmethod
+    def _toast_line(toast, pairs, o):
+        return runs_render._paint(toast, "32", o) if toast else runs_render.hints(pairs, o)

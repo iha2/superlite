@@ -1,0 +1,252 @@
+{
+ "projection_note": "projection: fixed forecast saved at lint 2026-12-14T00:00:50 (plan edited since)",
+ "headline": {
+  "wall_min": {
+   "projected": 16.32,
+   "actual": 5.532
+  },
+  "cost_usd_agents": {
+   "projected": 1.649519,
+   "actual": 1.304851
+  },
+  "task_min": {
+   "projected": 59.84,
+   "actual": 11.002
+  },
+  "agents": {
+   "projected": 11,
+   "actual": 11
+  }
+ },
+ "feature": null,
+ "cost_split": {
+  "agents_usd": 1.161421,
+  "rework_usd": 0.14343,
+  "coordinator_usd": 33.871989,
+  "total_usd": 35.17684
+ },
+ "concurrency": {
+  "peak": 4,
+  "projected_peak": 7
+ },
+ "critical_path": {
+  "actual": [
+   "T3",
+   "T7",
+   "T10"
+  ],
+  "projected": [
+   "T8",
+   "T7",
+   "T10"
+  ],
+  "projected_min": 16.32
+ },
+ "model_mix": {
+  "haiku": {
+   "tasks": 1,
+   "cost_usd": 0.008585
+  },
+  "sonnet": {
+   "tasks": 5,
+   "cost_usd": 1.152836
+  },
+  "unknown": {
+   "tasks": 1,
+   "cost_usd": 0.14343
+  }
+ },
+ "coordinator_cost_by_model": {
+  "opus": 33.870389,
+  "sonnet": 0.0016
+ },
+ "quality": {
+  "tests": {
+   "passed": 218,
+   "failed": 0,
+   "skipped": 0,
+   "seconds": 19.6,
+   "mode": "fast",
+   "failures": [],
+   "skipped_tests": [],
+   "run_id": "20261214T091619-28599-f786b5"
+  },
+  "first_time_pass": 0,
+  "first_time_n": 0,
+  "rework_dispatches": 1,
+  "open_incidents": 83
+ },
+ "tasks": [
+  {
+   "task": "T9",
+   "model": null,
+   "pred_min": 5.44,
+   "actual_min": 0.0,
+   "delta": {
+    "abs": -5.44,
+    "pct": -100.0
+   },
+   "cost_usd": 0.14343,
+   "first_time_pass": null
+  },
+  {
+   "task": "T7",
+   "model": "sonnet",
+   "pred_min": 5.44,
+   "actual_min": 0.653,
+   "delta": {
+    "abs": -4.7867,
+    "pct": -88.0
+   },
+   "cost_usd": 0.090094,
+   "first_time_pass": null
+  },
+  {
+   "task": "T0",
+   "model": "haiku",
+   "pred_min": 5.44,
+   "actual_min": 0.692,
+   "delta": {
+    "abs": -4.7483,
+    "pct": -87.3
+   },
+   "cost_usd": 0.008585,
+   "first_time_pass": null
+  },
+  {
+   "task": "T10",
+   "model": "sonnet",
+   "pred_min": 5.44,
+   "actual_min": 1.335,
+   "delta": {
+    "abs": -4.105,
+    "pct": -75.5
+   },
+   "cost_usd": 0.126676,
+   "first_time_pass": null
+  },
+  {
+   "task": "T8",
+   "model": "sonnet",
+   "pred_min": 5.44,
+   "actual_min": 2.223,
+   "delta": {
+    "abs": -3.2167,
+    "pct": -59.1
+   },
+   "cost_usd": 0.296945,
+   "first_time_pass": null
+  },
+  {
+   "task": "T3",
+   "model": "sonnet",
+   "pred_min": 5.44,
+   "actual_min": 2.29,
+   "delta": {
+    "abs": -3.15,
+    "pct": -57.9
+   },
+   "cost_usd": 0.299557,
+   "first_time_pass": null
+  },
+  {
+   "task": "T1",
+   "model": "sonnet",
+   "pred_min": 5.44,
+   "actual_min": 3.808,
+   "delta": {
+    "abs": -1.6317,
+    "pct": -30.0
+   },
+   "cost_usd": 0.339564,
+   "first_time_pass": null
+  }
+ ],
+ "trend": "trend (last 3 runs): first-time pass n/a -> n/a -> n/a; findings 1 -> 0 -> 0; rework+fixer cost 0% -> 10% -> 11%",
+ "lessons": "lessons: 9 cached, 0 proven",
+ "cost_table": {
+  "source": "est",
+  "usd": 4.7196,
+  "tokens": 7744544,
+  "wall_min": 29953837.2487,
+  "rows": [
+   {
+    "agent": "a06e3f19c7364ccf8",
+    "model": "sonnet",
+    "wall_min": 3.0379,
+    "tokens": 891900,
+    "usd": 0.387
+   },
+   {
+    "agent": "a0c6c6b2710854a6b",
+    "model": "sonnet",
+    "wall_min": 11.1377,
+    "tokens": 187070,
+    "usd": 0.1434
+   },
+   {
+    "agent": "a12bab57eea6b02bf",
+    "model": "opus",
+    "wall_min": 16.5851,
+    "tokens": 1548394,
+    "usd": 1.1639
+   },
+   {
+    "agent": "a2f4b5d9d8abc48c5",
+    "model": "sonnet",
+    "wall_min": 29953752.5932,
+    "tokens": 0,
+    "usd": 0.0
+   },
+   {
+    "agent": "a463dfff84f74b440",
+    "model": "sonnet",
+    "wall_min": 3.8141,
+    "tokens": 732666,
+    "usd": 0.3396
+   },
+   {
+    "agent": "a4f94044183f66249",
+    "model": "haiku",
+    "wall_min": 0.6946,
+    "tokens": 170856,
+    "usd": 0.0086
+   },
+   {
+    "agent": "a7b13ed9139453915",
+    "model": "opus",
+    "wall_min": 35.6862,
+    "tokens": 2089366,
+    "usd": 1.5342
+   },
+   {
+    "agent": "a7b37d5c64c1e355f",
+    "model": "sonnet",
+    "wall_min": 5.5355,
+    "tokens": 1133111,
+    "usd": 0.4262
+   },
+   {
+    "agent": "a960db83af877e057",
+    "model": "opus",
+    "wall_min": 0.6709,
+    "tokens": 30866,
+    "usd": 0.1949
+   },
+   {
+    "agent": "acc12d059b53677a4",
+    "model": "sonnet",
+    "wall_min": 3.2857,
+    "tokens": 581408,
+    "usd": 0.3364
+   },
+   {
+    "agent": "ae80d4b5b48dbc436",
+    "model": "sonnet",
+    "wall_min": 4.2078,
+    "tokens": 378907,
+    "usd": 0.1854
+   }
+  ]
+ }
+}

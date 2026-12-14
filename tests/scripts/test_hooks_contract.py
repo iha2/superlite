@@ -22,6 +22,7 @@ REGISTERED = [
     ("SubagentStop", None, "capture-agent-stop"),
     ("Stop", None, "capture-host-usage"),
     ("UserPromptSubmit", None, "prompt"),
+    ("SessionEnd", None, "session-end"),
 ]
 SCRIPTS = [script for _e, _m, script in REGISTERED]
 

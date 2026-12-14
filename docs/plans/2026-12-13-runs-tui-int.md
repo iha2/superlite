@@ -44,6 +44,9 @@ flowchart LR
   T3 --> T9
   T7 --> T10
   T9 --> T10
+  T9 --> T11
+  T9 --> T12
+  T9 --> T13
 ```
 
 ### T0 runs test fake · Complexity 2 · Est. context 14k
@@ -166,7 +169,7 @@ e.g. runs_tui.main(["close"]) -> 0 printing "nothing open"; main([]) without a t
 **Tests:** fast
 **Model:** sonnet
 **Consumes:** none
-**Produces:** cloud_client.Client.visible_runs() -> list · cloud_client.Client.workspace_events(after: int = 0) -> Iterator · cloud_client.Client.plan(ref: str) -> list · cloud_client.Client.last_event_id() -> int
+**Produces:** cloud_client.Client.visible_runs() -> list[dict] · cloud_client.Client.workspace_events(after: int = 0) -> Iterator · cloud_client.Client.plan(ref: str) -> list[dict] · cloud_client.Client.last_event_id() -> int
 e.g. cloud_client.Client.visible_runs() -> GET /api/runs list; 404 -> CloudError status 404
 e.g. cloud_client.Client.workspace_events(5) -> SSE GET /api/events with Last-Event-ID 5, yields {"id", "kind", "data"} (reuse cloud_stream's reader)
 e.g. cloud_client.Client.plan("me/x") -> GET /api/runs/me/x/plan -> list of {path, kind, markdown}
@@ -201,3 +204,37 @@ e.g. docs.runs_tui_row() -> "| `runs_tui` | run, open, close, auto on/off/status
 **Review Focus:** command .md frontmatter; setup lists innomd (recommended, `uv tool install innomd==0.5.1` on a yes); tool header comment lists runs_tui
 **Test code (contracts):** existing tests/scripts/test_*commands_md.py pass
 **Steps:** 1 edit, 2 run tests: PASS
+
+### T11 hook contract and test isolation · Complexity 1 · Est. context 10k
+**Owns:** tests/scripts/conftest.py, tests/scripts/test_hooks_contract.py, tests/scripts/test_human_gate.py
+**Components:** 1
+**LOC owned:** 10
+**Tests:** fast
+**Model:** sonnet
+**Consumes:** none
+**Produces:** none
+**Notes:** Follow-up fix F-T9-1: SessionEnd registered in the hook contract lists; autouse SUPERLITE_NO_RUNS_PANE=1 so no test opens a pane.
+**Steps:** 1 edit, 2 run: PASS
+
+### T12 e2e harness isolation · Complexity 1 · Est. context 10k
+**Owns:** tests/scripts/factory_e2e.py
+**Components:** 1
+**LOC owned:** 6
+**Tests:** fast
+**Model:** sonnet
+**Consumes:** none
+**Produces:** none
+**Notes:** Follow-up fix F-FR-3: the e2e env strips HERDR_*/TMUX* and sets SUPERLITE_NO_RUNS_PANE=1 so `factory send` never opens a real pane.
+**Steps:** 1 edit, 2 run: PASS
+
+### T13 runs-tui state dir helper · Complexity 1 · Est. context 10k
+**Owns:** skills/swarm/scripts/state.py
+**Components:** 1
+**LOC owned:** 5
+**Tests:** fast
+**Model:** sonnet
+**Consumes:** none
+**Produces:** state.runs_tui_dir(root) -> Path
+e.g. state.runs_tui_dir("/r") -> Path("/r/.superlite/runs-tui")
+**Notes:** Follow-up fix F-FR-5: the repo rule keeps `.superlite` spelled only in state.py.
+**Steps:** 1 edit, 2 run: PASS
