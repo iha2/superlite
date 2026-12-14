@@ -801,6 +801,31 @@ def test_next_commands_words_do_not_leak_into_the_claim(proj):
     assert not (wt / ".superlite" / "run-owner").exists()
 
 
+def test_subshell_cd_does_not_move_the_claim(proj):
+    wt = _hub_and_worktree(proj, wt_run=True)
+    _claim(proj, "new-2", '(cd .claude/worktrees/side && :); superlite-cli dispatch --plan docs/plans/p.md')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+    assert (wt / ".superlite" / "run-owner").read_text() == "side-old\n"
+
+
+def test_build_prime_claims_the_folder_it_writes(proj):
+    (proj / ".git").mkdir()
+    _claim(proj, "hub-1")
+    app = proj / "app"
+    app.mkdir()
+    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": 'bash "$CLI" build_prime --plan ../docs/plans/p.md'},
+                      "session_id": "app-2", "cwd": str(app)})
+    assert run(proj, None, None, raw=raw).returncode == 0
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+    assert (app / ".superlite" / "run-owner").read_text().strip() == "app-2"
+    (app / ".superlite" / "prime.md").write_text("prime")  # what build_prime writes there
+    edit = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(app / "src" / "a.py")},
+                       "session_id": "app-2", "cwd": str(app)})
+    assert run(proj, None, None, raw=edit).returncode == 2  # later checks select that run
+    _claim(proj, "x-3", 'bash "$CLI" build_prime --out /tmp/elsewhere/prime.md')  # not a run folder: no claim
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")

@@ -279,9 +279,10 @@ if [ -n "$claim_cmd" ]; then
   if [ -n "$claim_m" ]; then
     claim_pending=1; claim_pre="$claim_done$claim_before"
     # A cd before the invocation moves the checkout the run is claimed in. One plain `cd DIR` is followed; any other
-    # (several, pushd/popd, a quoted, $, ~ or .. folder) is ambiguous, so the call claims nothing.
+    # (several, pushd/popd, in a subshell or group, a quoted, $, ~ or .. folder) is ambiguous: no claim.
     re_cd='(^|[;&|('"$nl"'])[[:space:]]*(cd|pushd|popd)([[:space:]]+([^[:space:];&|()]+))?([[:space:];&|)]|$)'
     claim_ncd=0; claim_cdarg=""; claim_cdcmd=""
+    case "$claim_pre" in *'('*|*'{'*) [[ $claim_pre =~ $re_cd ]] && claim_pending=0 ;; esac   # a cd in ( ) or { }: scope unknown
     while [[ $claim_pre =~ $re_cd ]]; do
       claim_ncd=$((claim_ncd+1)); claim_cdcmd="${BASH_REMATCH[2]}"; claim_cdarg="${BASH_REMATCH[4]}"
       claim_pre="${claim_pre#*"${BASH_REMATCH[0]}"}"
@@ -328,24 +329,37 @@ fi
 # The superlite scripts write to the .superlite of the checkout they run in (a linked worktree has its own), not
 # always the hub run up_to_run found above it.
 # checkout_run DIR [NEW]: into CRUN, the .superlite of the checkout holding DIR when that checkout has its own run
-# (or NEW=1: this call starts one there), else the found run (sd). A . component in DIR is dropped first.
+# or the nearest folder between DIR and that checkout whose .superlite holds a run; NEW=1: this call starts one in
+# the checkout. Else the found run (sd). A . component in DIR is dropped first.
 checkout_run() {
   local co="${1//\\//}" d up
   while [[ $co == */./* ]]; do co="${co//\/.\//\/}"; done
   co="${co%/.}"; co="${co#./}"
   d="$co"
-  while [ ! -e "$d/.git" ]; do
+  while :; do   # the nearest folder at or above DIR whose .superlite holds a run, up to the checkout root
+    { [ -f "$d/.superlite/stable.json" ] || [ -f "$d/.superlite/prime.md" ] || [ -f "$d/.superlite/pool.json" ]; } \
+      && { CRUN="$d/.superlite"; return 0; }
+    [ -e "$d/.git" ] && break
     up="${d%/*}"; { [ -z "$up" ] || [ "$up" = "$d" ]; } && { d="${sd%/.superlite}"; break; }; d="$up"   # no checkout
   done
   CRUN="$sd"
-  if [ "$d/.superlite" != "$sd" ] && { [ "${2:-0}" = 1 ] || [ -f "$d/.superlite/stable.json" ] \
-       || [ -f "$d/.superlite/prime.md" ] || [ -f "$d/.superlite/pool.json" ]; }; then CRUN="$d/.superlite"; fi
+  [ "${2:-0}" = 1 ] && [ "$d/.superlite" != "$sd" ] && CRUN="$d/.superlite"
+  return 0
 }
 # rsd: the run this session is checked against, from its own working folder; the guard judges the whole call by it.
 # claim_sd: the run a claim is written to, from the folder the invocation runs in (a plain `cd DIR` before it).
 checkout_run "${in_cwd:-$proj0}"; rsd="$CRUN"
 claim_sd="$rsd"
-if [ "$claim_pending" = 1 ]; then checkout_run "${claim_dir:-${in_cwd:-$proj0}}" 1; claim_sd="$CRUN"; fi
+if [ "$claim_pending" = 1 ]; then
+  case "$claim_m" in
+    *build_prime*)   # writes prime.md into its --out folder, by default .superlite where it runs
+      if [ "$claim_opt" = out ]; then claim_sd="$claim_dir"; else claim_sd="${claim_dir:-${in_cwd:-$proj0}}/.superlite"; fi
+      claim_sd="${claim_sd//\\//}"
+      while [[ $claim_sd == */./* ]]; do claim_sd="${claim_sd//\/.\//\/}"; done
+      case "$claim_sd" in */.superlite) ;; *) claim_pending=0; claim_sd="$rsd" ;; esac ;;   # not a run folder
+    *) checkout_run "${claim_dir:-${in_cwd:-$proj0}}" 1; claim_sd="$CRUN" ;;
+  esac
+fi
 # claim_run: called by hooks/pre-tool once the guards have allowed the call, so a denied dispatch claims nothing.
 # The stop note is kept as stopped.prev.md.
 claim_run() {
