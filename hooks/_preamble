@@ -233,7 +233,7 @@ jstr session_id; sid="$REPLY"
 [ -n "$sid" ] || { jstr conversation_id; sid="$REPLY"; }
 [ -n "$sid" ] || sid="${CLAUDE_CODE_SESSION_ID:-}"
 re_subagent='"(agent_id|parent_tool_call_id)"[[:space:]]*:[[:space:]]*"[^"]'
-re_shell='"tool_name"[[:space:]]*:[[:space:]]*"(Bash|Shell|PowerShell)"'
+re_shell='"tool_name"[[:space:]]*:[[:space:]]*"(Bash|Shell|PowerShell|Monitor)"'
 claim_pending=0
 if [ -n "$sid" ] && [ -d "$sd" ] && [[ $input =~ $re_shell ]] && ! [[ $input =~ $re_subagent ]]; then
   jstr command; claim_cmd="$REPLY"
@@ -271,4 +271,7 @@ if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$sd/run-owner" ]; then
   run_owner="${run_owner%$'\r'}"
   [ -n "$run_owner" ] && [ "$run_owner" != "$sid" ] && coord=0
 fi
+# A call that claims the run is checked as its coordinator: `superlite-cli dispatch; sed -i ... src/x` must not slip
+# past the guard on the old owner or stop state. The claim itself is written only once every guard has allowed it.
+[ "$active" = 1 ] && [ "$claim_pending" = 1 ] && coord=1
 true

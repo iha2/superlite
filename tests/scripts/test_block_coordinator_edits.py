@@ -568,13 +568,44 @@ def test_subagent_does_not_claim(proj):
 
 
 def test_nested_worktree_session_not_gated(proj):
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')  # up_to_run finds the parent run by it
     _claim(proj, "owner-1")
     wt = proj / ".claude" / "worktrees" / "side"
     wt.mkdir(parents=True)
     (wt / ".git").write_text("gitdir: elsewhere\n")
-    raw = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(wt / "a.py")},
-                      "session_id": "side-2", "cwd": str(wt)})
-    assert run(wt, None, None, raw=raw).returncode == 0
+
+    def edit_in_wt(sid):
+        raw = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(wt / "a.py")},
+                          "session_id": sid, "cwd": str(wt)})
+        return run(wt, None, None, raw=raw)
+
+    assert edit_in_wt("owner-1").returncode == 2  # the parent run is found and gates its owner
+    assert edit_in_wt("side-2").returncode == 0
+
+
+def test_monitor_dispatch_claims(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    run(proj, "Monitor", {"command": 'bash "$CLI" dispatch --plan p.md'}, session_id="new-2")
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-2"
+    assert not (proj / ".superlite" / "stopped.md").exists()
+
+
+def test_claiming_call_is_checked_as_coordinator(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    r = _claim(proj, "owner-1", 'bash "$CLI" dispatch; sed -i s/a/b/ src/app.py')
+    assert r.returncode == 2
+    assert (proj / ".superlite" / "stopped.md").read_text() == "note\n"  # denied: nothing claimed
+
+
+def test_rewrite_denial_claims_nothing(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    r = _claim(proj, "other-2", 'bash "$CLI" dispatch; pytest tests >/dev/null')
+    assert r.returncode == 2
+    assert (proj / ".superlite" / "run-owner").read_text() == "owner-1\n"
+    assert (proj / ".superlite" / "stopped.md").read_text() == "note\n"
 
 
 def test_stopped_run_releases_guard_and_resume_rearms(proj):

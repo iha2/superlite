@@ -22,6 +22,6 @@ case "$here" in */*) here="${here%/*}" ;; *) here="." ;; esac
 guard_kill
 guard_watch
 guard_edits
-claim_run   # only reached when no guard denied the call
 guard_rewrite
+claim_run   # only reached when no guard denied the call
 exit 0
