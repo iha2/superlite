@@ -778,6 +778,18 @@ def test_worktree_run_protects_files_through_variable_paths(tmp_path):
         assert run(tmp_path, None, None, raw=raw).returncode == 2, sid
 
 
+def test_help_invocations_do_not_claim(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    for cmd in ("superlite-cli dispatch --help", 'bash "$CLI" build_prime -h', 'bash "$CLI" dispatch "--help"',
+                'bash "$CLI" plan_tools lint --stable --help'):
+        _claim(proj, "other-2", cmd)
+        assert (proj / ".superlite" / "run-owner").read_text().strip() == "owner-1", cmd
+        assert (proj / ".superlite" / "stopped.md").exists(), cmd
+    _claim(proj, "new-3", 'superlite-cli dispatch --help; bash "$CLI" dispatch --plan p.md')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")

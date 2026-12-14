@@ -245,7 +245,7 @@ if [ -n "$claim_cmd" ]; then
   # Quoted spans are text, not commands: a span that is the CLI itself ("$CLI", "/x/superlite-cli") stays as
   # superlite-cli, any other becomes Q, so `git commit -m "x; superlite-cli dispatch"` claims nothing.
   re_q="^([^\"']*)([\"'])(.*)$"; re_cli_span='(^|/)superlite-cli$|^\$CLI$|^\$\{CLI\}$'
-  re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable)$'
+  re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable|-h|--help)$'
   claim_q=$'\x06'   # stands for quoted prose; no real path or word holds this byte
   claim_sp=$'\x07'  # a space inside a quoted --plan/--out/--pool path
   re_locopt_end='--(plan|out|pool)[= ]$'; re_eq='(=|[[:space:]])'
@@ -263,9 +263,17 @@ if [ -n "$claim_cmd" ]; then
   re_inv='(^|[;&|('"$nl"'])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
   re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
   re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
-  if [[ $claim_cmd =~ $re_claim || $claim_cmd =~ $re_claim_lint ]]; then
-    claim_pending=1; claim_m="${BASH_REMATCH[0]}"; claim_pre="${claim_cmd%%"$claim_m"*}"
-    claim_seg="${claim_cmd#*"$claim_m"}"; claim_seg="${claim_seg%%[;&|]*}"; claim_seg="$claim_m ${claim_seg%%"$nl"*}"
+  # The first invocation that is not a help request (-h, --help: argparse prints and exits, nothing runs) claims.
+  re_help='(^|[[:space:]])(-h|--help)([[:space:]]|$)'
+  claim_rest="$claim_cmd"; claim_done=""; claim_m=""
+  while [[ $claim_rest =~ $re_claim || $claim_rest =~ $re_claim_lint ]]; do
+    claim_m="${BASH_REMATCH[0]}"; claim_before="${claim_rest%%"$claim_m"*}"
+    claim_seg="${claim_rest#*"$claim_m"}"; claim_seg="${claim_seg%%[;&|]*}"; claim_seg="$claim_m ${claim_seg%%"$nl"*}"
+    [[ $claim_seg =~ $re_help ]] || break
+    claim_done="$claim_done$claim_before$claim_m"; claim_rest="${claim_rest#*"$claim_m"}"; claim_m=""
+  done
+  if [ -n "$claim_m" ]; then
+    claim_pending=1; claim_pre="$claim_done$claim_before"
     # A cd before the invocation moves the checkout the run is claimed in. One plain `cd DIR` is followed; any other
     # (several, pushd/popd, a quoted, $, ~ or .. folder) is ambiguous, so the call claims nothing.
     re_cd='(^|[;&|('"$nl"'])[[:space:]]*(cd|pushd|popd)([[:space:]]+([^[:space:];&|()]+))?([[:space:];&|)]|$)'
