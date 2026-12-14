@@ -235,7 +235,7 @@ jstr session_id; sid="$REPLY"
 re_subagent='"(agent_id|parent_tool_call_id)"[[:space:]]*:[[:space:]]*"[^"]'
 re_shell='"tool_name"[[:space:]]*:[[:space:]]*"(Bash|Shell|PowerShell|Monitor)"'
 claim_pending=0; claim_cmd=""; claim_dir=""
-if [ -n "$sid" ] && [[ $input =~ $re_shell ]] && ! [[ $input =~ $re_subagent ]]; then
+if [[ $input =~ $re_shell ]] && ! [[ $input =~ $re_subagent ]]; then   # no session id: still a claim (stop note)
   jstr command; claim_cmd="$REPLY"
   case "$claim_cmd" in *superlite-cli*|*CLI*) ;; *) claim_cmd="" ;; esac   # most commands: no CLI, no quote parsing
   case "$claim_cmd" in *build_prime*|*dispatch*|*wave0*|*plan_tools*) ;; *) claim_cmd="" ;; esac
@@ -247,6 +247,7 @@ if [ -n "$claim_cmd" ]; then
   re_q="^([^\"']*)([\"'])(.*)$"; re_cli_span='(^|/)superlite-cli$|^\$CLI$|^\$\{CLI\}$'
   re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable)$'
   claim_q=$'\x06'   # stands for quoted prose; no real path or word holds this byte
+  claim_sp=$'\x07'  # a space inside a quoted --plan path
   claim_s="$claim_cmd"; claim_cmd=""
   while [[ $claim_s =~ $re_q ]]; do
     claim_cmd="$claim_cmd${BASH_REMATCH[1]}"; claim_qc="${BASH_REMATCH[2]}"; claim_s="${BASH_REMATCH[3]}"
@@ -254,6 +255,7 @@ if [ -n "$claim_cmd" ]; then
     case "$claim_s" in *"$claim_qc"*) claim_s="${claim_s#*"$claim_qc"}" ;; *) claim_s="" ;; esac
     if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"
     elif [[ $claim_span =~ $re_claim_word ]]; then claim_cmd="$claim_cmd$claim_span"   # "dispatch", "--stable"
+    elif [[ $claim_cmd == *"--plan " || $claim_cmd == *"--plan=" ]]; then claim_cmd="$claim_cmd${claim_span// /$claim_sp}"
     else claim_cmd="$claim_cmd$claim_q"; fi
   done
   claim_cmd="$claim_cmd$claim_s"
@@ -261,7 +263,8 @@ if [ -n "$claim_cmd" ]; then
   re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
   re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
   if [[ $claim_cmd =~ $re_claim || $claim_cmd =~ $re_claim_lint ]]; then
-    claim_pending=1; claim_pre="${claim_cmd%%"${BASH_REMATCH[0]}"*}"
+    claim_pending=1; claim_m="${BASH_REMATCH[0]}"; claim_pre="${claim_cmd%%"$claim_m"*}"
+    claim_seg="${claim_cmd#*"$claim_m"}"; claim_seg="${claim_seg%%[;&|]*}"; claim_seg="$claim_m ${claim_seg%%"$nl"*}"
     # A cd before the invocation moves the checkout the run is claimed in. One plain `cd DIR` is followed; any other
     # (several, pushd/popd, a quoted, $, ~ or .. folder) is ambiguous, so the call claims nothing.
     re_cd='(^|[;&|('"$nl"'])[[:space:]]*(cd|pushd|popd)([[:space:]]+([^[:space:];&|()]+))?([[:space:];&|)]|$)'
@@ -280,6 +283,22 @@ if [ -n "$claim_cmd" ]; then
         *) claim_pending=0 ;;
       esac
     fi
+    # lint --stable, dispatch and wave0 keep their state in the plan's checkout (plan_tools.run_dir); build_prime
+    # writes .superlite/prime.md where it runs. A plain --plan PATH is followed from the folder the command runs in.
+    case "$claim_m" in *build_prime*) ;; *)
+      re_plan='--plan(=|[[:space:]]+)([^[:space:];&|()]+)'
+      if [ "$claim_pending" = 1 ] && [[ $claim_seg =~ $re_plan ]]; then
+        claim_plan="${BASH_REMATCH[2]//$claim_sp/ }"; claim_plan="${claim_plan//\\//}"
+        case "$claim_plan" in
+          *"$claim_q"*|*'$'*|'~'*) claim_pending=0 ;;   # unknown plan folder: ambiguous
+          */*) case "$claim_plan" in
+                 /*|[A-Za-z]:/*) claim_dir="${claim_plan%/*}" ;;
+                 *) claim_dir="${claim_dir:-${in_cwd:-$proj0}}"; claim_dir="${claim_dir//\\//}/${claim_plan%/*}" ;;
+               esac
+               case "$claim_dir" in ..|../*|*/..|*/../*) claim_pending=0 ;; esac ;;
+        esac
+      fi ;;
+    esac
   fi
 fi
 # The superlite scripts write to the .superlite of the checkout they run in (a linked worktree has its own), not
@@ -308,7 +327,7 @@ if [ "$claim_pending" = 1 ]; then checkout_run "${claim_dir:-${in_cwd:-$proj0}}"
 claim_run() {
   [ "$claim_pending" = 1 ] || return 0
   [ -d "$claim_sd" ] || mkdir -p "$claim_sd" 2>/dev/null || return 0   # build_prime creates .superlite for a new run
-  printf '%s\n' "$sid" > "$claim_sd/run-owner" 2>/dev/null
+  [ -n "$sid" ] && printf '%s\n' "$sid" > "$claim_sd/run-owner" 2>/dev/null
   [ -f "$claim_sd/stopped.md" ] && mv -f "$claim_sd/stopped.md" "$claim_sd/stopped.prev.md" 2>/dev/null
   return 0
 }
@@ -324,5 +343,7 @@ if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$rsd/run-owner" ]; then
 fi
 # A call that claims the run is checked as its coordinator: `superlite-cli dispatch; sed -i ... src/x` must not slip
 # past the guard on the old owner or stop state. The claim itself is written only once every guard has allowed it.
-[ "$claim_pending" = 1 ] && [ "$claim_sd" = "$rsd" ] && { [ -f "$rsd/stable.json" ] || [ -f "$rsd/prime.md" ] || [ -f "$rsd/pool.json" ]; } && coord=1
+# That holds when it claims another checkout's run too: the earlier and later writes of the call are judged as the
+# coordinator's, against this session's project (cproj), which holds the nested worktree.
+[ "$claim_pending" = 1 ] && coord=1
 true
