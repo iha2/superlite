@@ -765,6 +765,19 @@ def test_claim_without_superlite_dir_still_checks_writes(tmp_path):
     assert not (tmp_path / ".superlite" / "run-owner").exists()
 
 
+def test_worktree_run_protects_files_through_variable_paths(tmp_path):
+    (tmp_path / ".git").mkdir()
+    wt = tmp_path / ".claude" / "worktrees" / "side"
+    (wt / ".superlite").mkdir(parents=True)
+    (tmp_path / ".superlite").mkdir()  # idle hub
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+    (wt / ".superlite" / "prime.md").write_text("prime")
+    cmd = 'P=.; echo x > "$P/.superlite"/orchestrator.json'
+    for sid in ("side-2", "other-3"):
+        raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": sid, "cwd": str(wt)})
+        assert run(tmp_path, None, None, raw=raw).returncode == 2, sid
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")

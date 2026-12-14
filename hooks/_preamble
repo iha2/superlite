@@ -345,8 +345,9 @@ claim_run() {
 }
 active=0
 { [ -f "$sd/stable.json" ] || [ -f "$sd/prime.md" ] || [ -f "$sd/pool.json" ]; } && active=1
-coord=0
-{ [ -f "$rsd/stable.json" ] || [ -f "$rsd/prime.md" ] || [ -f "$rsd/pool.json" ]; } && coord=1
+ractive=0   # the selected run (rsd) is on, whoever owns it and stopped or not
+{ [ -f "$rsd/stable.json" ] || [ -f "$rsd/prime.md" ] || [ -f "$rsd/pool.json" ]; } && ractive=1
+coord="$ractive"
 [ "$coord" = 1 ] && [ -f "$rsd/stopped.md" ] && coord=0
 if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$rsd/run-owner" ]; then
   IFS= read -r run_owner < "$rsd/run-owner" || true
