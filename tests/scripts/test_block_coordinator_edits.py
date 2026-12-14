@@ -759,6 +759,12 @@ def test_build_prime_out_and_dispatch_pool_claim_their_checkout(proj):
     assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
 
 
+def test_claim_without_superlite_dir_still_checks_writes(tmp_path):
+    r = _claim(tmp_path, "owner-1", 'bash "$CLI" build_prime --plan docs/plans/p.md; sed -i s/a/b/ src/app.py')
+    assert r.returncode == 2
+    assert not (tmp_path / ".superlite" / "run-owner").exists()
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")
