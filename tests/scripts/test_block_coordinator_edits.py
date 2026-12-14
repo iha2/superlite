@@ -826,6 +826,19 @@ def test_build_prime_claims_the_folder_it_writes(proj):
     assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
 
 
+def test_dispatch_claims_checkout_root_not_nested_run(proj):
+    (proj / ".git").mkdir()
+    _claim(proj, "hub-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    app = proj / "app"
+    (app / ".superlite").mkdir(parents=True)
+    (app / ".superlite" / "prime.md").write_text("prime")
+    _claim(proj, "hub-2", "superlite-cli dispatch --plan app/docs/plans/p.md")
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-2"
+    assert not (proj / ".superlite" / "stopped.md").exists()
+    assert not (app / ".superlite" / "run-owner").exists()
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")

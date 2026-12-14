@@ -329,8 +329,8 @@ fi
 # The superlite scripts write to the .superlite of the checkout they run in (a linked worktree has its own), not
 # always the hub run up_to_run found above it.
 # checkout_run DIR [NEW]: into CRUN, the .superlite of the checkout holding DIR when that checkout has its own run
-# or the nearest folder between DIR and that checkout whose .superlite holds a run; NEW=1: this call starts one in
-# the checkout. Else the found run (sd). A . component in DIR is dropped first.
+# or (for the guard) the nearest folder between DIR and that checkout whose .superlite holds a run; NEW=1 (a claim
+# by lint, dispatch or wave0, which keep state at the checkout root): the checkout's .superlite. Else the found run (sd). A . component in DIR is dropped first.
 checkout_run() {
   local co="${1//\\//}" d up
   while [[ $co == */./* ]]; do co="${co//\/.\//\/}"; done
@@ -338,7 +338,7 @@ checkout_run() {
   d="$co"
   while :; do   # the nearest folder at or above DIR whose .superlite holds a run, up to the checkout root
     { [ -f "$d/.superlite/stable.json" ] || [ -f "$d/.superlite/prime.md" ] || [ -f "$d/.superlite/pool.json" ]; } \
-      && { CRUN="$d/.superlite"; return 0; }
+      && [ "${2:-0}" != 1 ] && { CRUN="$d/.superlite"; return 0; }   # NEW=1 (a claim) goes on to the checkout root
     [ -e "$d/.git" ] && break
     up="${d%/*}"; { [ -z "$up" ] || [ "$up" = "$d" ]; } && { d="${sd%/.superlite}"; break; }; d="$up"   # no checkout
   done
