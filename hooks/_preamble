@@ -1,7 +1,7 @@
 # Sourced by hooks/pre-tool and hooks/prompt (not run on its own). Reads the hook's stdin JSON once and
 # finds the plugin root, the project, and the run state folder. Bash builtins only (each external process
 # costs ~250 ms on Windows). Sets: input, root, in_cwd, proj0 (where the host says the project is), proj (the
-# folder at or above it that holds the run), sd (proj/.superlite), active (1 while a build run is on).
+# folder at or above it that holds the run), sd (proj/.superlite), active (1 while a build run is on), coord (1 when this session coordinates it).
 
 # The first 8192 characters come from the builtin (it reads a pipe byte by byte, ~0.5 s per MB); the rest of a
 # large input, if any, comes from one cat. The builtin returns 1 at EOF, which is fine.
@@ -221,6 +221,54 @@ up_to_run "$proj"; proj="$UP"
 if [ -n "$in_cwd" ]; then up_to_run "$in_cwd"; [ -f "$UP/.superlite/orchestrator.json" ] && proj="$UP"; fi
 sd="$proj/.superlite"
 
+# active: 1 while a build run is on (its state files exist); _rewrite reads it. coord: 1 when this session is
+# that run's coordinator, which is what hooks/_edits gates. Not the coordinator: the run was stopped
+# (/superlite:stop left .superlite/stopped.md), or .superlite/run-owner names another host session (a second chat
+# in the checkout, a worktree below it). A coordinator claims the run when it invokes superlite-cli build_prime,
+# dispatch, wave0 or plan_tools lint --stable (as the command, not text inside one) and the call is allowed;
+# that also moves stopped.md to stopped.prev.md. A run with no run-owner gates every session, as before.
+# Best effort, like the rest of the guard: a heredoc line or an escaped quote that looks like an invocation also
+# claims, and the last session to claim is the coordinator. run-owner is not a protected file.
+jstr session_id; sid="$REPLY"
+[ -n "$sid" ] || { jstr conversation_id; sid="$REPLY"; }
+[ -n "$sid" ] || sid="${CLAUDE_CODE_SESSION_ID:-}"
+re_subagent='"(agent_id|parent_tool_call_id)"[[:space:]]*:[[:space:]]*"[^"]'
+re_shell='"tool_name"[[:space:]]*:[[:space:]]*"(Bash|Shell|PowerShell)"'
+claim_pending=0
+if [ -n "$sid" ] && [ -d "$sd" ] && [[ $input =~ $re_shell ]] && ! [[ $input =~ $re_subagent ]]; then
+  jstr command; claim_cmd="$REPLY"
+  jdecode claim_cmd edits; join_continuations claim_cmd   # real quotes and newlines
+  # Quoted spans are text, not commands: a span that is the CLI itself ("$CLI", "/x/superlite-cli") stays as
+  # superlite-cli, any other becomes Q, so `git commit -m "x; superlite-cli dispatch"` claims nothing.
+  re_q="^([^\"']*)([\"'])(.*)$"; re_cli_span='(^|/)superlite-cli$|^\$CLI$|^\$\{CLI\}$'
+  claim_s="$claim_cmd"; claim_cmd=""
+  while [[ $claim_s =~ $re_q ]]; do
+    claim_cmd="$claim_cmd${BASH_REMATCH[1]}"; claim_qc="${BASH_REMATCH[2]}"; claim_s="${BASH_REMATCH[3]}"
+    claim_span="${claim_s%%"$claim_qc"*}"
+    case "$claim_s" in *"$claim_qc"*) claim_s="${claim_s#*"$claim_qc"}" ;; *) claim_s="" ;; esac
+    if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"; else claim_cmd="${claim_cmd}Q"; fi
+  done
+  claim_cmd="$claim_cmd$claim_s"
+  re_inv='(^|[;&|('"$nl"'])[[:space:]]*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
+  re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
+  re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
+  [[ $claim_cmd =~ $re_claim || $claim_cmd =~ $re_claim_lint ]] && claim_pending=1
+fi
+# claim_run: called by hooks/pre-tool once the guards have allowed the call, so a denied dispatch claims nothing.
+# The stop note is kept as stopped.prev.md.
+claim_run() {
+  [ "$claim_pending" = 1 ] || return 0
+  printf '%s\n' "$sid" > "$sd/run-owner" 2>/dev/null
+  [ -f "$sd/stopped.md" ] && mv -f "$sd/stopped.md" "$sd/stopped.prev.md" 2>/dev/null
+  return 0
+}
 active=0
 { [ -f "$sd/stable.json" ] || [ -f "$sd/prime.md" ] || [ -f "$sd/pool.json" ]; } && active=1
+coord="$active"
+[ "$coord" = 1 ] && [ -f "$sd/stopped.md" ] && coord=0
+if [ "$coord" = 1 ] && [ -n "$sid" ] && [ -f "$sd/run-owner" ]; then
+  IFS= read -r run_owner < "$sd/run-owner" || true
+  run_owner="${run_owner%$'\r'}"
+  [ -n "$run_owner" ] && [ "$run_owner" != "$sid" ] && coord=0
+fi
 true
