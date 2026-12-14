@@ -234,7 +234,7 @@ jstr session_id; sid="$REPLY"
 [ -n "$sid" ] || sid="${CLAUDE_CODE_SESSION_ID:-}"
 re_subagent='"(agent_id|parent_tool_call_id)"[[:space:]]*:[[:space:]]*"[^"]'
 re_shell='"tool_name"[[:space:]]*:[[:space:]]*"(Bash|Shell|PowerShell|Monitor)"'
-claim_pending=0; claim_cmd=""
+claim_pending=0; claim_cmd=""; claim_dir=""
 if [ -n "$sid" ] && [[ $input =~ $re_shell ]] && ! [[ $input =~ $re_subagent ]]; then
   jstr command; claim_cmd="$REPLY"
   case "$claim_cmd" in *superlite-cli*|*CLI*) ;; *) claim_cmd="" ;; esac   # most commands: no CLI, no quote parsing
@@ -245,25 +245,49 @@ if [ -n "$claim_cmd" ]; then
   # Quoted spans are text, not commands: a span that is the CLI itself ("$CLI", "/x/superlite-cli") stays as
   # superlite-cli, any other becomes Q, so `git commit -m "x; superlite-cli dispatch"` claims nothing.
   re_q="^([^\"']*)([\"'])(.*)$"; re_cli_span='(^|/)superlite-cli$|^\$CLI$|^\$\{CLI\}$'
+  re_claim_word='^(build_prime|dispatch|wave0|plan_tools|lint|--stable)$'
+  claim_q=$'\x06'   # stands for quoted prose; no real path or word holds this byte
   claim_s="$claim_cmd"; claim_cmd=""
   while [[ $claim_s =~ $re_q ]]; do
     claim_cmd="$claim_cmd${BASH_REMATCH[1]}"; claim_qc="${BASH_REMATCH[2]}"; claim_s="${BASH_REMATCH[3]}"
     claim_span="${claim_s%%"$claim_qc"*}"
     case "$claim_s" in *"$claim_qc"*) claim_s="${claim_s#*"$claim_qc"}" ;; *) claim_s="" ;; esac
-    if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"; else claim_cmd="${claim_cmd}Q"; fi
+    if [[ $claim_span =~ $re_cli_span ]]; then claim_cmd="${claim_cmd}superlite-cli"
+    elif [[ $claim_span =~ $re_claim_word ]]; then claim_cmd="$claim_cmd$claim_span"   # "dispatch", "--stable"
+    else claim_cmd="$claim_cmd$claim_q"; fi
   done
   claim_cmd="$claim_cmd$claim_s"
   re_inv='(^|[;&|('"$nl"'])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
   re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
   re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
-  [[ $claim_cmd =~ $re_claim || $claim_cmd =~ $re_claim_lint ]] && claim_pending=1
+  if [[ $claim_cmd =~ $re_claim || $claim_cmd =~ $re_claim_lint ]]; then
+    claim_pending=1; claim_pre="${claim_cmd%%"${BASH_REMATCH[0]}"*}"
+    # A cd before the invocation moves the checkout the run is claimed in. One plain `cd DIR` is followed; any other
+    # (several, pushd/popd, a quoted, $, ~ or .. folder) is ambiguous, so the call claims nothing.
+    re_cd='(^|[;&|('"$nl"'])[[:space:]]*(cd|pushd|popd)([[:space:]]+([^[:space:];&|()]+))?([[:space:];&|)]|$)'
+    claim_ncd=0; claim_cdarg=""; claim_cdcmd=""
+    while [[ $claim_pre =~ $re_cd ]]; do
+      claim_ncd=$((claim_ncd+1)); claim_cdcmd="${BASH_REMATCH[2]}"; claim_cdarg="${BASH_REMATCH[4]}"
+      claim_pre="${claim_pre#*"${BASH_REMATCH[0]}"}"
+    done
+    if [ "$claim_ncd" -gt 0 ]; then
+      claim_cdarg="${claim_cdarg//\\//}"; claim_cdarg="${claim_cdarg%/}"
+      case "$claim_ncd:$claim_cdcmd:$claim_cdarg" in
+        1:cd:) claim_pending=0 ;;
+        1:cd:*"$claim_q"*|1:cd:*'$'*|1:cd:'~'*|1:cd:-*|1:cd:..|1:cd:../*|1:cd:*/..|1:cd:*/../*) claim_pending=0 ;;
+        1:cd:/*|1:cd:[A-Za-z]:/*) claim_dir="$claim_cdarg" ;;
+        1:cd:*) claim_dir="${in_cwd:-$proj0}"; claim_dir="${claim_dir//\\//}/${claim_cdarg#./}" ;;
+        *) claim_pending=0 ;;
+      esac
+    fi
+  fi
 fi
 # rsd: the run this session claims and is checked against. The superlite scripts write to the .superlite of the
 # checkout they run in (a linked worktree has its own), so when that checkout has its own run, or this call starts
 # one there, it is that run, not the hub run up_to_run found above it.
-co="${in_cwd:-$proj0}"; co="${co//\\//}"; d="$co"
+co="${claim_dir:-${in_cwd:-$proj0}}"; co="${co//\\//}"; d="$co"
 while [ ! -e "$d/.git" ]; do
-  up="${d%/*}"; { [ -z "$up" ] || [ "$up" = "$d" ]; } && { d="$co"; break; }; d="$up"
+  up="${d%/*}"; { [ -z "$up" ] || [ "$up" = "$d" ]; } && { d="${sd%/.superlite}"; break; }; d="$up"   # no checkout: the found run
 done
 rsd="$sd"
 if [ "$d/.superlite" != "$sd" ] && { [ "$claim_pending" = 1 ] || [ -f "$d/.superlite/stable.json" ] \

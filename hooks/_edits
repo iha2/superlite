@@ -302,10 +302,21 @@ project_code() {
   case "$p" in ''|*'$'*|'~'*|/dev/*|-*) return 1 ;; esac
   case "$p" in
     /*) lower "$p"; pl="$LOWER"
-        case "$pl" in "$hubl"/.superlite/human-replies.jsonl|"$hubl"/.superlite/orchestrator.json|"$hubl"/.superlite/feature.json)
-          prot=1; return 0 ;; esac
+        case "$pl" in "$hubl"/*)   # the hub's protected files, also when the project is a nested worktree run
+          case "${pl:${#hubl}}" in
+            /.superlite/human-replies.jsonl|/.superlite/orchestrator.json|/.superlite/feature.json) prot=1; return 0 ;;
+            */./*|*/../*)
+              case "$pl" in *.superlite*/human-replies.jsonl|*.superlite*/orchestrator.json|*.superlite*/feature.json)
+                prot=1; return 0 ;; esac ;;
+          esac ;;
+        esac
         case "$pl" in "$projl"/*) rel="${p:$((${#projn}+1))}" ;; *) return 1 ;; esac ;;
     *) rel="${p#./}"; [ "$cdbase" = "$qph" ] && lost=1 ;;   # lost: a cd the hook could not follow
+  esac
+  case "$rel" in ../*)   # climbs out of the project (a nested worktree run): a protected file is still protected
+    lower "$rel"
+    case "$LOWER" in *.superlite*/human-replies.jsonl|*.superlite*/orchestrator.json|*.superlite*/feature.json)
+      prot=1; return 0 ;; esac ;;
   esac
   case "$rel" in ''|.|..|../*) return 1 ;; esac
   lower "$rel"; pl="$LOWER"

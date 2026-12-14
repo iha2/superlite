@@ -636,6 +636,50 @@ def test_nested_worktree_run_uses_its_own_state_for_checks(proj):
     assert call("Write", {"file_path": str(proj / ".superlite" / "orchestrator.json")}).returncode == 2
 
 
+def test_quoted_claim_words_still_claim(proj):
+    _claim(proj, "owner-1")
+    _claim(proj, "new-2", 'bash "$CLI" "dispatch" --plan p.md')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-2"
+    _claim(proj, "new-3", 'bash "$CLI" plan_tools lint --plan p.md "--stable"')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
+    _claim(proj, "nope", 'git commit -m "superlite-cli dispatch"')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-3"
+
+
+def test_cd_into_worktree_claims_the_worktree_run(proj):
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
+    (proj / ".git").mkdir()
+    _claim(proj, "hub-1")
+    wt = proj / ".claude" / "worktrees" / "side"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+    r = _claim(proj, "side-2", 'cd .claude/worktrees/side && bash "$CLI" dispatch --plan docs/plans/p.md')
+    assert r.returncode == 0
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1"
+    assert (wt / ".superlite" / "run-owner").read_text().strip() == "side-2"
+    for amb in ('cd "$W" && bash "$CLI" dispatch', 'cd a && cd b && bash "$CLI" dispatch',
+                'pushd x && bash "$CLI" dispatch', 'cd .. && bash "$CLI" dispatch'):
+        _claim(proj, "amb-3", amb)
+        assert (proj / ".superlite" / "run-owner").read_text().strip() == "hub-1", amb
+
+
+def test_worktree_run_cannot_reach_hub_protected_files(proj):
+    (proj / ".superlite" / "orchestrator.json").write_text('{"mode": "ai"}')
+    wt = proj / ".claude" / "worktrees" / "side"
+    (wt / ".superlite").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+    (wt / ".superlite" / "prime.md").write_text("prime")
+    (wt / ".superlite" / "run-owner").write_text("side-2\n")
+
+    def write(path):
+        raw = json.dumps({"tool_name": "Write", "tool_input": {"file_path": path}, "session_id": "side-2", "cwd": str(wt)})
+        return run(wt, None, None, raw=raw)
+
+    for path in (f"{proj}/.superlite/./orchestrator.json", f"{proj}/.superlite/x/../feature.json",
+                 "../../../.superlite/orchestrator.json"):
+        assert write(path).returncode == 2, path
+
+
 def test_first_build_prime_claims_without_superlite_dir(tmp_path):
     r = _claim(tmp_path, "owner-1", 'bash "$CLI" build_prime --plan docs/plans/p.md')
     assert r.returncode == 0
