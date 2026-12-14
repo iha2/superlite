@@ -23,4 +23,5 @@ guard_kill
 guard_watch
 guard_edits
 guard_rewrite
+claim_run   # only reached when no guard denied the call
 exit 0
