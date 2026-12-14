@@ -259,19 +259,19 @@ if [ -n "$claim_cmd" ]; then
   done
   claim_cmd="$claim_cmd$claim_s"
   re_inv='(^|[;&|('"$nl"'])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)*((ba)?sh[[:space:]]+)?[^[:space:];&|()]*(superlite-cli|\$CLI|\$\{CLI\})[[:space:]]+'
-  re_claim="${re_inv}"'(build_prime|dispatch|wave0)([^[:alnum:]_-]|$)'
-  re_claim_lint="${re_inv}"'plan_tools[[:space:]]+lint[^;&|'"$nl"']*--stable'
+  # One pattern for every claim form, so the invocations are taken in command order.
+  re_claim="${re_inv}"'((build_prime|dispatch|wave0)([^[:alnum:]_-]|$)|plan_tools[[:space:]]+lint[^;&|)'"$nl"']*--stable)'
   # The first invocation that runs a build claims. Not one: a help request (-h, --help: argparse prints and exits)
   # or a dispatch query (`dispatch ready`, `dispatch assign`).
   re_help='(^|[[:space:]])(-h|--help)([[:space:]]|$)|dispatch[[:space:]]+(ready|assign)([[:space:]]|$)'
   claim_rest="$claim_cmd"; claim_done=""; claim_m=""
-  while [[ $claim_rest =~ $re_claim || $claim_rest =~ $re_claim_lint ]]; do
+  while [[ $claim_rest =~ $re_claim ]]; do
     claim_m="${BASH_REMATCH[0]}"; claim_before="${claim_rest%%"$claim_m"*}"
     # This invocation's own words: the match plus what follows, without the separator it starts with, cut at the
-    # next command boundary (the match itself can end on one: `dispatch;`).
+    # next command boundary or closing parenthesis (the match itself can end on one: `dispatch;`).
     claim_seg="$claim_m${claim_rest#*"$claim_m"}"
     case "$claim_seg" in [\;\&\|\(]*|"$nl"*) claim_seg="${claim_seg:1}" ;; esac
-    claim_seg="${claim_seg%%[;&|]*}"; claim_seg="${claim_seg%%"$nl"*}"
+    claim_seg="${claim_seg%%[;&|)]*}"; claim_seg="${claim_seg%%"$nl"*}"   # ) ends a ( ) or $( ) invocation
     [[ $claim_seg =~ $re_help ]] || break
     claim_done="$claim_done$claim_before$claim_m"; claim_rest="${claim_rest#*"$claim_m"}"; claim_m=""
   done

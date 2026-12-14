@@ -832,3 +832,20 @@ def test_long_command_is_not_parsed_for_claims(proj):
     body = "x " * 5000
     _claim(proj, "other-2", f"cat > docs/plans/p.md <<'EOF'\n{body}\nsuperlite-cli dispatch\nEOF")
     assert (proj / ".superlite" / "run-owner").read_text().strip() == "owner-1"
+
+
+def test_invocations_taken_in_command_order(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    _claim(proj, "new-2", 'bash "$CLI" plan_tools lint --plan p.md --stable; bash "$CLI" dispatch --help')
+    assert (proj / ".superlite" / "run-owner").read_text().strip() == "new-2"
+    assert not (proj / ".superlite" / "stopped.md").exists()
+
+
+def test_parenthesised_help_and_queries_do_not_claim(proj):
+    _claim(proj, "owner-1")
+    (proj / ".superlite" / "stopped.md").write_text("note\n")
+    for cmd in ('(bash "$CLI" dispatch --help)', 'ready=$(bash "$CLI" dispatch ready)'):
+        _claim(proj, "other-2", cmd)
+        assert (proj / ".superlite" / "run-owner").read_text().strip() == "owner-1", cmd
+        assert (proj / ".superlite" / "stopped.md").exists(), cmd
