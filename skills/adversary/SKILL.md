@@ -9,8 +9,7 @@ description: Use when the user wants a superlite build's pull request held to it
 
 1. **Installed?** If `adversary:adversary` is in your skill list, go on. If not, stop and tell the user it is optional and how to add it:
    ```
-   /plugin marketplace add iha2/adversary
-   /plugin install adversary@adversary
+   /plugin install adversary@superlite-dev
    ```
 2. **Contract.** If the user named a source, use it. If not, use this run's plan: the path on the `plan:` line at the top of `.superlite/progress.md`; after `finish`, the `progress.md` in the folder its `run: archived to <dir>` line named. No plan found: ask for the source (plan path, ticket or doc).
 3. **Approval.** Run `bash <skill-dir>/../swarm/scripts/superlite-cli orchestrator status`. Human orchestrator: add `--approve-contract`. AI: leave it out.
