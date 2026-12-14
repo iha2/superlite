@@ -675,6 +675,18 @@ def test_claim_elsewhere_does_not_move_this_calls_checks(proj):
     assert not (wt / ".superlite" / "run-owner").exists()  # denied: nothing claimed
 
 
+def test_worktree_run_gated_when_hub_has_no_superlite(tmp_path):
+    (tmp_path / ".git").mkdir()
+    wt = tmp_path / ".claude" / "worktrees" / "side"
+    (wt / ".superlite").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: elsewhere\n")
+    (wt / ".superlite" / "prime.md").write_text("prime")
+    (wt / ".superlite" / "run-owner").write_text("side-2\n")
+    raw = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(wt / "src" / "a.py")},
+                      "session_id": "side-2", "cwd": str(wt)})
+    assert run(tmp_path, None, None, raw=raw).returncode == 2
+
+
 def test_cd_dot_does_not_hide_project_paths(proj):
     (proj / ".git").mkdir()
     _claim(proj, "owner-1")
