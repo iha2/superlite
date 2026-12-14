@@ -1,13 +1,13 @@
 ---
 name: adversary
-description: Use when the user wants a superlite build's pull request held to its plan (or a ticket or doc) until it merges - hands off to the separate adversary plugin, which audits the PR, acts on review-only comments such as Copilot's, pushes fixes and keeps watching.
+description: Use when the user wants a superlite build's pull request held to its plan (or a ticket or doc) until it merges - hands off to the optional adversary plugin, which audits the PR, acts on review-only comments such as Copilot's, pushes fixes and keeps watching.
 ---
 
 # adversary (bridge)
 
-superlite does not ship adversary; this skill hands off to the separate `adversary` plugin. Arguments pass through: `[contract source] [PR number] [--push] [--check | --status | --stop] [--approve-contract]`.
+`adversary` is an optional plugin: superlite does not ship it or need it, and nothing else in superlite depends on it. This skill only hands off to it. Arguments pass through: `[contract source] [PR number] [--push] [--check | --status | --stop] [--approve-contract]`.
 
-1. **Installed?** If `adversary:adversary` is in your skill list, go on. If not, stop and tell the user:
+1. **Installed?** If `adversary:adversary` is in your skill list, go on. If not, stop and tell the user it is optional and how to add it:
    ```
    /plugin marketplace add iha2/adversary
    /plugin install adversary@adversary

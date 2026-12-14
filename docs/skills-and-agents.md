@@ -11,7 +11,7 @@
 - `shipping`
 - `mvp-prototype` (MVP mode: the clickable prototype and its feedback)
 - `research` (research mode: the ledger, parallel researchers, the report at the user's level)
-- `adversary` (a bridge: hands a PR and its plan to the separate `adversary` plugin, which holds the PR to the plan until merge; tells the user how to install it when missing)
+- `adversary` (a bridge: hands a PR and its plan to the optional `adversary` plugin, which holds the PR to the plan until merge; tells the user how to install it when missing)
 - `writing-specs` (only when `agent_specs` is on or the user asks for a spec: what done looks like and why, before the plan)
 
 Agents (`agents/`):
