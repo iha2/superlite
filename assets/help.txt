@@ -109,8 +109,9 @@
    /superlite:report [plan] [full]  Build reports: summary, full, history.
    /superlite:finish                Verify, then offer merge or PR options.
    /superlite:adversary [plan] [PR] Hold the PR to its plan until merge:
-                                    fixes gaps and review comments. Needs
-                                    the optional adversary plugin.
+                                    fixes gaps and review comments. --push
+                                    lets it push; --check, --status, --stop.
+                                    Needs the optional adversary plugin.
    /superlite:merged [slug|PR]      After the PR merges: update main, close
                                     the session, delete the local branch.
    /superlite:close [slug|branch]   End a session without a merge; keep or

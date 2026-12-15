@@ -11,8 +11,9 @@ description: Use when the user wants a superlite build's pull request held to it
    ```
    /plugin install adversary@superlite-dev
    ```
-2. **Contract.** If the user named a source, use it. If not, use this run's plan: the path on the `plan:` line at the top of `.superlite/progress.md`; after `finish`, the `progress.md` in the folder its `run: archived to <dir>` line named. No plan found: ask for the source (plan path, ticket or doc).
-3. **Approval.** Run `bash <skill-dir>/../swarm/scripts/superlite-cli orchestrator status`. Human orchestrator: add `--approve-contract`. AI: leave it out.
-4. **Hand off.** Invoke `adversary:adversary` with the Skill tool and the arguments from steps 2 and 3, then follow it. Do not add `--push` yourself: only the user grants it.
+2. **Pass-through modes.** `--status` or `--stop`: skip steps 3 and 4. No source while `.adversary/contract.md` exists: skip them too only if that contract was made for this PR (its source or log names this PR number or branch); otherwise go on to step 3.
+3. **Contract.** If the user named a source, use it. If not, use this run's plan: the `plan` field of `.superlite/checkpoints.json` while the run is live; after `finish`, the `plan` field of `run.json` in the run's archive folder (the `run: archived to <dir>` line `finish` printed, else the newest `.superlite/runs/*/run.json` in the main checkout whose `checkout` is this checkout). Field missing or null (no checkpoint yet, or `finish` ran without `--plan`): use `.superlite/plan.md` if it exists. No plan found: ask for the source (plan path, ticket or doc).
+4. **Approval.** Live run: `bash <skill-dir>/../swarm/scripts/superlite-cli orchestrator status`. Archived run: read `mode` from the `orchestrator.json` in that same archive folder (`finish` moves it there, so live status says "not set"); if the archive has none (`finish` keeps it live while a feature prototype is open), use live `orchestrator status`. Human: add `--approve-contract`. AI or not set: leave it out.
+5. **Hand off.** Invoke `adversary:adversary` with the Skill tool and the arguments from steps 2 to 4, then follow it. Do not add `--push` yourself: only the user grants it.
 
 While a superlite run is open, adversary keeps its notes in `.adversary/` and stays off `.superlite/` and the run's agents.
