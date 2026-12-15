@@ -43,7 +43,7 @@ class CloudFactory(cloud_client.Client):
     name = NAME
     nudge_word = "nudge"
     caps = frozenset({"me", "status", "runs", "task", "nudge", "respond", "give", "cancel", "attach",
-                      "events", "send"})
+                      "events", "send", "visible_runs", "workspace_events", "plan", "last_event_id"})
 
     def __repr__(self) -> str:
         return f"<CloudFactory {self.url}>"

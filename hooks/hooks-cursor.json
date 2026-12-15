@@ -6,6 +6,11 @@
         "command": "git -c 'alias.superlite-hook=!cd \"${GIT_PREFIX:-.}\" && exec bash ./hooks/session-start' superlite-hook"
       }
     ],
+    "sessionEnd": [
+      {
+        "command": "git -c 'alias.superlite-hook=!cd \"${GIT_PREFIX:-.}\" && exec bash ./hooks/session-end' superlite-hook"
+      }
+    ],
     "beforeSubmitPrompt": [
       {
         "command": "git -c 'alias.superlite-hook=!cd \"${GIT_PREFIX:-.}\" && exec bash ./hooks/prompt' superlite-hook"

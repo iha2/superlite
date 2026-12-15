@@ -104,6 +104,14 @@ def test_prefixes_no_client_call(fc, tmp_path):
     assert "login_fix" in cloud_hook.route("/superlite:runs")["reason"]
 
 
+@pytest.mark.parametrize("prompt", ["/superlite:runs-tui", "/superlite:runs-tui close", "/superlite:runs-tui auto on",
+                                    "/superlite-runs-tui open"])
+def test_runs_tui_is_not_the_legacy_runs_verb(fc, prompt):
+    """Regression (Copilot 4923079140): `/superlite:runs-tui` reaches its own command, not a `runs tui` listing."""
+    assert cloud_hook.route(prompt) is None
+    assert "login_fix" in cloud_hook.route("/superlite:runs")["reason"]
+
+
 def test_watch_hands_off_without_spawning(fc, monkeypatch):
     """Intended: /superlite:watch no longer blocks the prompt or opens a pane itself; it hands off to the agent."""
     import subprocess

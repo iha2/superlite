@@ -69,6 +69,15 @@ def test_prefix_starts_hook(env):
         assert len(hook_calls(log)) == 1, prompt
 
 
+def test_runs_tui_skips_hook(env):
+    """Regression (Copilot 4923079140): `/superlite:runs-tui` is its own command, not the cloud `runs` verb."""
+    e, log, home, proj = env
+    for prompt in ("/superlite:runs-tui", "/superlite:runs-tui close", "  /superlite:runs-tui auto on"):
+        log.unlink(missing_ok=True)
+        assert call(e, proj, prompt).returncode == 0
+        assert hook_calls(log) == [], prompt
+
+
 def test_attached_starts_hook(env):
     e, log, home, proj = env
     (home / "attach").mkdir(parents=True, exist_ok=True)

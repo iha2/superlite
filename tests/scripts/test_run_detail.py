@@ -1,0 +1,408 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
+
+import cloud_client  # noqa: E402
+import cloud_watch  # noqa: E402
+from run_detail import Detail  # noqa: E402
+
+
+def err(status, msg="boom"):
+    e = cloud_client.CloudError(msg)
+    e.status = status
+    return e
+
+
+class Prov:
+    def __init__(self, task=None, events=None):
+        self._task = task or {}
+        self._events = events or []
+        self.calls = []
+        self.fail = None
+
+    def _do(self, *a):
+        self.calls.append(a)
+        if self.fail:
+            raise self.fail
+
+    def task(self, ref):
+        return self._task
+
+    def events(self, ref, after=0):
+        return [e for e in self._events if e["id"] > after]
+
+    def nudge(self, ref, text):
+        self._do("nudge", ref, text)
+
+    def respond(self, ref, text):
+        self._do("respond", ref, text)
+
+    def cancel(self, ref):
+        self._do("cancel", ref)
+
+
+def mkrun(status="running", waiting_on=None, name="migrate-db-index", **kw):
+    r = {"name": name, "ref": "r1", "status": status, "waiting_on": waiting_on,
+         "started_by": "human"}
+    r.update(kw)
+    return r
+
+
+def det(status="running", waiting_on=None, **kw):
+    run = mkrun(status, waiting_on, **kw)
+    p = Prov(task={"status": status, "waiting_on": waiting_on})
+    d = Detail(p, run)
+    d.start()
+    return d, p
+
+
+def test_prompt_kinds():
+    assert det("waiting", "question")[0].prompt() == "answer› "
+    assert det("waiting", "plan")[0].prompt() == "approve?› "
+    assert det("running")[0].prompt() == "nudge› "
+    assert det("done")[0].prompt() == "run ended"
+
+
+def test_nudge():
+    d, p = det()
+    assert d.submit("hurry up") == "→ sent"
+    assert p.calls == [("nudge", "r1", "hurry up")]
+
+
+def test_answer():
+    d, p = det("waiting", "question")
+    assert d.submit("use btree") == "→ answered"
+    assert p.calls == [("respond", "r1", "use btree")]
+
+
+def test_approve():
+    d, p = det("waiting", "plan")
+    assert d.submit("/approve") == "→ approved"
+    assert p.calls == [("respond", "r1", "approve")]
+
+
+def test_cancel_asks():
+    d, p = det(name="swarm-lint")
+    msg = d.submit("/cancel")
+    assert msg == "⊘ cancel swarm-lint? this stops the run for everyone · y cancel · N keep"
+    assert p.calls == []
+
+
+def test_cancel_needs_y():
+    d, p = det()
+    d.submit("/cancel")
+    assert d.confirm("n") == "kept running"
+    assert p.calls == []
+    d.submit("/cancel")
+    assert d.confirm("\r") == "kept running"
+    assert d.confirm("y") == ""  # nothing pending any more
+    assert p.calls == []
+    d.submit("/cancel")
+    assert d.confirm("y") == "⊘ cancel sent"
+    assert p.calls == [("cancel", "r1")]
+
+
+def test_401():
+    d, p = det()
+    p.fail = err(401)
+    assert d.submit("hi") == "⚿ login expired · run /superlite:factory login"
+    p.fail = err(500, "server down")
+    assert d.submit("hi") == "✗ server down"
+    p.fail = err(409, "run ended")
+    d.submit("/cancel")
+    assert d.confirm("y") == "✗ run ended"
+
+
+def test_handle_input_is_the_router(monkeypatch):
+    seen = []
+
+    def spy(client, ref, line, state=None, say=None):
+        seen.append((client, ref, line, state, say))
+        return "nudge"
+
+    monkeypatch.setattr(cloud_watch, "handle_input", spy)
+    d, p = det()
+    assert d.submit("hello") == "→ sent"
+    assert seen[0][:3] == (p, "r1", "hello")
+    assert isinstance(seen[0][3], cloud_watch.WatchState)
+    assert p.calls == []  # the spy replaced the sending
+    d.submit("/cancel")
+    d.confirm("y")
+    assert seen[-1][2] == "/cancel"
+
+
+def test_ended_rejects_input():
+    d, p = det("done")
+    assert d.ended()
+    assert d.submit("hello") == "run ended"
+    assert d.submit("/cancel") == "run ended"
+    assert p.calls == []
+
+
+def test_ended_by_event():
+    d, p = det()
+    d.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "done"}})
+    assert d.ended() and d.submit("x") == "run ended"
+
+
+def test_held_answer_sent_on_waiting():
+    d, p = det()
+    d.on_event({"id": 5, "kind": "question", "data": {"text": "which?"}})
+    assert d.prompt() == "answer› "
+    assert "held" in d.submit("btree")
+    assert p.calls == []
+    d.on_event({"id": 6, "kind": "status", "data": {"to": "waiting"}})
+    assert p.calls == [("respond", "r1", "btree")]
+
+
+def test_feed_render():
+    evs = [{"id": 1, "kind": "text", "data": {"text": "hello\nworld"}},
+           {"id": 2, "kind": "tool", "data": {"tool": "Read", "target": "a.py"}}]
+    p = Prov(task={"status": "running"}, events=evs)
+    d = Detail(p, mkrun())
+    d.start()
+    d.on_event({"id": 3, "kind": "nudge", "data": {"text": "go"}})
+    lines = d.feed_lines()
+    assert lines[0] == "⏺ hello" and lines[1] == "  world"
+    assert "⏺ Read(a.py)" in lines
+    assert lines[-1] == "» nudge: go"
+    assert not any("\x1b" in ln for ln in lines)
+    assert any("\x1b" in ln for ln in d.feed_lines(color=True))
+
+
+def test_header():
+    d, _ = det("waiting", "question")
+    assert d.header(2, 6, {}) == "← ? answer? migrate-db-index · waiting (question) · human   [2/6]"
+    assert d.header(2, 6, {"compact": True}).startswith("← ? migrate-db-index")
+    assert "answer?" not in d.header(2, 6, {"compact": True})
+    assert d.header(1, 1, {"ascii": True}).startswith("<- ")
+    plan, _ = det("waiting", "plan")
+    assert "▤ approve?" in plan.header(1, 1, {})
+
+
+def test_concurrent_events_and_feed():
+    import threading
+    d, _ = det()
+
+    def pump():
+        for i in range(200):
+            d.on_event({"id": 100 + i, "kind": "text", "data": {"text": f"t{i}"}})
+
+    t = threading.Thread(target=pump)
+    t.start()
+    for _ in range(50):
+        d.feed_lines()
+    t.join()
+    assert len(d.feed_lines()) == 200
+
+
+def test_start_accepts_an_iterator_of_events():
+    class P(Prov):
+        def events(self, ref, after=0):
+            return iter([{"id": 3, "kind": "x", "data": {}}, {"id": 7, "kind": "x", "data": {}}])
+
+    d = Detail(P(task={"status": "running"}), mkrun())
+    d.start()
+    d._done.wait(2)
+    assert d.state.history_until == 0  # no boundary: the replay sets the wait
+    assert len(d.feed_lines()) >= 0 and len(d._events) == 2
+
+
+def test_start_does_not_block_on_a_live_stream(monkeypatch):
+    import threading
+    import time
+
+    import run_detail
+    monkeypatch.setattr(run_detail, "HISTORY_WAIT_S", 0.05)
+    gate = threading.Event()
+
+    class P(Prov):
+        def last_event_id(self):
+            return 7
+
+        def events(self, ref, after=0):
+            yield {"id": 3, "kind": "x", "data": {}}
+            yield {"id": 7, "kind": "x", "data": {}}
+            gate.wait(5)  # a live stream: nothing more until the run moves
+            yield {"id": 8, "kind": "x", "data": {}}
+
+    d = Detail(P(task={"status": "running"}), mkrun())
+    t0 = time.monotonic()
+    d.start()
+    assert time.monotonic() - t0 < 2
+    assert d.state.history_until == 7 and len(d._events) == 2
+    d.on_event({"id": 9, "kind": "x", "data": {}})  # input and live events still flow
+    d.close()
+    gate.set()
+    d._done.wait(2)
+    assert len(d._events) == 3 and d._done.is_set()  # the cancelled worker added nothing
+
+
+def _gapped(monkeypatch, gate):
+    import run_detail
+    monkeypatch.setattr(run_detail, "HISTORY_WAIT_S", 0.05)
+
+    class P(Prov):
+        def last_event_id(self):
+            return 3
+
+        def events(self, ref, after=0):
+            yield {"id": 3, "kind": "x", "data": {}}
+            gate.wait(5)  # a quiet gap past the live edge
+            yield {"id": 8, "kind": "question", "data": {"text": "which db?"}}
+            yield {"id": 9, "kind": "status", "data": {"to": "waiting"}}
+    return P
+
+
+def test_live_events_keep_flowing_without_a_workspace_stream(monkeypatch):
+    """Regression (Copilot 4922809118): on the polling fallback the per-run stream feeds the detail past a gap."""
+    import time
+    gate = __import__("threading").Event()
+    d = Detail(_gapped(monkeypatch, gate)(task={"status": "running"}), mkrun())
+    d.start()
+    time.sleep(0.3)
+    gate.set()
+    d._done.wait(2)
+    assert [e["id"] for e in d._events] == [3, 8, 9]
+    assert d.mode() == "answer"  # routed through on_event: the question opened a wait
+    d.close()
+
+
+def test_live_events_left_to_the_workspace_stream(monkeypatch):
+    import time
+    gate = __import__("threading").Event()
+    P = _gapped(monkeypatch, gate)
+    P.workspace_events = lambda self, after=0: iter(())
+    d = Detail(P(task={"status": "running"}), mkrun())
+    d.start()
+    time.sleep(0.3)
+    gate.set()
+    d._done.wait(2)
+    assert [e["id"] for e in d._events] == [3]  # on_event delivers live ones: no duplicates
+
+
+def test_sync_settles_the_wait_state_from_a_polled_row():
+    d, p = det("running")
+    assert d.mode() == "nudge"
+    d.sync(mkrun("waiting", "question"))
+    assert d.state.get() == "question" and d.mode() == "answer"
+    d.submit("blue")
+    assert p.calls[-1] == ("respond", "r1", "blue")
+    d2, _ = det("waiting", "plan")
+    d2.sync(mkrun("running"))
+    assert d2.mode() == "nudge" and d2.state.get() is None
+
+
+def _raced(workspace):
+    """A question and its waiting status land right after task(): the per-run stream has them with no gap."""
+    class P(Prov):
+        def last_event_id(self):
+            return 7  # the boundary, taken before the task snapshot
+
+        def events(self, ref, after=0):
+            yield from ({"id": i, "kind": "x", "data": {}} for i in (3, 7))
+            yield {"id": 8, "kind": "question", "data": {"text": "which db?"}}
+            yield {"id": 9, "kind": "status", "data": {"to": "waiting"}}
+    if workspace:
+        P.workspace_events = lambda self, after=0: iter(())
+    return P(task={"status": "running"})
+
+
+def test_events_after_the_boundary_are_live_with_a_workspace_stream():
+    """Regression (Copilot 4923320570): the workspace copies of a racing question still open the wait."""
+    p = _raced(workspace=True)
+    d = Detail(p, mkrun())
+    d.start()
+    d._done.wait(2)
+    assert d.state.history_until == 7
+    d.on_event({"id": 8, "kind": "question", "data": {"text": "which db?"}})
+    assert d.mode() == "answer"
+    assert "held" in d.submit("btree")
+    d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})
+    assert p.calls == [("respond", "r1", "btree")]
+    assert [e["id"] for e in d._events] == [3, 7, 8, 9]
+
+
+def test_events_after_the_boundary_are_live_without_a_workspace_stream():
+    p = _raced(workspace=False)
+    d = Detail(p, mkrun())
+    d.start()
+    d._done.wait(2)
+    assert d.state.history_until == 7 and d.mode() == "answer"
+    assert d.submit("btree") == "→ answered"
+    assert p.calls == [("respond", "r1", "btree")]
+
+
+def test_held_answer_that_fails_keeps_the_wait_for_a_retry():
+    """Regression (Copilot 4923320636): a failed held answer is retried as an answer, not a nudge."""
+    d, p = det()
+    d.on_event({"id": 5, "kind": "question", "data": {"text": "which?"}})
+    d.submit("btree")
+    p.fail = err(500, "server down")
+    d.on_event({"id": 6, "kind": "status", "data": {"to": "waiting"}})
+    assert d.mode() == "answer"
+    assert any("server down" in ln for ln in d.feed_lines())
+    p.fail = None
+    assert d.submit("btree") == "→ answered"
+    assert p.calls[-1] == ("respond", "r1", "btree")
+
+
+def test_held_answer_the_server_no_longer_waits_for_becomes_a_nudge():
+    class P(Prov):
+        def respond(self, ref, text):
+            self.calls.append(("respond", ref, text))
+            raise err(409, "not waiting")
+
+    p = P(task={"status": "running"})
+    d = Detail(p, mkrun())
+    d.start()
+    d.on_event({"id": 5, "kind": "question", "data": {"text": "which?"}})
+    d.submit("btree")
+    d.on_event({"id": 6, "kind": "status", "data": {"to": "waiting"}})
+    assert p.calls == [("respond", "r1", "btree"), ("nudge", "r1", "btree")]
+
+
+def test_no_boundary_beside_a_workspace_stream_only_shows_history_once():
+    class P(Prov):
+        workspace_events = lambda self, after=0: iter(())  # noqa: E731
+
+        def events(self, ref, after=0):
+            yield {"id": 3, "kind": "question", "data": {"text": "which?"}}
+            yield {"id": 4, "kind": "status", "data": {"to": "waiting"}}
+
+    d = Detail(P(task={"status": "running"}), mkrun())
+    d.start()
+    d._done.wait(2)
+    assert d.state.get() is None  # shown, not observed: the workspace copy does that
+    d.on_event({"id": 3, "kind": "question", "data": {"text": "which?"}})
+    assert d.mode() == "answer" and [e["id"] for e in d._events] == [3, 4]
+
+
+def test_401_on_an_answer_shows_login_expired():
+    """A 401 through the watch answer path still reads as login expired, held or typed, and keeps the wait."""
+    d, p = det()
+    d.on_event({"id": 5, "kind": "question", "data": {"text": "which?"}})
+    d.submit("btree")
+    p.fail = err(401)
+    d.on_event({"id": 6, "kind": "status", "data": {"to": "waiting"}})
+    assert d.feed_lines()[-1] == "⚿ login expired · run /superlite:factory login"
+    assert d.mode() == "answer"
+    assert d.submit("btree") == "⚿ login expired · run /superlite:factory login"
+    assert d.mode() == "answer"
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("alias", ["succeeded", "completed", "success", "error", "canceled"])
+def test_list_terminal_aliases_end_detail(alias):
+    d, p = det(alias)
+    assert d.ended() and d.submit("x") == "run ended"
+    assert p.calls == []
+    d2, _ = det()
+    d2.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": alias}})
+    assert d2.ended()
+    d3, _ = det()
+    d3.sync(mkrun(alias))
+    assert d3.ended()

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -315,6 +316,20 @@ def cmd_use(a) -> int:
     return 0
 
 
+def _open_runs_pane() -> None:
+    """Best-effort: open the runs pane after a send. Never raises, never waits, never prints."""
+    if os.environ.get("SUPERLITE_NO_RUNS_PANE") == "1":
+        return
+    try:
+        import runs_pane
+        cli = str(Path(__file__).resolve().parent / "superlite-cli")
+        subprocess.Popen(["bash", cli, "runs_tui", "open", "--if-auto", "--owner-pid", str(runs_pane.session_pid())],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except (OSError, ImportError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 def cmd_send(a) -> int:
     api, reg = _api(), _reg()
     name = reg.active()
@@ -339,6 +354,7 @@ def cmd_send(a) -> int:
     extra = {"orchestrator": orch} if name == CLOUD and orch == "human" else {}  # plugins ignore the flag
     run = p.send(text, title=title, repo=a.repo, base=a.base, superlite=bool(a.superlite), **extra)
     print(" ".join(str(x) for x in (run.get("name"), run.get("status"), run.get("url")) if x))
+    _open_runs_pane()
     return 0
 
 

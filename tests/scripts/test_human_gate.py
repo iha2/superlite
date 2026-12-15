@@ -419,7 +419,7 @@ def launcher(name):
 
 def test_cursor_registration():
     data = json.loads((ROOT / "hooks" / "hooks-cursor.json").read_text(encoding="utf-8"))["hooks"]
-    want = {"sessionStart": ["session-start"],
+    want = {"sessionStart": ["session-start"], "sessionEnd": ["session-end"],
             "beforeSubmitPrompt": ["prompt"],
             "preToolUse": ["pre-tool"], "subagentStart": ["capture-agent-launch"],
             "subagentStop": ["capture-agent-stop", "capture-host-usage"],

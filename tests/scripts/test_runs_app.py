@@ -1,0 +1,764 @@
+"""T6: runs_app (views, keys, filters, plan, input box) against runs_fake."""
+import io
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plan_view  # noqa: E402
+import runs_app  # noqa: E402
+import runs_fake  # noqa: E402
+import runs_model  # noqa: E402
+import runs_render as rr  # noqa: E402
+import runs_tui  # noqa: E402
+from test_runs_tui import COLS, Harness, vt_screen  # noqa: E402,F401
+
+
+T0 = 1_000_000.0
+
+
+@pytest.fixture
+def clock():
+    t = [T0]
+    return lambda: t[0], t
+
+
+@pytest.fixture
+def fake(clock):
+    return runs_fake.FakeFactory(clock=clock[0])
+
+
+def make(fake, tmp_path, clock, welcomed=True, which=lambda n: None):
+    if welcomed and not (tmp_path / ".superlite" / "runs-tui" / "state.json").exists():
+        d = tmp_path / ".superlite" / "runs-tui"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "state.json").write_text(json.dumps({"welcomed": True}))
+    a = runs_app.App(fake, tmp_path, clock[0], lambda: (100, 30))
+    a.which = which
+    return a
+
+
+def text(a):
+    return "\n".join(a.screen())
+
+
+def state(tmp_path):
+    return json.loads((tmp_path / ".superlite" / "runs-tui" / "state.json").read_text())
+
+
+def open_run(a, name):
+    for _ in range(80):
+        if name in a.model.selected()["ref"]:
+            break
+        a.key("down")
+    assert a.key("enter") is None
+
+
+def test_welcome_once(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock, welcomed=False)
+    assert a.view == "welcome"
+    assert a.key("x") is None
+    assert a.view == "list"
+    assert state(tmp_path)["welcomed"] is True
+    assert make(fake, tmp_path, clock, welcomed=False).view == "list"
+
+
+def test_acceptance_flow(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock, welcomed=False)
+    assert a.view == "welcome"
+    a.key("x")
+    assert "swarm-lint" in text(a) and a.conn in ("live", "polling")
+    ev = fake.tick(T0)
+    a.event(ev)
+    assert "★ new" in text(a) and "tick-run-1" in text(a)
+    a.key("enter")
+    assert a.view == "detail"
+    assert "tick-run-1" in a.screen()[0] and "[1/" in a.screen()[0]
+    for ch in "hello":
+        a.key(ch)
+    a.key("enter")
+    assert ("nudge", "me/tick-run-1", "hello") in fake.calls
+    assert "→ sent" in text(a)
+    a.key("esc")
+    assert a.view == "list"
+    assert a.model.selected()["ref"] == "me/tick-run-1"
+    a.key("enter")
+    a.key("]")
+    assert "[2/" in a.screen()[0] and "swarm-lint" in a.screen()[0]
+
+
+def test_filters_keys(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.key("w")
+    assert a.model.filters["needs_you"] and len(a.model.visible()) == 2
+    a.key("w")
+    a.key("l")
+    assert a.model.filters["live"]
+    a.key("t")
+    assert a.model.filters["window"] == "30d"
+    a.key("j")
+    a.key("j")
+    assert a.model.selected()["name"] == a.model.visible()[2]["name"]
+    a.key("k")
+    assert a.model.selected()["name"] == a.model.visible()[1]["name"]
+    assert state(tmp_path)["filters"]["live"] is True
+
+
+def test_compact_remembered(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    assert "⠋ running" in text(a)
+    a.key("c")
+    assert state(tmp_path)["compact"] is True
+    assert "⠋ running" not in text(a).split("\n", 1)[1]
+    assert make(fake, tmp_path, clock).compact is True
+
+
+def test_help_question_mark_rules(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.key("?")
+    assert a.view == "help"
+    a.key("?")
+    assert a.view == "list"
+    a.key("f1")
+    assert a.view == "help"
+    a.key("esc")
+    open_run(a, "swarm-lint")
+    a.key("?")
+    assert a.view == "help"
+    a.key("esc")
+    assert a.view == "detail"
+    a.key("h")
+    a.key("?")
+    assert a.view == "detail" and a.editor.buf == "h?"
+    a.key("f1")
+    assert a.view == "help"
+
+
+def test_cancel_confirm(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    open_run(a, "swarm-lint")
+    for ch in "/cancel":
+        a.key(ch)
+    a.key("enter")
+    assert "cancel swarm-lint?" in text(a)
+    assert not any(c[0] == "cancel" for c in fake.calls)
+    a.key("x")  # any other key keeps it, and is not typed
+    assert "kept running" in text(a) and a.editor.buf == ""
+    assert not any(c[0] == "cancel" for c in fake.calls)
+    for ch in "/cancel":
+        a.key(ch)
+    a.key("enter")
+    a.key("y")
+    assert ("cancel", "me/swarm-lint") in fake.calls
+    assert "cancel sent" in text(a)
+
+
+def test_plan_toast(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    open_run(a, "cost-report-rework")
+    a.key("esc")
+    a.key("p")
+    assert a.view == "plan_pick"
+    a.key("d")
+    assert "✔ saved 2 files → .superlite/runs-tui/plans/cost-report-rework/" in text(a)
+    assert (tmp_path / ".superlite/runs-tui/plans/cost-report-rework/cost-report-rework.review.md").exists()
+    clock[1][0] += 5
+    assert "saved 2 files" not in text(a)
+
+
+def test_plan_innomd_and_fallback(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock, which=lambda n: "/bin/innomd")
+    open_run(a, "cost-report-rework")
+    a.key("esc")
+    a.key("p")
+    r = a.key("enter")
+    assert r.startswith("innomd:") and r.endswith("cost-report-rework.review.md")
+    assert a.view == "plan_pick"
+    # missing: ask once
+    b = make(fake, tmp_path, clock)
+    open_run(b, "cost-report-rework")
+    b.key("esc")
+    b.key("p")
+    assert b.key("enter") is None and b.view == "install"
+    assert "install it now" in text(b)
+    assert b.key("N") is None and b.view == "plan_read"
+    assert "Review" in text(b)
+    b.key("esc")
+    assert b.view == "plan_pick"
+    assert b.key("enter") is None and b.view == "plan_read"  # not asked again
+    c = make(fake, tmp_path, clock)
+    open_run(c, "cost-report-rework")
+    c.key("esc")
+    c.key("p")
+    c.key("enter")
+    assert c.key("y") == "install"
+    assert c.view == "plan_pick"
+    # plan unavailable -> toast, stay
+    d = make(fake, tmp_path, clock)
+    d.key("down")
+    d.key("p")
+    assert d.view == "list"
+
+
+def test_quit(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    assert a.key("q") == "quit"
+    b = make(fake, tmp_path, clock)
+    b.key("enter")
+    assert b.key("ctrl-c") == "quit"
+    c = make(fake, tmp_path, clock, welcomed=False)
+    assert c.key("ctrl-c") == "quit"
+
+
+def test_expired(fake, tmp_path, clock):
+    fake.expire()
+    a = make(fake, tmp_path, clock)
+    assert a.conn == "expired" and "login expired" in text(a)
+
+
+def test_plan_footers_use_key_map_and_fit(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    open_run(a, "cost-report-rework")
+    assert "/approve" in a.screen()[-1] and "p/→ plan" in a.screen()[-1]
+    a.key("esc")
+    a.key("p")
+    assert "o browser" in a.screen()[-1]
+    a.key("enter")
+    a.key("N")
+    last = a.screen()[-1]
+    for k in ("↑↓ scroll", "PgUp/PgDn", "g/G", "d download", "o browser", "esc/← back"):
+        assert k in last
+    assert "space" not in last
+    assert all(len(l) <= 100 for l in a.screen() if "\x1b" not in l)
+    a.run = a.key("o")
+    assert a.run is None or a.run.startswith("browser:") or "browser" in text(a)
+
+
+# -- colour, navigation, status filter, plan discoverability --
+
+ESC = "\x1b"
+SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def vis(s):
+    return SGR.sub("", s)
+
+
+def colored_harness(tmp_path):
+    h = Harness(tmp_path, welcomed=True)
+    h.app.color = True
+    h.start()
+    h.advance(1)
+    return h
+
+
+# -- colour on the integrated screen ----------------------------------------------------------------------
+
+def test_live_screen_has_status_colours_and_fits(tmp_path):
+    h = colored_harness(tmp_path)
+    scr = "\n".join(h.screen())
+    for code in ("36m", "33m", "1;33m"):  # running cyan, waiting yellow, needs-you bold yellow
+        assert f"{ESC}[{code}" in scr, code
+    h.key(b"t")
+    h.key(b"t")  # widen the window so done / failed rows show
+    scr = "\n".join(h.screen())
+    assert f"{ESC}[32m" in scr and f"{ESC}[31m" in scr, scr  # done green, failed red
+    for ln in h.screen():
+        assert rr.width(ln) <= COLS and len(vis(ln)) <= COLS, (len(vis(ln)), ln)
+    assert "\x1b[7m" in scr  # selected row reverse video
+    h.quit()
+
+
+def test_no_color_has_no_escape_bytes(tmp_path):
+    h = Harness(tmp_path, welcomed=True).start()
+    h.advance(1)
+    assert ESC not in "\n".join(h.screen())
+    h.quit()
+
+
+@pytest.mark.parametrize("view_keys", [[], ["enter"], ["enter", "p"], ["?"]])
+def test_every_view_fits_with_color(tmp_path, view_keys):
+    fake = runs_fake.FakeFactory(clock=lambda: T0)
+    for cols in (30, 52, 100):
+        a = runs_app.App(fake, tmp_path, lambda: T0, lambda c=cols: (c, 30))
+        a.view, a.color = "list", True
+        for k in view_keys:
+            if k == "p" and a.view == "detail":
+                a.model.select(0)
+            a.key(k)
+        for ln in a.screen():
+            assert len(vis(ln)) <= cols, (cols, view_keys, ln)
+
+
+def test_width_ignores_ansi_and_fit_keeps_escapes():
+    s = f"{ESC}[31mhello world{ESC}[0m"
+    assert rr.width(s) == 11
+    cut = rr.fit(s, 6)
+    assert rr.width(cut) <= 6 and cut.endswith("…") and ESC + "[0m" in cut
+    assert vis(rr.clip(s, 4)) == "hell" and rr.clip(s, 4).endswith(rr.RESET)
+
+
+def test_main_turns_color_on_for_a_tty_only(tmp_path, monkeypatch):
+    import term_io
+    seen = {}
+
+    class RT:
+        def __init__(self, app, *a, **k):
+            seen["app"] = app
+
+        def run(self):
+            return 0
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(term_io, "supported", lambda *a: True)
+    monkeypatch.setattr(runs_tui, "Runtime", RT)
+    monkeypatch.setattr(runs_tui, "_provider", lambda: runs_fake.FakeFactory())
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(sys, "stdout", Tty())
+    assert runs_tui.main(["--root", str(tmp_path)]) == 0
+    assert seen["app"].color is True
+    monkeypatch.setenv("NO_COLOR", "1")
+    runs_tui.main(["--root", str(tmp_path)])
+    assert seen["app"].color is False
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    runs_tui.main(["--root", str(tmp_path)])
+    assert seen["app"].color is False
+
+
+def test_colour_map_per_spec():
+    assert rr._COLOR["running"] == "36" and rr._COLOR["done"] == "32" and rr._COLOR["failed"] == "31"
+    assert rr._COLOR["waiting"] == "33" and rr._COLOR["approve"] == "1;33" and rr._COLOR["queued"] == "2"
+    docs = [{"path": "a.md", "kind": "review", "markdown": "x"}]
+    assert ESC + "[" in plan_view.picker_lines(docs, 0, 60, {"color": True})[0]
+    assert ESC not in plan_view.picker_lines(docs, 0, 60, {})[0]
+    assert plan_view.picker_lines(docs, 0, 60, {"color": True})[0].count(ESC) == 2
+    assert vis(plan_view.picker_lines(docs, 0, 60, {"color": True})[0]) == plan_view.picker_lines(docs, 0, 60, {})[0]
+
+
+def test_detail_header_and_footers_coloured(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    a.color = True
+    open_run(a, "swarm-lint")
+    scr = a.screen()
+    assert f"{ESC}[36m" in scr[0] and f"{ESC}[1m" in scr[-1] and f"{ESC}[2m" in scr[-1]
+    a.color = False
+    assert all(ESC not in l for l in a.screen())
+
+
+# -- <- / -> ----------------------------------------------------------------------------------------------
+
+def test_arrows_navigate(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    a.key("left")
+    assert a.view == "list"
+    open_run(a, "cost-report-rework")  # via enter
+    assert a.view == "detail"
+    a.key("left")
+    assert a.view == "list"
+    a.key("right")  # list: open the selected run
+    assert a.view == "detail"
+    a.key("right")  # detail, empty input: plan picker
+    assert a.view == "plan_pick"
+    a.key("left")
+    assert a.view == "detail"
+    a.key("right")
+    a.key("right")  # picker: read (no innomd -> asks to install, then built-in reader)
+    assert a.view == "install"
+    a.key("n")
+    assert a.view == "plan_read"
+    a.key("left")
+    assert a.view == "plan_pick"
+    a.key("left")
+    a.key("?")
+    assert a.view == "help"
+    a.key("left")
+    assert a.view == "detail"
+
+
+def test_arrows_move_cursor_when_text_typed(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    open_run(a, "swarm-lint")
+    a.key("h")
+    a.key("i")
+    a.key("left")
+    assert a.view == "detail" and a.editor.buf == "hi"
+    a.key("right")
+    assert a.view == "detail"
+
+
+def test_footers_show_arrows(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    assert "→ open" in a.screen()[-1]
+    open_run(a, "cost-report-rework")
+    assert "←" in a.screen()[-1] and "→" in a.screen()[-1]
+
+
+# -- status filter ----------------------------------------------------------------------------------------
+
+def test_status_key_cycles_and_combines(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    seen = []
+    for _ in range(7):
+        a.key("s")
+        seen.append(a.model.filters["status"])
+    assert seen == ["running", "waiting", "queued", "done", "failed", "cancelled", "all"]
+    a.key("s")
+    assert {r["status"] for r in a.model.visible()} == {"running"}
+    assert "2 of 61" in a.screen()[0], a.screen()[0]
+    assert "status: running (s)" in a.screen()[1] and "time: 7d (t)" in a.screen()[1]
+    a.key("t")
+    a.key("w")  # needs-you with status running: nothing
+    assert a.model.visible() == []
+    a.key("w")
+    assert {r["status"] for r in a.model.visible()} == {"running"}
+    assert runs_model.RunsModel(0).filters["status"] == "all"
+
+
+def test_status_filter_is_remembered_and_validated(tmp_path, clock):
+    import json
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    a.key("s")
+    assert make(fake, tmp_path, clock).model.filters["status"] == "running"
+    p = tmp_path / ".superlite" / "runs-tui" / "state.json"
+    p.write_text(json.dumps({"welcomed": True, "filters": {"status": "bogus"}}))
+    assert make(fake, tmp_path, clock).model.filters["status"] == "all"
+
+
+def test_filter_bar_fits_and_highlights():
+    m = runs_model.RunsModel(1000.0)
+    m.filters["status"] = "failed"
+    for cols in (30, 52, 100):
+        bar = rr.list_screen(m, 1000.0, cols, 10, {"color": True})[1]
+        assert rr.width(bar) <= cols, bar
+    bar = rr.list_screen(m, 1000.0, 100, 10, {"color": True})[1]
+    assert f"{ESC}[1;33mfailed" in bar
+    assert vis(bar) == "filter  time: 7d (t)   status: failed (s)   needs-you: off (w)"
+
+
+# -- plan discoverability ---------------------------------------------------------------------------------
+
+def test_rows_tag_runs_with_a_plan(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    planned = {r["name"] for r in fake.visible_runs() if r["has_plan"]}
+    assert {"cost-report-rework", "migrate-db-index", "swarm-lint"} <= planned and len(planned) >= 3
+    rows = {r["name"]: l for r in a.model.visible() for l in a.screen() if f" {r['name'][:12]}" in l}
+    for name in ("cost-report-rework", "migrate-db-index", "swarm-lint"):
+        assert "▤ plan" in rows[name], rows[name]
+    assert "▤ plan" not in rows["fix-login-redirect"]
+
+
+def test_detail_header_shows_p_plan_only_with_a_plan(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    open_run(a, "swarm-lint")
+    assert "p plan" in a.screen()[0]
+    a.key("esc")
+    open_run(a, "fix-login-redirect")
+    assert "p plan" not in a.screen()[0]
+
+
+def test_p_and_right_on_a_run_without_a_plan_toast(tmp_path, clock):
+    fake = runs_fake.FakeFactory(clock=clock[0])
+    a = make(fake, tmp_path, clock)
+    open_run(a, "fix-login-redirect")
+    a.key("p")
+    assert a.view == "detail" and "no plan for this run yet" in text(a)
+    a._status = ""
+    a.key("right")
+    assert "no plan for this run yet" in text(a)
+    a.key("esc")
+    a.key("p")  # list: same toast on the selected run
+    assert "no plan for this run yet" in text(a)
+
+
+def test_help_and_welcome_list_p_and_s():
+    for lines in (plan_view.help_lines(100, {}), plan_view.welcome_lines(100, {})):
+        t = "\n".join(lines)
+        assert "p  read the run's plan" in t and "s  filter by status" in t
+
+
+# -- input box --
+
+
+
+def tw(ln):
+    return sum(rr._tw(c) for c in ln)
+
+
+def box(scr):
+    top = next(i for i, ln in enumerate(scr) if ln[:1] in ("╭", "+"))
+    bot = next(i for i in range(top + 1, len(scr)) if scr[i][:1] in ("╰", "+"))
+    return scr[top:bot + 1], top
+
+
+def opened(fake, tmp_path, clock, name, cols=100, rows=30):
+    a = make(fake, tmp_path, clock)
+    a.size = lambda: (cols, rows)
+    open_run(a, name)
+    return a
+
+
+def integrated(tmp_path, cols):
+    h = Harness(tmp_path, welcomed=True)
+    h.app.size = lambda: (cols, 40)
+    h.start()
+    h.advance(1)
+    for _ in range(8):
+        if "swarm-lint" in h.app.model.selected()["ref"]:
+            break
+        h.key(b"\x1b[B")
+    h.key(b"\r")
+    return h
+
+
+@pytest.mark.parametrize("cols", [52, 100])
+def test_integrated_screen_shows_box_placeholder_and_cursor(tmp_path, cols):
+    h = integrated(tmp_path, cols)
+    scr = h.screen()
+    rows, top = box(scr)
+    assert len(rows) == 3 and rows[0].startswith("╭─ nudge ─") and rows[0].endswith("╮"), scr
+    assert rows[1].startswith("│ type a nudge and press ⏎") and rows[1].endswith(" │")
+    assert rows[2].startswith("╰─ ⏎ send · /approve · /cancel · ← back ─") and rows[2].endswith("╯")
+    assert "nudge› " not in "\n".join(scr)
+    assert all(tw(ln) <= cols for ln in scr), scr
+    assert scr[-1].startswith("esc/← back")  # hints keep the last row
+    # the real cursor sits at the start of the content row; typing replaces the placeholder
+    assert h.app.cursor() == (top + 2, 3)
+    h.key(b"hi")
+    rows, top = box(h.screen())
+    assert rows[1].startswith("│ hi ") and "type a nudge" not in rows[1]
+    assert h.app.cursor() == (top + 2, 5)
+    painted = h.out.getvalue()
+    assert painted.rstrip().endswith(f"\x1b[{top + 2};5H\x1b[?25h"), painted[-60:]
+    g = vt_screen(painted, cols, 40)
+    assert g[top + 1].startswith("│ hi"), g
+    h.key(b"\x1b")  # back to the list: the cursor goes away
+    assert h.app.cursor() is None
+    assert h.out.getvalue().rstrip().endswith("\x1b[?25l")
+    h.quit()
+
+
+@pytest.mark.parametrize("name,title,hold", [
+    ("swarm-lint", "nudge", "type a nudge and press ⏎"),
+    ("migrate-db-index", "answer", "type your answer and press ⏎"),
+    ("cost-report-rework", "approve?", "/approve or type a change"),
+])
+def test_title_and_placeholder_per_mode(fake, tmp_path, clock, name, title, hold):
+    a = opened(fake, tmp_path, clock, name)
+    rows, _ = box(a.screen())
+    assert rows[0].startswith(f"╭─ {title} ─") and hold in rows[1]
+    a.color = True
+    scr = "\n".join(a.screen())
+    assert f"\x1b[1;36m" in scr and f"\x1b[2m{hold}" in scr
+    if title != "nudge":
+        assert f"\x1b[1;33m{title}" in scr
+
+
+def test_ended_run_box_is_dim_and_has_no_cursor(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.detail.run["status"] = "done"
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ run ended ─") and "type a" not in rows[1]
+    assert a.cursor() is None
+    a.color = True
+    assert "\x1b[1;36m" not in "\n".join(a.screen()) and "\x1b[2m╭" in "\n".join(a.screen())
+
+
+@pytest.mark.parametrize("cols", [52, 100])
+def test_long_text_wraps_three_rows_then_scrolls(fake, tmp_path, clock, cols):
+    a = opened(fake, tmp_path, clock, "swarm-lint", cols)
+    w = cols - 4
+    for ch in "x" * (w + 5):
+        a.key(ch)
+    rows, top = box(a.screen())
+    assert len(rows) == 4 and rows[1] == f"│ {'x' * w} │" and rows[2].startswith("│ xxxxx ")
+    assert a.cursor() == (top + 3, 8)
+    for i in range(3 * w):
+        a.key("a" if i % 2 else "b")
+    scr = a.screen()
+    rows, top = box(scr)
+    assert len(rows) == 5, rows  # three content rows at most
+    assert rows[3].rstrip(" │").endswith(("a", "b")) and a.cursor()[0] == top + 4
+    assert all(tw(ln) <= cols for ln in scr)
+    assert len(scr) <= 30 and scr[-1].startswith("esc/←")
+
+
+def test_feed_shrinks_by_the_box(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 100, 30)
+    assert len(a.screen()) == 30
+    a.key("x")
+    for _ in range(100):
+        a.key("x")
+    assert len(a.screen()) == 30  # taller box, shorter feed, same frame
+
+
+def test_confirm_renders_in_the_box_and_flash_reports(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 52)
+    for ch in "/cancel":
+        a.key(ch)
+    a.key("enter")
+    rows, top = box(a.screen())
+    inside = " ".join(r[2:-2].strip() for r in rows[1:-1])
+    assert "cancel swarm-lint?" in inside and "y cancel" in inside and "N keep" in inside
+    assert a.cursor() is None
+    a.key("y")
+    rows, _ = box(a.screen())
+    assert "⊘ cancel sent" in rows[-1]
+    clock[1][0] += 3.5  # the flash lasts 3 s
+    rows, _ = box(a.screen())
+    assert "cancel sent" not in rows[-1] and "⏎ send" in rows[-1]
+
+
+def test_send_flashes_green_and_errors_red_for_three_seconds(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.color = True
+    for ch in "go":
+        a.key(ch)
+    a.key("enter")
+    assert "\x1b[32m→ sent" in "\n".join(a.screen())
+    a.detail._send = lambda line: (None, "✗ server down")
+    a.key("x")
+    a.key("enter")
+    assert "\x1b[31m✗ server down" in "\n".join(a.screen())
+    clock[1][0] += 3.1
+    assert "server down" not in "\n".join(a.screen())
+
+
+def test_answer_box_flashes_answered(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    for ch in "btree":
+        a.key(ch)
+    a.key("enter")
+    rows, _ = box(a.screen())
+    assert "→ answered" in rows[-1]
+
+
+def test_ascii_and_no_color_boxes(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 52)
+    a.ascii = True
+    scr = a.screen()
+    rows, _ = box(scr)
+    assert rows[0].startswith("+- nudge -") and rows[0].endswith("+")
+    assert rows[1].startswith("| type a nudge and press Enter") and rows[1].endswith(" |")
+    assert rows[2].startswith("+- Enter send - /approve - /cancel - <- back -") and rows[2].endswith("+")
+    assert all(ord(c) < 128 for ln in rows for c in ln)
+    assert "\x1b" not in "\n".join(scr)  # NO_COLOR: color stays off
+    a2 = opened(fake, tmp_path, clock, "swarm-lint", 52)
+    assert "\x1b" not in "\n".join(a2.screen())
+
+
+def test_box_never_wider_than_cols_with_wide_text(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 20)
+    for ch in "界" * 30:
+        a.key(ch)
+    scr = a.screen()
+    assert all(tw(ln) <= 20 for ln in scr), scr
+    assert box(scr)[0][0].endswith("╮")
+
+
+def test_edit_rows_cursor_inside_rows():
+    for n in (0, 1, 7, 8, 9, 30):
+        r, cr, cc = rr.edit_rows("y" * n, n, 8)
+        assert len(r) <= 3 and 0 <= cr < len(r) and 0 <= cc < 8, (n, r, cr, cc)
+    r, cr, cc = rr.edit_rows("abcdefghij", 2, 4)  # cursor moved back into the first row
+    assert r[cr][cc] == "c"
+
+
+def test_status_frame_keeps_payload_fields(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    ref = "me/swarm-lint"
+    a.event({"id": 900, "kind": "status", "data": {"ref": ref, "from": "running", "to": "waiting",
+                                                   "waiting_on": "plan", "title": "retitled"}})
+    run = a.model._runs[ref]
+    assert run["status"] == "waiting" and run["waiting_on"] == "plan" and run["title"] == "retitled"
+    assert "to" not in run and "from" not in run
+    a.event({"id": 901, "kind": "status", "data": {"ref": ref, "to": "running", "updated": T0 + 5}})
+    assert a.model._runs[ref]["waiting_on"] is None and a.model._runs[ref]["updated"] == T0 + 5
+
+
+def test_resize_refits_the_plan_reader(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.size = lambda: (100, 30)
+    a._plan_run = {"name": "swarm-lint"}
+    a.docs, a._sel = [{"path": "p/x.md", "markdown": "\n".join(f"line {i}" for i in range(80))}], 0
+    a._start_reader(a.docs[0])
+    assert len(a.screen()) == 30
+    a.key("G")
+    a.size = lambda: (100, 12)  # SIGWINCH: the next frame must fit the new terminal
+    scr = a.screen()
+    assert len(scr) == 12 and a.reader.rows == 8 and scr[0].startswith("← x.md")
+    a.key("pgup")
+    assert a.reader.off == 54 - 7  # paging uses the new height
+    a.size = lambda: (100, 30)
+    assert len(a.screen()) == 30 and a.reader.off <= a.reader._max()
+
+
+def test_poll_waiting_reaches_the_open_detail(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    open_run(a, "swarm-lint")
+    assert a.detail.mode() == "nudge"
+    row = dict(a.model._runs["me/swarm-lint"], status="waiting", waiting_on="question")
+    a.apply_runs([row])
+    assert a.detail.run["waiting_on"] == "question" and a.detail.state.get() == "question"
+    assert a.detail.mode() == "answer"
+    a.apply_runs([dict(row, status="running", waiting_on=None)])
+    assert a.detail.mode() == "nudge"
+    b = make(fake, tmp_path, clock)
+    open_run(b, "swarm-lint")
+    b.load_runs([dict(row)])  # a reconnect snapshot
+    assert b.detail.mode() == "answer"
+
+
+def test_run_first_seen_in_a_reload_keeps_its_fields(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    new = dict(fake.visible_runs()[0], ref="me/fresh", name="fresh", title="fetched title", owner_handle="zed",
+               url="https://example.invalid/fresh", status="running")
+    a.load_runs([new])  # replaces the model without going through refresh()
+    a.event({"id": 901, "kind": "status", "data": {"ref": "me/fresh", "to": "done"}})
+    run = a.model._runs["me/fresh"]
+    assert run["title"] == "fetched title" and run["owner_handle"] == "zed" and run["url"].endswith("/fresh")
+
+
+def test_plan_reader_headers_clean_the_names(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a._plan_run = {"name": "evil\x1b[2Jrun"}
+    a.docs, a._sel = [{"path": "p/a\x1b]0;x\x07.md", "markdown": "hi"}], 0
+    a.view = "plan_pick"
+    assert "\x1b" not in "\n".join(a.screen())
+    a._start_reader(a.docs[0])
+    scr = a.screen()
+    assert "\x1b" not in "\n".join(scr) and "\x07" not in "\n".join(scr)
+
+
+def test_plan_fetch_error_toast_is_cleaned(fake, tmp_path, clock, monkeypatch):
+    """Regression (Copilot 4923320675): server error text in a toast cannot carry terminal controls."""
+    import cloud_client
+    e = cloud_client.CloudError("boom\x1b[2J\x1b]0;pwn\x07 down")
+    e.status = 500
+
+    def bad(ref):
+        raise e
+    monkeypatch.setattr(fake, "plan", bad, raising=False)
+    a = make(fake, tmp_path, clock)
+    a.key("p")
+    scr = "\n".join(a.screen())
+    assert "plan unavailable: boom" in scr
+    assert "\x1b" not in scr and "\x07" not in scr
+    open_run(a, a.model.selected()["ref"])
+    a.key("p")
+    assert "\x1b]0" not in "\n".join(a.screen()) and "\x1b[2J" not in "\n".join(a.screen())
