@@ -677,3 +677,69 @@ def test_edit_rows_cursor_inside_rows():
         assert len(r) <= 3 and 0 <= cr < len(r) and 0 <= cc < 8, (n, r, cr, cc)
     r, cr, cc = rr.edit_rows("abcdefghij", 2, 4)  # cursor moved back into the first row
     assert r[cr][cc] == "c"
+
+
+def test_status_frame_keeps_payload_fields(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    ref = "me/swarm-lint"
+    a.event({"id": 900, "kind": "status", "data": {"ref": ref, "from": "running", "to": "waiting",
+                                                   "waiting_on": "plan", "title": "retitled"}})
+    run = a.model._runs[ref]
+    assert run["status"] == "waiting" and run["waiting_on"] == "plan" and run["title"] == "retitled"
+    assert "to" not in run and "from" not in run
+    a.event({"id": 901, "kind": "status", "data": {"ref": ref, "to": "running", "updated": T0 + 5}})
+    assert a.model._runs[ref]["waiting_on"] is None and a.model._runs[ref]["updated"] == T0 + 5
+
+
+def test_resize_refits_the_plan_reader(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.size = lambda: (100, 30)
+    a._plan_run = {"name": "swarm-lint"}
+    a.docs, a._sel = [{"path": "p/x.md", "markdown": "\n".join(f"line {i}" for i in range(80))}], 0
+    a._start_reader(a.docs[0])
+    assert len(a.screen()) == 30
+    a.key("G")
+    a.size = lambda: (100, 12)  # SIGWINCH: the next frame must fit the new terminal
+    scr = a.screen()
+    assert len(scr) == 12 and a.reader.rows == 8 and scr[0].startswith("← x.md")
+    a.key("pgup")
+    assert a.reader.off == 54 - 7  # paging uses the new height
+    a.size = lambda: (100, 30)
+    assert len(a.screen()) == 30 and a.reader.off <= a.reader._max()
+
+
+def test_poll_waiting_reaches_the_open_detail(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    open_run(a, "swarm-lint")
+    assert a.detail.mode() == "nudge"
+    row = dict(a.model._runs["me/swarm-lint"], status="waiting", waiting_on="question")
+    a.apply_runs([row])
+    assert a.detail.run["waiting_on"] == "question" and a.detail.state.get() == "question"
+    assert a.detail.mode() == "answer"
+    a.apply_runs([dict(row, status="running", waiting_on=None)])
+    assert a.detail.mode() == "nudge"
+    b = make(fake, tmp_path, clock)
+    open_run(b, "swarm-lint")
+    b.load_runs([dict(row)])  # a reconnect snapshot
+    assert b.detail.mode() == "answer"
+
+
+def test_run_first_seen_in_a_reload_keeps_its_fields(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    new = dict(fake.visible_runs()[0], ref="me/fresh", name="fresh", title="fetched title", owner_handle="zed",
+               url="https://example.invalid/fresh", status="running")
+    a.load_runs([new])  # replaces the model without going through refresh()
+    a.event({"id": 901, "kind": "status", "data": {"ref": "me/fresh", "to": "done"}})
+    run = a.model._runs["me/fresh"]
+    assert run["title"] == "fetched title" and run["owner_handle"] == "zed" and run["url"].endswith("/fresh")
+
+
+def test_plan_reader_headers_clean_the_names(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a._plan_run = {"name": "evil\x1b[2Jrun"}
+    a.docs, a._sel = [{"path": "p/a\x1b]0;x\x07.md", "markdown": "hi"}], 0
+    a.view = "plan_pick"
+    assert "\x1b" not in "\n".join(a.screen())
+    a._start_reader(a.docs[0])
+    scr = a.screen()
+    assert "\x1b" not in "\n".join(scr) and "\x07" not in "\n".join(scr)

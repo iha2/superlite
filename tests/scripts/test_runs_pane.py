@@ -183,7 +183,7 @@ def test_writes_only_under_runs_tui(tmp_path):
     runs_pane.verb(tmp_path, ["auto", "off"], "c", 1, env=TMUX, run=f)
     runs_pane.verb(tmp_path, ["clean"], "c", 1, env=TMUX, run=f)
     files = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
-    assert files == {".superlite/runs-tui/state.json"}
+    assert files == {".superlite/runs-tui/state.json", ".superlite/runs-tui/pane.lock"}
 
 
 def test_herdr_current_without_pane_id(tmp_path):
@@ -322,3 +322,109 @@ def test_e2e_env_drops_multiplexer(monkeypatch, tmp_path):
     env = factory_e2e.env(tmp_path)
     assert not [k for k in env if k.startswith(("HERDR_", "TMUX"))]
     assert env["SUPERLITE_NO_RUNS_PANE"] == "1"
+
+
+# -- Copilot PR #85 (F-CP-C) ---------------------------------------------------------------------------------------
+
+class FakeK32:
+    """kernel32 stand-in for the read-only Windows liveness probe."""
+
+    def __init__(self, handle=9, code=259):
+        self.handle, self.code, self.closed = handle, code, []
+
+    def OpenProcess(self, access, inherit, pid):
+        self.access = access
+        return self.handle
+
+    def GetExitCodeProcess(self, h, ref):
+        ref._obj.value = self.code
+        return 1
+
+    def CloseHandle(self, h):
+        self.closed.append(h)
+
+
+def test_alive_windows_never_signals(monkeypatch):
+    """4922612778: on Windows os.kill(pid, 0) is CTRL_C_EVENT; liveness asks OpenProcess/GetExitCodeProcess."""
+    def boom(*a):
+        raise AssertionError("os.kill must not run on Windows")
+    k = FakeK32()
+    assert runs_pane.alive(1234, kernel32=k) is True and k.closed == [9] and k.access == 0x1000
+    assert runs_pane.alive(1234, kernel32=FakeK32(code=0)) is False  # exited
+    assert runs_pane.alive(1234, kernel32=FakeK32(handle=0)) is False  # no such process
+    with monkeypatch.context() as m:
+        seen = []
+        m.setattr(runs_pane, "_win_alive", lambda pid, k=None: seen.append(pid) or True)
+        m.setattr(os, "kill", boom)
+        m.setattr(os, "name", "nt")
+        assert runs_pane.alive(55) is True
+    assert seen == [55]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real kernel32")
+def test_alive_windows_real():
+    assert runs_pane.alive(os.getpid()) is True
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    assert runs_pane.alive(p.pid) is False
+
+
+def test_open_is_serialized_across_callers(tmp_path):
+    """4921809332: overlapping opens split once; the second reuses the recorded pane."""
+    import threading
+    import time
+    n = []
+
+    def run(argv, **kw):
+        if "split-window" in argv:
+            n.append(1)
+            time.sleep(0.2)  # wide window for a racing caller
+            return subprocess.CompletedProcess(argv, 0, f"%{len(n)}\n", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    outs = []
+    ts = [threading.Thread(target=lambda o=o: outs.append(runs_pane.open_pane(tmp_path, "c", o, env=TMUX, run=run)))
+          for o in (1, 2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    assert len(n) == 1, outs
+    assert sorted(o.split()[0] for o in outs) == ["already", "opened"]
+
+
+def test_close_if_owner_keeps_a_handed_over_pane(tmp_path):
+    """4921809423: SessionEnd of a session that no longer owns the pane leaves it open; bare close always closes."""
+    pj = tmp_path / ".superlite/runs-tui/pane.json"
+    pj.parent.mkdir(parents=True)
+    pj.write_text(json.dumps({"backend": "tmux", "pane_id": "%5", "owner_pid": 222}))
+    f = Fake()
+    assert runs_pane.verb(tmp_path, ["close", "--if-owner"], "c", 111, env=TMUX, run=f).startswith("kept %5")
+    assert f.calls == [] and pj.exists()
+    assert runs_pane.verb(tmp_path, ["close", "--if-owner"], "c", 222, env=TMUX, run=f) == "closed %5"
+    assert not pj.exists()
+    pj.write_text(json.dumps({"backend": "tmux", "pane_id": "%6", "owner_pid": 222}))
+    assert runs_pane.verb(tmp_path, ["close"], "c", 111, env=TMUX, run=f) == "closed %6"
+
+
+def test_prefer_writes_global_preference(tmp_path):
+    """4921809561: prefer on|off sets runs_tui_auto for every project."""
+    import agent_specs
+    prefs = agent_specs.preferences_path()
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text(json.dumps({"agent_specs": True}))
+    assert runs_pane.verb(tmp_path, ["prefer", "off"], "c", 1, env={}, run=Fake()) == "prefer: off"
+    assert json.loads(prefs.read_text()) == {"agent_specs": True, "runs_tui_auto": False}
+    assert runs_pane.verb(tmp_path, ["auto", "status"], "c", 1, env={}, run=Fake()) == "auto: off (preferences)"
+    assert runs_pane.verb(tmp_path, ["prefer", "on"], "c", 1, env={}, run=Fake()) == "prefer: on"
+    assert json.loads(prefs.read_text())["runs_tui_auto"] is True
+
+
+def test_owner_of_reads_this_panes_record(tmp_path):
+    """4921809643/4922612926: the running pane learns its current owner from pane.json."""
+    pj = tmp_path / ".superlite/runs-tui/pane.json"
+    pj.parent.mkdir(parents=True)
+    pj.write_text(json.dumps({"backend": "herdr", "pane_id": "p-self", "owner_pid": 222}))
+    assert runs_pane.owner_of(tmp_path, HERDR) == 222
+    assert runs_pane.owner_of(tmp_path, {"HERDR_ENV": "1", "HERDR_PANE_ID": "other"}) is None
+    assert runs_pane.owner_of(None, HERDR) is None

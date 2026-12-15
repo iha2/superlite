@@ -263,3 +263,9 @@ def test_header_keeps_the_connection_state_when_narrow():
             assert rr.width(h) <= cols and (tag in h or cols < rr.width(tag) + 2), (cols, h)
         h = rr.list_screen(m, NOW, 30, 20, {"conn": conn, "color": True, "ascii": True})[0]
         assert rr.width(rr.strip(h)) <= 30
+
+
+def test_row_strips_control_chars_from_name_and_doing():
+    r = run("a", name=f"n{ESC}[2Jx", doing=f"d{ESC}]0;t\x07y")
+    out = "\n".join(rr.list_screen(model([r]), NOW, 100, 20, {"conn": "live"}))
+    assert ESC not in out and "\x07" not in out

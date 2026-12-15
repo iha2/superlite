@@ -1,6 +1,7 @@
 """Run detail: one run's feed, prompt and input, routed through the real cloud_watch."""
 import sys
 import threading
+import time
 from pathlib import Path
 
 _HERE = str(Path(__file__).resolve().parent)
@@ -14,6 +15,9 @@ from terminal_text import clean  # noqa: E402
 
 LOGIN_EXPIRED = "⚿ login expired · run /superlite:factory login"
 MAX_EVENTS = 1000
+HISTORY_WAIT_S = 0.2  # how long start() waits for the history worker before returning to the input loop
+FIRST_GAP_S = 3.0  # history is over when the next event takes longer than this to arrive (the first one)
+LIVE_GAP_S = 1.0  # ... or this long (later ones): the stream has caught up and now delivers live events
 _SYMS = {"question": ("?", "?", "answer?"), "plan": ("▤", "=", "approve?"),
          "running": ("⠋", "*", "running"), "queued": ("◌", ".", "queued"),
          "waiting": ("◔", "~", "waiting"), "done": ("✓", "+", "done"),
@@ -34,30 +38,55 @@ class Detail:
         self._events: list[dict] = []
         self._lock = threading.Lock()
         self._confirming = False
+        self._stop = threading.Event()
+        self._done = threading.Event()
+        self._marker = True  # history ids mark what is history; off when the task snapshot failed
 
     # -- data ---------------------------------------------------------
     def start(self) -> None:
-        """Load history, mark it as history, then take the wait from the server."""
-        try:
-            self._load_history(self.p.events(self.ref))
-        except cloud_client.CloudError:
-            pass
+        """Take the wait from the server, then load history in a worker so a live stream never blocks the caller."""
         try:
             task = self.p.task(self.ref)
             self.state.seed(task)
             self._take_wait(task)
         except cloud_client.CloudError:
-            self.state.history_until = 0
+            self._marker = False  # no snapshot to stand in for history: let the replay set the wait
+        self._stop.clear()
+        self._done.clear()
+        threading.Thread(target=self._history_worker, daemon=True).start()
+        self._done.wait(HISTORY_WAIT_S)
+
+    def close(self) -> None:
+        """Cancel the history worker; it ends at the next event or when the stream ends."""
+        self._stop.set()
+
+    def _history_worker(self) -> None:
+        try:
+            self._load_history(self.p.events(self.ref))
+        except cloud_client.PROVIDER_ERRORS:
+            pass
+        finally:
+            self._done.set()
 
     def _load_history(self, evs) -> None:
+        """Add the finite history of `evs` incrementally; stop at the live edge or when cancelled."""
         try:
-            evs = [e for e in evs if isinstance(e, dict)]
+            it = iter(evs)
         except TypeError:  # not iterable
-            evs = []
-        ids = [e["id"] for e in evs if isinstance(e.get("id"), int)]
-        self.state.history_until = max(ids, default=0)
-        with self._lock:
-            self._events = evs[-MAX_EVENTS:]
+            return
+        last, gap = time.monotonic(), FIRST_GAP_S
+        for e in it:
+            now = time.monotonic()
+            if self._stop.is_set() or now - last > gap:
+                return  # live events reach the feed through on_event
+            last, gap = now, LIVE_GAP_S
+            if not isinstance(e, dict):
+                continue
+            with self._lock:
+                self._events.append(e)
+                del self._events[:-MAX_EVENTS]
+                if self._marker and isinstance(e.get("id"), int):
+                    self.state.history_until = max(self.state.history_until, e["id"])
 
     def _take_wait(self, task) -> None:
         if not isinstance(task, dict):
@@ -77,8 +106,11 @@ class Detail:
             self.run["status"] = d["to"]
             if d["to"] != "waiting":
                 self.run["waiting_on"] = None
+        self._act(self.state.observe(ev))
+
+    def _act(self, actions) -> None:
         notes: list[str] = []
-        for action, text in self.state.observe(ev):
+        for action, text in actions:
             try:
                 if action == "refresh":
                     self.state.seed(self.p.task(self.ref))
@@ -90,6 +122,18 @@ class Detail:
                 notes.append(self._err(e))
         for n in notes:
             self._note(n)
+
+    def sync(self, run) -> None:
+        """Take status and waiting_on from a polled or reloaded run row and settle the wait state to match."""
+        if not isinstance(run, dict):
+            return
+        self._take_wait(run)
+        if run.get("status") == "waiting":
+            if run.get("waiting_on") in ("question", "plan"):
+                self.state.seed(run)
+                self._act(self.state.observe({"kind": "status", "data": {"to": "waiting"}}))
+        elif self.state.confirmed:  # the server moved on from a wait it had confirmed
+            self._act(self.state.observe({"kind": "status", "data": {"to": run.get("status")}}))
 
     def _note(self, text: str) -> None:
         with self._lock:

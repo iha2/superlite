@@ -10,9 +10,10 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import state  # noqa: E402
+from terminal_text import clean  # noqa: E402
 from cloud_client import PROVIDER_ERRORS, CloudError  # noqa: E402
 
-NEWER = "plan view needs a newer superlite-cloud · o open in browser"
+NEWER = "plan view needs a newer superlite-cloud"
 EXPIRED = "⚿ login expired · run /superlite:factory login"
 INNOMD_PIN = "innomd==0.5.1"
 
@@ -98,7 +99,7 @@ def innomd_cmd(path):
 
 class Reader:
     def __init__(self, markdown, rows):
-        self.src = (markdown or "").splitlines()
+        self.src = clean(markdown or "", keep_newlines=True).split("\n") if markdown else []
         self.rows = max(int(rows), 0)
         self.off = 0
 
@@ -152,13 +153,13 @@ def picker_lines(docs, sel, cols, opts):
     out = []
     color = (opts or {}).get("color")
     for i, d in enumerate(docs):
-        kind = d.get("kind") or ""
+        kind = clean(d.get("kind") or "")
         size = _size(len((d.get("markdown") or "").encode("utf-8")))
         sym = KIND_SYM.get(kind, "·")
         head = f"{'▸' if i == sel else ' '} {sym} {kind:<8} "
         tail = f"  {size}"
         room = max(cols - len(_a(head, opts)) - len(tail), 1)
-        path = d.get("path") or ""
+        path = clean(d.get("path") or "")
         if len(path) > room:
             path = "…" + path[-(room - 1):] if room > 1 else "…"
         line = _a(head + path.ljust(room) + tail, opts)[:cols]

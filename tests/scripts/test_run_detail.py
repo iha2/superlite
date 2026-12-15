@@ -206,3 +206,42 @@ def test_start_accepts_an_iterator_of_events():
     d.start()
     assert d.state.history_until == 7
     assert len(d.feed_lines()) >= 0 and len(d._events) == 2
+
+
+def test_start_does_not_block_on_a_live_stream(monkeypatch):
+    import threading
+    import time
+
+    import run_detail
+    monkeypatch.setattr(run_detail, "HISTORY_WAIT_S", 0.05)
+    gate = threading.Event()
+
+    class P(Prov):
+        def events(self, ref, after=0):
+            yield {"id": 3, "kind": "x", "data": {}}
+            yield {"id": 7, "kind": "x", "data": {}}
+            gate.wait(5)  # a live stream: nothing more until the run moves
+            yield {"id": 8, "kind": "x", "data": {}}
+
+    d = Detail(P(task={"status": "running"}), mkrun())
+    t0 = time.monotonic()
+    d.start()
+    assert time.monotonic() - t0 < 2
+    assert d.state.history_until == 7 and len(d._events) == 2
+    d.on_event({"id": 9, "kind": "x", "data": {}})  # input and live events still flow
+    d.close()
+    gate.set()
+    d._done.wait(2)
+    assert len(d._events) == 3 and d._done.is_set()  # the cancelled worker added nothing
+
+
+def test_sync_settles_the_wait_state_from_a_polled_row():
+    d, p = det("running")
+    assert d.mode() == "nudge"
+    d.sync(mkrun("waiting", "question"))
+    assert d.state.get() == "question" and d.mode() == "answer"
+    d.submit("blue")
+    assert p.calls[-1] == ("respond", "r1", "blue")
+    d2, _ = det("waiting", "plan")
+    d2.sync(mkrun("running"))
+    assert d2.mode() == "nudge" and d2.state.get() is None

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# SessionEnd hook for the superlite plugin: close the runs pane this project opened. Fail-open and silent.
+# SessionEnd hook for the superlite plugin: close the runs pane this session owns (a pane handed to
+# another session stays open). Fail-open and silent.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || exit 0
 cli="${SCRIPT_DIR}/../skills/swarm/scripts/superlite-cli"
 if [ "${SUPERLITE_NO_RUNS_PANE:-}" != "1" ] && [ -f "$cli" ]; then
-  bash "$cli" runs_tui close </dev/null >/dev/null 2>&1 || true
+  bash "$cli" runs_tui close --if-owner --owner-pid "$PPID" </dev/null >/dev/null 2>&1 || true
 fi
 exit 0

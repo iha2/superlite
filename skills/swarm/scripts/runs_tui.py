@@ -1,5 +1,6 @@
 """Runs TUI runtime and entry point: terminal loop, stream thread, exits, pane verbs."""
 import argparse
+import ctypes
 import os
 import queue
 import shlex
@@ -22,7 +23,8 @@ ENTER = "\x1b[?1049h\x1b[?25l"
 LEAVE = "\x1b[?25h\x1b[?1049l"
 BACKOFF = (1, 2, 4, 8)
 POLL_S = 10
-VERBS = ("open", "close", "auto", "clean")
+VERBS = ("open", "close", "auto", "prefer", "clean")
+ESC_WAIT = 0.05  # a lone ESC this old is the Escape key, not the start of a split sequence
 KEY_NAMES = {
     "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
     "\x1b[C": "right", "\x1bOC": "right", "\x1b[D": "left", "\x1bOD": "left",
@@ -54,28 +56,87 @@ def split_keys(text: str) -> list:
     return out
 
 
+def _incomplete(text: str) -> int:
+    """Index where a trailing, unfinished escape sequence starts (ESC, ESC [ ..., ESC O), else len(text)."""
+    i = text.rfind("\x1b")
+    if i < 0:
+        return len(text)
+    tail = text[i:]
+    if tail == "\x1b" or tail == "\x1bO":
+        return i
+    if tail.startswith("\x1b[") and not any("@" <= c <= "~" for c in tail[2:]):
+        return i
+    return len(text)
+
+
 def _open_url(url: str) -> None:
     import webbrowser
     webbrowser.open(url)
 
 
-def _stdin_ready(stdin):
+class _KeyEvent(ctypes.Structure):
+    _fields_ = [("bKeyDown", ctypes.c_int32), ("wRepeatCount", ctypes.c_uint16), ("wVirtualKeyCode", ctypes.c_uint16),
+                ("wVirtualScanCode", ctypes.c_uint16), ("uChar", ctypes.c_uint16), ("dwControlKeyState", ctypes.c_uint32)]
+
+
+class _Event(ctypes.Union):
+    _fields_ = [("KeyEvent", _KeyEvent), ("_pad", ctypes.c_byte * 16)]
+
+
+class _InputRecord(ctypes.Structure):
+    _fields_ = [("EventType", ctypes.c_uint16), ("Event", _Event)]
+
+
+def _win_kernel32():
+    import term_io
+    k = term_io._real_kernel32()
+    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k.WaitForSingleObject.restype = ctypes.c_uint32
+    for name in ("PeekConsoleInputW", "ReadConsoleInputW"):
+        getattr(k, name).argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+    return k
+
+
+def _win_ready(kernel32=None):
+    """Windows poll, bounded at 0.1 s: True only when ReadConsoleW has a character to return at once. Records it would
+    skip (key-ups, focus, mouse) are drained, so the reader never parks inside ReadConsoleW holding read_lock."""
+    k = kernel32 or _win_kernel32()
+    h = k.GetStdHandle(-10)  # STD_INPUT_HANDLE
+    recs = (_InputRecord * 16)()
+
+    def ready():
+        n = ctypes.c_uint32(0)
+        if k.WaitForSingleObject(h, 100) != 0 or not k.PeekConsoleInputW(h, recs, 16, ctypes.byref(n)):
+            return False
+        if any(r.EventType == 1 and r.Event.KeyEvent.bKeyDown and r.Event.KeyEvent.uChar for r in recs[:n.value]):
+            return True
+        if n.value:
+            k.ReadConsoleInputW(h, recs, n.value, ctypes.byref(n))
+        return False
+    return ready
+
+
+def _stdin_ready(stdin, kernel32=None):
     """A poll that returns within 0.1 s so a hand-off never waits on a blocked read; None if unsupported."""
     try:
         fd = stdin.fileno()
         import select
     except (AttributeError, ValueError, OSError, ImportError):
         return None
-    if sys.platform == "win32":
-        return None
+    if kernel32 is not None or sys.platform == "win32":
+        try:
+            return _win_ready(kernel32)
+        except (OSError, AttributeError):
+            return None
     return lambda: bool(select.select([fd], [], [], 0.1)[0])
 
 
 class Runtime:
     def __init__(self, app, provider, *, out, raw_factory, vt_factory=None, clock=time.time, sleep=None,
                  owner_pid=None, alive=runs_pane.alive, close=None, run_cmd=subprocess.run, open_url=None,
-                 interval=1.0, ready=None, signals=False, root=None):
+                 interval=1.0, ready=None, signals=False, root=None, owner_of=None):
         self.root = root
+        self.owner_of = owner_of or (lambda: runs_pane.owner_of(root))  # pane.json follows a hand-over
         self.app, self.provider, self.out, self.clock = app, provider, out, clock
         self.raw_factory, self.vt_factory = raw_factory, vt_factory
         self.owner_pid, self.alive = owner_pid, alive
@@ -171,19 +232,30 @@ class Runtime:
     def _reader(self) -> None:
         import codecs
         dec = codecs.getincrementaldecoder("utf-8")("replace")
+        pending, since = "", 0.0  # an escape sequence split across reads waits here for its tail
         while not self.stop.is_set():
             data = None
             with self.read_lock:
                 if self.raw is not None and (self.ready is None or self.ready()):
                     data = self.raw.read()
             if data is None:
+                if pending and time.monotonic() - since >= ESC_WAIT:
+                    pending = self._emit(pending, final=True)  # nothing followed: a lone Escape key
                 self.stop.wait(0.005)
                 continue
             if data == b"":
+                self._emit(pending, final=True)
                 self.q.put(_EOF)
                 return
-            for k in split_keys(dec.decode(bytes(data))):
-                self.q.put(k)
+            pending = self._emit(pending + dec.decode(bytes(data)), final=self.ready is None)
+            since = time.monotonic()
+
+    def _emit(self, text: str, final: bool) -> str:
+        """Queue every complete key in text; return the unfinished escape tail (nothing when final)."""
+        cut = len(text) if final else _incomplete(text)
+        for k in split_keys(text[:cut]):
+            self.q.put(k)
+        return text[cut:]
 
     def _handle_key(self, key: str, now: float):
         """Return "close" (q or Ctrl-C: leave, then close the pane) or None."""
@@ -228,7 +300,8 @@ class Runtime:
         if now - self._last_tick >= self.interval and hasattr(self.provider, "tick"):
             self._last_tick = now
             self.provider.tick(now)
-        if self.owner_pid is not None and not self.alive(self.owner_pid):
+        owner = self.owner_of() or self.owner_pid
+        if owner is not None and not self.alive(owner):
             return "owner"
         left = self.app.model.idle_left(now)
         if left is not None and left <= 0:
@@ -247,7 +320,7 @@ class Runtime:
         cursor = int(last() or 0) if last is not None else 0  # taken first: later events re-apply harmlessly
         runs = list(self.provider.visible_runs())
         with self.lock:
-            self.app.model.load(runs, self.clock())
+            self.app.load_runs(runs)  # the app also syncs an open detail
         return cursor
 
     def _consume(self, it) -> bool:
@@ -266,6 +339,7 @@ class Runtime:
         fails, need_load = 0, True
         self._after = 0  # the newest event id applied; kept on self so a mid-stream failure resumes from it
         while not self.stop.is_set():
+            mark = None
             try:
                 if need_load:
                     self._after = max(self._after, self._load())
@@ -273,11 +347,12 @@ class Runtime:
                 events = getattr(self.provider, "workspace_events", None)
                 if events is None:
                     return self._poll()
-                it = events(after=self._after)
+                it = events(after=self._after)  # a generator: connecting happens inside _consume
+                mark = self._after
                 self._set_conn("live")
-                fails = 0
                 if self._consume(it):
                     return
+                fails = 0
                 self.sleep(1.0)  # the stream ended cleanly: ask again, never spin
             except cloud_client.PROVIDER_ERRORS as e:  # the thread must outlive any provider failure
                 status = getattr(e, "status", None)
@@ -285,16 +360,16 @@ class Runtime:
                     return self._set_conn("expired")
                 if status == 404:
                     return self._poll()
+                if mark is not None and self._after > mark:
+                    fails = 0  # events arrived before the drop: a fresh run of failures
                 need_load = True
                 self._set_conn("disconnected")
                 self.sleep(BACKOFF[min(fails, len(BACKOFF) - 1)])
                 fails += 1
 
     def _apply_runs(self, runs: list) -> None:
-        now = self.clock()
         with self.lock:
-            for r in runs:
-                self.app.model.apply(r, now)
+            self.app.apply_runs(runs)  # the app also syncs an open detail
 
     def _poll(self) -> None:
         """No event stream: refresh the list every POLL_S seconds."""
@@ -432,9 +507,10 @@ def _adapt(provider):
     return _Polling(provider)
 
 
-def pane_cmd(owner: int) -> str:
+def pane_cmd(owner: int, root=None) -> str:
     cli = Path(_HERE, "superlite-cli").as_posix()  # forward slashes: bash on Windows eats a backslash path
-    return f"bash {shlex.quote(str(cli))} runs_tui --owner-pid {owner}"
+    at = f" --root {shlex.quote(Path(root).resolve().as_posix())}" if root is not None else ""  # not the pane's cwd
+    return f"bash {shlex.quote(str(cli))} runs_tui{at} --owner-pid {owner}"
 
 
 def main(argv=None) -> int:
@@ -449,7 +525,7 @@ def main(argv=None) -> int:
     if a.verb and a.verb[0] in VERBS:
         # a given pid may be a short-lived shell: re-resolve to the session that owns it
         owner = runs_pane.session_pid(a.owner_pid)
-        print(runs_pane.verb(root, a.verb, pane_cmd(owner), owner))
+        print(runs_pane.verb(root, a.verb, pane_cmd(owner, root), owner))
         return 0
     import term_io
     if not term_io.supported(sys.stdin, sys.stdout):

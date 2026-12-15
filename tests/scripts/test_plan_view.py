@@ -37,7 +37,7 @@ def test_fetch_ok():
 
 
 def test_fetch_errors():
-    newer = "plan view needs a newer superlite-cloud · o open in browser"
+    newer = "plan view needs a newer superlite-cloud"
     assert plan_view.fetch(object(), "r") == (None, newer)
     assert plan_view.fetch(P(exc=err(404)), "r") == (None, newer)
     assert plan_view.fetch(P(exc=err(401)), "r") == (None, "⚿ login expired · run /superlite:factory login")
@@ -200,3 +200,19 @@ def test_help_and_welcome_use_the_one_key_map():
         assert k in text
     assert not re.search(r"\b(f|n|a|x|y)  (filter|nudge|answer|approve|cancel)", text)
     assert "F1" in "\n".join(plan_view.welcome_lines(80, {}))
+
+
+def test_reader_and_picker_strip_escapes_keep_newlines():
+    r = plan_view.Reader(f"# a{ESC}[2Jb\nline2", 5)
+    assert r.lines(80, False) == ["# a[2Jb", "line2"]
+    docs = [{"path": f"p{ESC}]0;x\x07.md", "kind": f"re{ESC}[2Jv", "markdown": "m"}]
+    assert ESC not in "".join(plan_view.picker_lines(docs, 0, 80, {}))
+
+
+def test_download_leaves_source_unchanged(tmp_path):
+    (p,) = plan_view.download(tmp_path, "r", [{"path": "a.md", "markdown": f"x{ESC}[1m"}])
+    assert Path(p).read_text() == f"x{ESC}[1m"
+
+
+def test_newer_message_has_no_unreachable_action():
+    assert "open in browser" not in plan_view.NEWER

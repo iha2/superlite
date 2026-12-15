@@ -128,8 +128,9 @@ class Client:
     def workspace_events(self, after: int = 0):
         """GET /api/events (SSE), resuming after id `after` (query and Last-Event-ID).
 
-        Yields {"id", "kind", "data"} for each new event; ends when the connection closes (the caller
-        reconnects with the last id). HTTP errors raise CloudError with .status; a drop mid-stream ends quietly."""
+        Yields {"id", "kind", "data"} for each new event; ends when the server closes the stream (the caller
+        reconnects with the last id). HTTP errors raise CloudError with .status; a read failure mid-stream raises
+        CloudError with status None, so the caller marks the pane disconnected and reloads the snapshot."""
         import cloud_stream  # late: cloud_stream imports this module
 
         req = urllib.request.Request(self.url + "/api/events" + (f"?after={after}" if after else ""))
@@ -153,8 +154,8 @@ class Client:
         try:
             with r:
                 yield from self._events_from(r, after, cloud_stream)
-        except (OSError, ValueError, http.client.HTTPException):
-            return
+        except (OSError, ValueError, http.client.HTTPException) as e:  # a drop is not a clean end: reload and resync
+            raise CloudError(f"event stream lost: {type(e).__name__}") from None
 
     @staticmethod
     def _events_from(r, last: int, cloud_stream):

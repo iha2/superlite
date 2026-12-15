@@ -17,7 +17,7 @@ import state  # noqa: E402
 RECOVERABLE = (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, LookupError, RuntimeError,
                ImportError)
 NO_MUX = "no multiplexer: run superlite-cli runs_tui"
-USAGE = "usage: runs_tui open [--if-auto] | close | auto on|off|status | clean"
+USAGE = "usage: runs_tui open [--if-auto] | close [--if-owner] | auto on|off|status | prefer on|off | clean"
 
 
 def _dir(root):
@@ -57,16 +57,42 @@ def _write(path, data):
     path.write_text(json.dumps(data))
 
 
-def alive(pid):
+STILL_ACTIVE = 259
+
+
+def _win_alive(pid, kernel32=None):
+    """Read-only Windows liveness: OpenProcess + GetExitCodeProcess (os.kill(pid, 0) sends CTRL_C_EVENT there)."""
+    import ctypes
+    k = kernel32
+    if k is None:
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return getattr(ctypes, "get_last_error", lambda: 0)() == 5  # ERROR_ACCESS_DENIED: it exists, we may not look
+    try:
+        code = ctypes.c_ulong(0)
+        return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == STILL_ACTIVE
+    finally:
+        k.CloseHandle(h)
+
+
+def alive(pid, kernel32=None):
     try:
         pid = int(pid)
         if pid <= 0:
             return False
+        if kernel32 is not None or os.name == "nt":
+            return _win_alive(pid, kernel32)
         os.kill(pid, 0)
         return True
     except PermissionError:
         return True
-    except (OSError, ValueError, OverflowError):
+    except (OSError, ValueError, OverflowError, AttributeError):
         return False
 
 
@@ -157,10 +183,38 @@ def _herdr_split(run, env):
     return rc, out, err
 
 
+class _Lock:
+    """Project-scoped cross-process lock around the check/split/record sequence of open_pane."""
+
+    def __init__(self, root):
+        self.path = _dir(root) / "pane.lock"
+        self.f = None
+
+    def __enter__(self):
+        import base
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(self.path, "a+b")
+        base._lock(self.f)
+        return self
+
+    def __exit__(self, *exc):
+        import base
+        try:
+            base._unlock(self.f)
+        finally:
+            self.f.close()
+        return False
+
+
 def open_pane(root, cmd, owner_pid, env=None, run=None):
     be = backend(env)
     if be is None:
         return NO_MUX
+    with _Lock(root):
+        return _open_locked(root, cmd, owner_pid, be, env, run)
+
+
+def _open_locked(root, cmd, owner_pid, be, env, run):
     pj = _dir(root) / "pane.json"
     cur = _read(pj)
     pid = cur.get("pane_id")
@@ -194,12 +248,15 @@ def open_pane(root, cmd, owner_pid, env=None, run=None):
     return f"opened {new}"
 
 
-def close_pane(root, env=None, run=None):
+def close_pane(root, env=None, run=None, owner=None):
+    """Close the recorded pane; with `owner`, only when that session still owns it (SessionEnd)."""
     pj = _dir(root) / "pane.json"
     cur = _read(pj)
     pid = cur.get("pane_id")
     if not pid:
         return "nothing open"
+    if owner is not None and cur.get("owner_pid") not in (None, owner):
+        return f"kept {pid}: owned by {cur.get('owner_pid')}"
     argv = ["herdr", "pane", "close", pid] if cur.get("backend") == "herdr" else ["tmux", "kill-pane", "-t", pid]
     _sh(run, argv)
     try:
@@ -223,6 +280,20 @@ def forget(root, env=None):
             pj.unlink()
         except OSError:
             pass
+
+
+def owner_of(root, env=None):
+    """owner_pid recorded for the pane this process runs in, or None; lets a running pane follow a hand-over."""
+    if root is None:
+        return None
+    env = os.environ if env is None else env
+    be = backend(env)
+    me = env.get("HERDR_PANE_ID") if be == "herdr" else env.get("TMUX_PANE") if be == "tmux" else None
+    cur = _read(_dir(root) / "pane.json")
+    if not me or cur.get("backend") != be or cur.get("pane_id") != me:
+        return None
+    v = cur.get("owner_pid")
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def self_close(env=None, run=None, root=None):
@@ -255,6 +326,19 @@ def _auto_state(root, env=None):
     return True, "default"
 
 
+def _prefer(on):
+    """Write the global runs_tui_auto preference (every project)."""
+    import agent_specs
+    path = agent_specs.preferences_path()
+    prefs = _read(path)
+    prefs["runs_tui_auto"] = on
+    try:
+        _write(path, prefs)
+    except OSError as e:
+        return f"prefer failed: {e}"
+    return f"prefer: {'on' if on else 'off'}"
+
+
 def _auto(root, env=None):
     return _auto_state(root, env)[0]
 
@@ -273,8 +357,10 @@ def _verb(root, argv, cmd, owner_pid, env, run):
         if "--if-auto" in rest and not _auto(root, env):
             return "auto off"
         return open_pane(root, cmd, owner_pid, env=env, run=run)
-    if head == "close":
-        return close_pane(root, env=env, run=run)
+    if head == "close":  # --if-owner (SessionEnd): only the owning session closes; a bare close always does
+        return close_pane(root, env=env, run=run, owner=owner_pid if "--if-owner" in rest else None)
+    if head == "prefer" and rest[:1] in (["on"], ["off"]):
+        return _prefer(rest[0] == "on")
     if head == "auto" and rest[:1] in (["on"], ["off"], ["status"]):
         if rest[0] == "status":
             on, src = _auto_state(root, env)

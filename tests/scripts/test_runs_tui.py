@@ -63,6 +63,13 @@ class App:
     def event(self, ev):
         self.events.append(ev)
 
+    def load_runs(self, runs):
+        self.model.load(runs, None)
+
+    def apply_runs(self, runs):
+        for r in runs:
+            self.model.apply(r, None)
+
     def screen(self):
         return ["frame " + self.conn]
 
@@ -237,7 +244,9 @@ def test_cli_verbs_delegate(monkeypatch, tmp_path, capsys):
     assert seen["argv"] == ["open", "--if-auto"]
     assert str(tmp_path) == str(seen["root"])
     cmd = shlex.split(seen["cmd"])
-    assert cmd[0] == "bash" and cmd[2:] == ["runs_tui", "--owner-pid", str(seen["owner"])], seen["cmd"]
+    # the child gets the resolved root, not the new pane's cwd (Copilot 4921809791)
+    root = tmp_path.resolve().as_posix()
+    assert cmd[0] == "bash" and cmd[2:] == ["runs_tui", "--root", root, "--owner-pid", str(seen["owner"])], seen["cmd"]
     assert "\\" not in cmd[1] and cmd[1].rsplit("/", 1)[-1] == "superlite-cli", seen["cmd"]
     assert seen["owner"] > 0
     for verb in ("close", "clean"):
@@ -824,3 +833,142 @@ def test_streamed_to_event_flips_row_word(tmp_path):
     key = name if len(name) <= 14 else name[:12]
     ln = next(x for x in app.screen()[1:] if f" {key}" in x)
     assert "waiting" in ln and "running" not in ln
+
+
+# -- Copilot PR #85 (F-CP-C) ---------------------------------------------------------------------------------------
+
+def _reader_keys(chunks, settle=0.3):
+    r = rt(chunks=chunks)
+    r.raw = r.raw_factory()
+    t = threading.Thread(target=r._reader, daemon=True)
+    t.start()
+    time.sleep(settle)
+    r.stop.set()
+    t.join(2)
+    out = []
+    while not r.q.empty():
+        out.append(r.q.get())
+    return out
+
+
+def test_split_escape_sequences_stay_whole():
+    """4921809612: an arrow split across reads is one key, not Escape + '[' + 'A'; a lone ESC still arrives."""
+    assert _reader_keys([b"\x1b", b"[A"]) == ["\x1b[A"]
+    assert _reader_keys([b"\x1bO", b"B"]) == ["\x1bOB"]
+    assert _reader_keys([b"x\x1b[5", b"~y"]) == ["x", "\x1b[5~", "y"]
+    assert _reader_keys([b"\x1b"]) == ["\x1b"]
+
+
+def test_owner_follows_pane_record(monkeypatch, tmp_path):
+    """4921809643/4922612926: after a hand-over the pane lives while the new owner does, though the old one died."""
+    r = rt(owner_pid=111, alive=lambda pid: pid == 222, owner_of=lambda: 222)
+    assert r.tick(100.0) is None
+    r = rt(owner_pid=111, alive=lambda pid: pid == 222, owner_of=lambda: None)
+    assert r.tick(100.0) == "owner"
+    pj = tmp_path / ".superlite" / "runs-tui" / "pane.json"
+    pj.parent.mkdir(parents=True)
+    pj.write_text(json.dumps({"backend": "herdr", "pane_id": "w9", "owner_pid": 222}))
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w9")
+    r = rt(owner_pid=111, alive=lambda pid: pid == 222, root=tmp_path)  # default lookup reads pane.json
+    assert r.tick(100.0) is None
+    pj.write_text(json.dumps({"backend": "herdr", "pane_id": "w9", "owner_pid": 333}))
+    assert r.tick(100.0) == "owner"
+
+
+def test_backoff_with_generator_stream():
+    """4921809684: a generator fails inside _consume; the backoff still grows 1/2/4/8."""
+    class GenProv(Prov):
+        def workspace_events(self, after=0):
+            self.calls.append(("events", after))
+            raise err(None, "network")
+            yield  # a generator, like cloud_client's
+
+    r = rt(prov=GenProv())
+    sleeps = []
+
+    def sleep(t):
+        sleeps.append(t)
+        if len(sleeps) == 5:
+            r.stop.set()
+
+    r.sleep = sleep
+    r.stream_loop()
+    assert sleeps == [1, 2, 4, 8, 8]
+
+
+def test_prefer_is_a_verb(monkeypatch, tmp_path, capsys):
+    """4921809561: `runs_tui prefer off` writes the preference; it never launches the app."""
+    import agent_specs
+    import term_io
+    monkeypatch.setattr(term_io, "supported", lambda i, o: pytest.fail("launched the app"))
+    assert runs_tui.main(["--root", str(tmp_path), "prefer", "off"]) == 0
+    assert capsys.readouterr().out.strip() == "prefer: off"
+    assert json.loads(agent_specs.preferences_path().read_text())["runs_tui_auto"] is False
+
+
+class FakeConsole:
+    """kernel32 stand-in for the Windows stdin poll: records are (EventType, bKeyDown, uChar)."""
+
+    def __init__(self, records):
+        self.records, self.waits = list(records), []
+
+    def GetStdHandle(self, n):
+        return 7
+
+    def WaitForSingleObject(self, h, ms):
+        self.waits.append(ms)
+        return 0 if self.records else 258  # WAIT_TIMEOUT
+
+    def PeekConsoleInputW(self, h, buf, n, ref):
+        got = self.records[:n]
+        for rec, (typ, down, ch) in zip(buf, got):
+            rec.EventType, rec.Event.KeyEvent.bKeyDown, rec.Event.KeyEvent.uChar = typ, down, ch
+        ref._obj.value = len(got)
+        return 1
+
+    def ReadConsoleInputW(self, h, buf, n, ref):
+        del self.records[:n]
+        ref._obj.value = n
+        return 1
+
+
+def test_windows_ready_is_bounded():
+    """4922612987: the Windows poll waits at most 0.1 s and is True only for a character ReadConsoleW returns,
+    so the reader never parks in ReadConsoleW holding read_lock while a hand-off waits."""
+    stdin = type("S", (), {"fileno": lambda self: 0})()
+    k = FakeConsole([])
+    ready = runs_tui._stdin_ready(stdin, kernel32=k)
+    assert ready() is False and k.waits == [100]
+    k.records = [(1, 0, ord("a")), (16, 0, 0), (1, 1, 0)]  # key-up, focus, shift-down: nothing to read
+    assert ready() is False and k.records == []  # drained, so the next poll does not spin on them
+    k.records = [(1, 1, 0), (1, 1, ord("x"))]
+    assert ready() is True and len(k.records) == 2  # left for ReadConsoleW
+    assert all(ms == 100 for ms in k.waits)
+
+
+def test_runtime_poll_and_reload_reach_the_open_detail(tmp_path):
+    """Copilot 4921809757 at runtime: _apply_runs (poll) and _load (reconnect) go through the App, so an open
+    detail sees the new status/waiting_on."""
+    import runs_app
+    d = tmp_path / ".superlite" / "runs-tui"
+    d.mkdir(parents=True)
+    (d / "state.json").write_text(json.dumps({"welcomed": True}))
+    clock = Clock(T0)
+    fake = runs_fake.FakeFactory(clock=clock)
+    app = runs_app.App(fake, tmp_path, clock, lambda: (COLS, ROWS))
+    for _ in range(80):
+        if "swarm-lint" in app.model.selected()["ref"]:
+            break
+        app.key("down")
+    app.key("enter")
+    assert app.detail.mode() == "nudge"
+    r = runs_tui.Runtime(app, fake, out=io.StringIO(), raw_factory=lambda: None, clock=clock, root=tmp_path)
+    row = dict(app.model._runs[app.detail.ref], status="waiting", waiting_on="question")
+    r._apply_runs([row])
+    assert app.detail.mode() == "answer"
+    r._apply_runs([dict(row, status="running", waiting_on=None)])
+    assert app.detail.mode() == "nudge"
+    fake.visible_runs = lambda: [dict(row)]
+    r._load()
+    assert app.detail.mode() == "answer"

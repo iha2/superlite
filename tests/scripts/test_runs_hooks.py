@@ -66,6 +66,12 @@ def test_session_end_closes(plugin):
     assert f"cwd={plugin.proj.resolve()}" in plugin.log.read_text() or "cwd=" in plugin.log.read_text()
 
 
+def test_session_end_closes_only_its_own_pane(plugin):
+    """Copilot 4921809423: SessionEnd names its session, so a pane handed to another session stays open."""
+    run(plugin, "session-end")
+    assert "runs_tui close --if-owner --owner-pid " in wait_log(plugin)
+
+
 def test_session_end_fail_open(plugin):
     r, _ = run(plugin, "session-end", STUB_FAIL="1")
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")

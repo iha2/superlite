@@ -129,3 +129,33 @@ def test_cloud_factory_exposes_verbs():
     for v in ("visible_runs", "workspace_events", "plan", "last_event_id"):
         assert callable(getattr(f, v))
         assert v in f.caps
+
+
+def test_workspace_events_read_failure_raises(monkeypatch):
+    """Copilot 4922612812: a timed-out or broken stream is a CloudError (status None), not a quiet clean end."""
+    import socket
+    import urllib.request
+
+    class Broken:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def readline(self, *a):
+            raise socket.timeout("read timed out")
+
+        read = read1 = readline
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise socket.timeout("read timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Broken())
+    c = cloud_client.Client("http://127.0.0.1:9", TOK)
+    with pytest.raises(cloud_client.CloudError) as e:
+        list(c.workspace_events(5))
+    assert e.value.status is None

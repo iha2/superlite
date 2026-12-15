@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from terminal_text import clean
+
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 DONE = ("done", "succeeded", "completed", "success")
 FAILED = ("failed", "error")
@@ -146,8 +148,8 @@ def _doing(run):
     if on == "plan":
         return "plan ready — press p to read it"
     if on == "question":
-        return f'asks: "{run.get("doing") or run.get("title") or ""}"'
-    return run.get("doing") or run.get("title") or ""
+        return f'asks: "{clean(run.get("doing") or run.get("title") or "")}"'
+    return clean(run.get("doing") or run.get("title") or "")
 
 
 def _paint(s, code, opts):
@@ -202,7 +204,7 @@ def _row(run, model, now, cols, opts, selected):
     left = ("▸ " if selected else "  ")
     left = _ascii(left) if opts.get("ascii") else left
     mid = cols - width(left) - width(lab) - 1 - width(right) - 1
-    name = run.get("name") or run.get("ref") or ""
+    name = clean(run.get("name") or run.get("ref") or "")
     key = _key(run)
     if cols >= 50 and mid > 16:
         n_part, d_part = pad(name, 14) + " ", pad(_doing(run), mid - 15)

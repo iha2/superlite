@@ -26,6 +26,7 @@ import run_detail  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
 import state  # noqa: E402
+from terminal_text import clean  # noqa: E402
 
 TOAST_S = 4.0
 FLASH_S = 3.0
@@ -52,7 +53,6 @@ class App:
         self.model = runs_model.RunsModel(clock())
         self.compact = False
         self._asked_innomd = False
-        self._refs: set = set()
         self._toast = ("", 0.0)
         self._plan_from = "list"
         self._plan_run: dict = {}
@@ -112,7 +112,27 @@ class App:
         if self.conn in ("expired", "disconnected"):
             self.conn = "live"
         self.model.load(runs, now)
-        self._refs = {r["ref"] for r in runs if r.get("ref")}
+        self._sync_detail()
+
+    def load_runs(self, runs: list) -> None:
+        """Replace the list with a fresh snapshot (a reconnect) and sync the open detail."""
+        self.model.load(runs, self.clock())
+        self._sync_detail()
+
+    def apply_runs(self, runs: list) -> None:
+        """Merge polled run rows into the list and push status/waiting_on into the open detail."""
+        now = self.clock()
+        for r in runs:
+            self.model.apply(r, now)
+        self._sync_detail()
+
+    def _sync_detail(self) -> None:
+        d = self.detail
+        if d is None:
+            return
+        cur = self.model._runs.get(d.ref)
+        if cur is not None:
+            d.sync(cur)
 
     def event(self, ev: dict) -> None:
         if not isinstance(ev, dict):
@@ -123,18 +143,19 @@ class App:
         kind = ev.get("kind")
         upd = None
         if ref and kind == "status" and d.get("to"):
-            upd = {"ref": ref, "status": d["to"], "updated": now}
+            upd = {k: v for k, v in d.items() if k not in ("to", "from")}
+            upd.update(ref=ref, status=d["to"])
+            if runs_model.epoch(d.get("updated")) is None:
+                upd["updated"] = now
             if d["to"] != "waiting":
                 upd["waiting_on"] = None
         elif ref and kind in ("question", "plan"):
             upd = {"ref": ref, "status": "waiting", "waiting_on": kind, "updated": now}
+        old = self.model._runs.get(ref) if upd else None
+        if old is not None and all(old.get(k) == upd[k] for k in ("status", "waiting_on") if k in upd):
+            upd = None  # a replay of what the snapshot already shows: keep its time
         if upd:
-            old = self.model._runs.get(ref)
-            if old is not None and all(old.get(k) == v for k, v in upd.items() if k != "updated"):
-                upd = None  # a replay of what the snapshot already shows: keep its time
-        if upd:
-            if ref not in self._refs:
-                self._refs.add(ref)
+            if old is None:  # not in the model (checked there, not in a side set that a reload can miss)
                 upd = {"name": d.get("run") or ref.split("/")[-1], "title": "", "doing": "", "step": None,
                        "access": "", "owner_handle": "", "started_by": "", "url": "", "waiting_on": None,
                        "given": False, "shared": False, **upd}
@@ -194,6 +215,8 @@ class App:
         if run is None:
             return
         self.model.select(0)  # pin the selection
+        if self.detail is not None:
+            self.detail.close()
         self.detail = run_detail.Detail(self.p, run)
         self.detail.start()
         self.editor = line_editor.LineEditor()
@@ -208,6 +231,7 @@ class App:
             self._set_flash(d.confirm(k))
             return
         if k == "esc" or (k == "left" and not self.editor.buf):
+            d.close()
             self.view = "list"
         elif k == "right" and not self.editor.buf:
             self._open_plan("detail")
@@ -307,9 +331,16 @@ class App:
         self._start_reader(doc)
 
     def _start_reader(self, doc):
-        self._doc_name = Path(doc.get("path") or "").name
-        self.reader = plan_view.Reader(doc.get("markdown") or "", max(self.size()[1] - 4, 1))
+        self._doc_name = clean(Path(doc.get("path") or "").name)
+        self.reader = plan_view.Reader(doc.get("markdown") or "", 1)
+        self._fit_reader()
         self.view = "plan_read"
+
+    def _fit_reader(self) -> None:
+        """Size the reader to the current terminal (header, two rules and a footer take 4 rows) and clamp its offset."""
+        r = self.reader
+        r.rows = max(self.size()[1] - 4, 1)
+        r.scroll(0)
 
     def _k_install(self, k, now):
         if k in ("y", "Y"):
@@ -318,6 +349,7 @@ class App:
         self._start_reader(self.docs[self._sel])
 
     def _k_plan_read(self, k, now):
+        self._fit_reader()
         r = self.reader
         if k in ("down", "j"):
             r.scroll(1)
@@ -365,11 +397,12 @@ class App:
         rule = "─" * cols
         if v == "detail":
             return self._detail_screen(cols, rows, o)[0]
-        name = self._plan_run.get("name", "")
+        name = clean(self._plan_run.get("name", ""))
         if v == "plan_pick":
             out = [f"← ▤ {name} · plan", rule, *plan_view.picker_lines(self.docs, self._sel, cols, o)]
             out += [rule, self._toast_line(toast, PICK_HINTS, o)]
         elif v == "plan_read":
+            self._fit_reader()
             r = self.reader
             out = [f"← {self._doc_name} · {name}   {r.percent()}%", rule, *r.lines(cols, self.color), rule,
                    self._toast_line(toast, READ_HINTS, o)]
