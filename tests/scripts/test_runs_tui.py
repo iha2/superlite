@@ -554,6 +554,15 @@ class Harness:
             if isinstance(ev, dict):
                 self.applied = max(self.applied, ev.get("id", 0))
         self.fake.tick, self.app.event = tick, event
+        self.handled = 0  # keys the main loop has finished handling
+        real_handle = self.rt._handle_key
+
+        def handle(key, now):
+            try:
+                return real_handle(key, now)
+            finally:
+                self.handled += 1
+        self.rt._handle_key = handle
 
     def start(self):
         self.thread.start()
@@ -562,8 +571,12 @@ class Harness:
         return self
 
     def key(self, b):
+        # Settle on handled keys, not on real time: a lone ESC is held back ESC_WAIT by the reader, so a slow
+        # runner (Windows timers) can otherwise check the screen before the main loop has seen it.
+        want = self.handled + len(runs_tui.split_keys(b.decode("utf-8", "replace")))
         self.keys.append(b)
         assert wait_for(lambda: not self.keys)
+        assert wait_for(lambda: self.handled >= want), "the main loop never handled the key"
         time.sleep(0.05)
 
     def advance(self, s):
