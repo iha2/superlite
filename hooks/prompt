@@ -35,6 +35,7 @@ jstr prompt; cloud_line="$REPLY"
 cloud_hit=0
 trimmed="${cloud_line#"${cloud_line%%[![:space:]]*}"}"  # the Python hook strips the line, so the prefix check does too
 case "$trimmed" in
+  "/superlite:runs-tui"|"/superlite:runs-tui"[[:space:]]*) ;;  # the pane command, not the cloud `runs` verb
   ">>"*|"/superlite:attach"*|"/superlite:detach"*|"/superlite:runs"*|"/superlite:watch"*|"/superlite:give"*) cloud_hit=1 ;;
   "/superlite-attach-"*|"/superlite-watch-"*) cloud_hit=1 ;;
 esac

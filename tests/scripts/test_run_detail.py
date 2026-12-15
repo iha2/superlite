@@ -235,6 +235,48 @@ def test_start_does_not_block_on_a_live_stream(monkeypatch):
     assert len(d._events) == 3 and d._done.is_set()  # the cancelled worker added nothing
 
 
+def _gapped(monkeypatch, gate):
+    import run_detail
+    monkeypatch.setattr(run_detail, "HISTORY_WAIT_S", 0.05)
+    monkeypatch.setattr(run_detail, "FIRST_GAP_S", 0.1)
+    monkeypatch.setattr(run_detail, "LIVE_GAP_S", 0.1)
+
+    class P(Prov):
+        def events(self, ref, after=0):
+            yield {"id": 3, "kind": "x", "data": {}}
+            gate.wait(5)  # a quiet gap past the live edge
+            yield {"id": 8, "kind": "question", "data": {"text": "which db?"}}
+            yield {"id": 9, "kind": "status", "data": {"to": "waiting"}}
+    return P
+
+
+def test_live_events_keep_flowing_without_a_workspace_stream(monkeypatch):
+    """Regression (Copilot 4922809118): on the polling fallback the per-run stream feeds the detail past a gap."""
+    import time
+    gate = __import__("threading").Event()
+    d = Detail(_gapped(monkeypatch, gate)(task={"status": "running"}), mkrun())
+    d.start()
+    time.sleep(0.3)
+    gate.set()
+    d._done.wait(2)
+    assert [e["id"] for e in d._events] == [3, 8, 9]
+    assert d.mode() == "answer"  # routed through on_event: the question opened a wait
+    d.close()
+
+
+def test_live_events_left_to_the_workspace_stream(monkeypatch):
+    import time
+    gate = __import__("threading").Event()
+    P = _gapped(monkeypatch, gate)
+    P.workspace_events = lambda self, after=0: iter(())
+    d = Detail(P(task={"status": "running"}), mkrun())
+    d.start()
+    time.sleep(0.3)
+    gate.set()
+    d._done.wait(2)
+    assert [e["id"] for e in d._events] == [3]  # on_event delivers live ones: no duplicates
+
+
 def test_sync_settles_the_wait_state_from_a_polled_row():
     d, p = det("running")
     assert d.mode() == "nudge"

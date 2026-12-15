@@ -69,16 +69,26 @@ class Detail:
             self._done.set()
 
     def _load_history(self, evs) -> None:
-        """Add the finite history of `evs` incrementally; stop at the live edge or when cancelled."""
+        """Add the history of `evs` incrementally until the live edge, then the live events through on_event.
+
+        A workspace stream already delivers live events to on_event, so with one the worker stops at the live edge;
+        without one (the older-cloud polling fallback) this per-run stream is the only live feed. Stops when cancelled.
+        """
         try:
             it = iter(evs)
         except TypeError:  # not iterable
             return
-        last, gap = time.monotonic(), FIRST_GAP_S
+        last, gap, live = time.monotonic(), FIRST_GAP_S, False
         for e in it:
             now = time.monotonic()
-            if self._stop.is_set() or now - last > gap:
-                return  # live events reach the feed through on_event
+            if self._stop.is_set():
+                return
+            if live or now - last > gap:
+                if getattr(self.p, "workspace_events", None) is not None:
+                    return  # live events reach the feed through on_event
+                live = True
+                self.on_event(e)
+                continue
             last, gap = now, LIVE_GAP_S
             if not isinstance(e, dict):
                 continue

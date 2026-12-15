@@ -107,6 +107,34 @@ def test_close(tmp_path):
     assert h.calls == [["herdr", "pane", "close", "p-9"]]
 
 
+def test_close_holds_pane_lock(tmp_path, monkeypatch):
+    """Regression (Copilot 4922809059): the owner read, the close and the unlink run under open_pane's lock."""
+    f = Fake({"split-window": (0, "%5\n", "")})
+    runs_pane.open_pane(tmp_path, "c", 1, env=TMUX, run=f)
+    held = []
+    real = runs_pane._Lock
+
+    class Spy(real):
+        def __enter__(self):
+            held.append(True)
+            return super().__enter__()
+
+        def __exit__(self, *exc):
+            held.append(False)
+            return super().__exit__(*exc)
+
+    seen = []
+    read = runs_pane._read
+    monkeypatch.setattr(runs_pane, "_Lock", Spy)
+    monkeypatch.setattr(runs_pane, "_read", lambda p: seen.append(("read", held[-1:] == [True])) or read(p))
+    g = Fake()
+    g.__class__ = type("G", (Fake,), {"__call__": lambda self, argv, **kw: seen.append(("kill", held[-1:] == [True]))
+                                      or Fake.__call__(self, argv, **kw)})
+    assert runs_pane.close_pane(tmp_path, env=TMUX, run=g, owner=1) == "closed %5"
+    assert ("read", True) in seen and ("kill", True) in seen
+    assert all(ok for _, ok in seen)
+
+
 def test_close_nothing(tmp_path):
     f = Fake()
     assert runs_pane.close_pane(tmp_path, env=TMUX, run=f) == "nothing open"

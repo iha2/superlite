@@ -259,7 +259,8 @@ class Runtime:
 
     def _handle_key(self, key: str, now: float):
         """Return "close" (q or Ctrl-C: leave, then close the pane) or None."""
-        self.app.model.touch(now)
+        with self.lock:  # the stream thread updates the model under this lock
+            self.app.model.touch(now)
         key = KEY_NAMES.get(key, key)
         if key == "ctrl-c":
             return "close"
@@ -303,7 +304,8 @@ class Runtime:
         owner = self.owner_of() or self.owner_pid
         if owner is not None and not self.alive(owner):
             return "owner"
-        left = self.app.model.idle_left(now)
+        with self.lock:  # idle_left iterates the runs the stream thread adds under this lock
+            left = self.app.model.idle_left(now)
         if left is not None and left <= 0:
             return "idle"
         return None

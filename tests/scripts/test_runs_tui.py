@@ -285,6 +285,27 @@ def test_keys_are_split_and_touch_idle():
     assert len(app.model.touched) == 4
 
 
+def test_model_reads_hold_the_app_lock():
+    """Regression (Copilot 4923079196): idle_left and touch run under the lock the stream thread updates under."""
+    import threading
+    app = App(keys={"j": None})
+    r = rt(app=app, chunks=[b"j"])
+
+    def held():  # another thread cannot take the RLock while this one holds it
+        got = []
+        t = threading.Thread(target=lambda: got.append(r.lock.acquire(blocking=False)) or (got[0] and r.lock.release()))
+        t.start()
+        t.join()
+        return not got[0]
+
+    seen = []
+    app.model.idle_left = lambda now: seen.append(("idle", held()))
+    app.model.touch = lambda now: seen.append(("touch", held()))
+    r.tick(100.0)
+    r._handle_key("j", 100.0)
+    assert seen == [("idle", True), ("touch", True)]
+
+
 def test_innomd_handoff_restores():
     log = []
     app = App(keys={"x": "innomd:/tmp/p.md", "q": "quit"})

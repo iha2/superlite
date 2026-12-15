@@ -19,7 +19,8 @@ import state  # noqa: E402
 from cloud_client import CloudError  # noqa: E402
 
 ENDED = {"done", "failed", "cancelled", "canceled", "ended", "error", "complete", "completed"}
-_SLASH = re.compile(r"^/superlite[:-](attach|detach|runs|watch|give)(?:[\s-]+(.*))?$", re.S)
+# `runs-tui` is its own command (the pane), not the `runs` verb with argument `tui`.
+_SLASH = re.compile(r"^/superlite[:-](attach|detach|runs(?!-tui(?![\w-]))|watch|give)(?:[\s-]+(.*))?$", re.S)
 _ENTRY_LABEL = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 _CURSOR_ENV = ("CURSOR_AGENT", "CURSOR_TRACE_ID", "CURSOR_PLUGIN_ROOT")
 

@@ -249,7 +249,17 @@ def _open_locked(root, cmd, owner_pid, be, env, run):
 
 
 def close_pane(root, env=None, run=None, owner=None):
-    """Close the recorded pane; with `owner`, only when that session still owns it (SessionEnd)."""
+    """Close the recorded pane; with `owner`, only when that session still owns it (SessionEnd).
+
+    Holds open_pane's lock across read/check/close/unlink so a concurrent hand-over cannot be closed by the old owner.
+    """
+    if not (_dir(root) / "pane.json").exists():
+        return "nothing open"
+    with _Lock(root):
+        return _close_locked(root, run, owner)
+
+
+def _close_locked(root, run, owner):
     pj = _dir(root) / "pane.json"
     cur = _read(pj)
     pid = cur.get("pane_id")
