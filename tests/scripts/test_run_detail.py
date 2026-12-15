@@ -390,3 +390,19 @@ def test_401_on_an_answer_shows_login_expired():
     assert d.mode() == "answer"
     assert d.submit("btree") == "⚿ login expired · run /superlite:factory login"
     assert d.mode() == "answer"
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("alias", ["succeeded", "completed", "success", "error", "canceled"])
+def test_list_terminal_aliases_end_detail(alias):
+    d, p = det(alias)
+    assert d.ended() and d.submit("x") == "run ended"
+    assert p.calls == []
+    d2, _ = det()
+    d2.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": alias}})
+    assert d2.ended()
+    d3, _ = det()
+    d3.sync(mkrun(alias))
+    assert d3.ended()

@@ -7,6 +7,14 @@ _SPAN = {"1d": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "all": None}
 STATUSES = ("all", "running", "waiting", "queued", "done", "failed", "cancelled")
 _STATUS_SET = {"done": ("done", "succeeded", "completed", "success"), "failed": ("failed", "error"),
                "cancelled": ("cancelled", "canceled")}
+_CANON = {a: k for k, v in _STATUS_SET.items() for a in v}
+
+
+def canon_status(status):
+    """The canonical status word for an alias the list treats alike (succeeded -> done); others pass through."""
+    return _CANON.get(status, status) if isinstance(status, str) else status
+
+
 NEW_S = 60.0
 CHANGED_S = 5.0
 

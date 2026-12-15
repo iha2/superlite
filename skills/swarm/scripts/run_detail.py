@@ -10,6 +10,7 @@ if _HERE not in sys.path:
 
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
+import runs_model  # noqa: E402
 import runs_render  # noqa: E402
 from terminal_text import clean  # noqa: E402
 
@@ -31,6 +32,7 @@ class Detail:
     def __init__(self, provider, run: dict):
         self.p = provider
         self.run = dict(run)
+        self.run["status"] = runs_model.canon_status(self.run.get("status"))
         self.ref = run["ref"]
         self.state = cloud_watch.WatchState()
         self._events: list[dict] = []
@@ -124,13 +126,16 @@ class Detail:
             return
         for k in ("status", "waiting_on"):
             if k in task:
-                self.run[k] = task[k]
+                self.run[k] = runs_model.canon_status(task[k]) if k == "status" else task[k]
 
     def on_event(self, ev: dict) -> None:
         if not isinstance(ev, dict):
             return
-        self._add(ev)
         d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        if ev.get("kind") == "status" and d.get("to"):
+            ev = {**ev, "data": {**d, "to": runs_model.canon_status(d["to"])}}
+            d = ev["data"]
+        self._add(ev)
         if ev.get("kind") == "status" and d.get("to"):
             self.run["status"] = d["to"]
             if d["to"] != "waiting":
@@ -154,12 +159,12 @@ class Detail:
         if not isinstance(run, dict):
             return
         self._take_wait(run)
-        if run.get("status") == "waiting":
+        if self.run.get("status") == "waiting":
             if run.get("waiting_on") in ("question", "plan"):
                 self.state.seed(run)
                 self._act(self.state.observe({"kind": "status", "data": {"to": "waiting"}}))
         elif self.state.confirmed:  # the server moved on from a wait it had confirmed
-            self._act(self.state.observe({"kind": "status", "data": {"to": run.get("status")}}))
+            self._act(self.state.observe({"kind": "status", "data": {"to": self.run.get("status")}}))
 
     def _note(self, text: str) -> None:
         with self._lock:
