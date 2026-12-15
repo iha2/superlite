@@ -287,7 +287,7 @@ class App:
         self.view = "plan_pick"
 
     def _set_toast(self, text):
-        self._toast = (text, self.clock() + TOAST_S)
+        self._toast = (clean(text), self.clock() + TOAST_S)  # error text can come from the server
         self._flash = ("", 0.0)
 
     def _set_flash(self, text):

@@ -16,8 +16,6 @@ from terminal_text import clean  # noqa: E402
 LOGIN_EXPIRED = "⚿ login expired · run /superlite:factory login"
 MAX_EVENTS = 1000
 HISTORY_WAIT_S = 0.2  # how long start() waits for the history worker before returning to the input loop
-FIRST_GAP_S = 3.0  # history is over when the next event takes longer than this to arrive (the first one)
-LIVE_GAP_S = 1.0  # ... or this long (later ones): the stream has caught up and now delivers live events
 _SYMS = {"question": ("?", "?", "answer?"), "plan": ("▤", "=", "approve?"),
          "running": ("⠋", "*", "running"), "queued": ("◌", ".", "queued"),
          "waiting": ("◔", "~", "waiting"), "done": ("✓", "+", "done"),
@@ -40,17 +38,21 @@ class Detail:
         self._confirming = False
         self._stop = threading.Event()
         self._done = threading.Event()
-        self._marker = True  # history ids mark what is history; off when the task snapshot failed
+        self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
+        self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
 
     # -- data ---------------------------------------------------------
     def start(self) -> None:
-        """Take the wait from the server, then load history in a worker so a live stream never blocks the caller."""
+        """Fix the history boundary, take the wait from the server, then load history in a worker so a live stream
+        never blocks the caller. The order matters: an event after the boundary is live and updates the state itself."""
+        self._boundary = self._last_id()
         try:
             task = self.p.task(self.ref)
             self.state.seed(task)
             self._take_wait(task)
         except cloud_client.CloudError:
-            self._marker = False  # no snapshot to stand in for history: let the replay set the wait
+            self._boundary = None  # no snapshot to stand in for history: let the replay set the wait
+        self.state.history_until = self._boundary or 0
         self._stop.clear()
         self._done.clear()
         threading.Thread(target=self._history_worker, daemon=True).start()
@@ -59,6 +61,14 @@ class Detail:
     def close(self) -> None:
         """Cancel the history worker; it ends at the next event or when the stream ends."""
         self._stop.set()
+
+    def _last_id(self) -> int | None:
+        last = getattr(self.p, "last_event_id", None)
+        try:
+            n = int(last() or 0) if last is not None else 0
+        except cloud_client.PROVIDER_ERRORS:
+            n = 0
+        return n if n > 0 else None
 
     def _history_worker(self) -> None:
         try:
@@ -69,34 +79,45 @@ class Detail:
             self._done.set()
 
     def _load_history(self, evs) -> None:
-        """Add the history of `evs` incrementally until the live edge, then the live events through on_event.
+        """Add the history of `evs` (ids up to the boundary), then the live events through on_event.
 
-        A workspace stream already delivers live events to on_event, so with one the worker stops at the live edge;
-        without one (the older-cloud polling fallback) this per-run stream is the only live feed. Stops when cancelled.
-        """
+        A workspace stream already delivers live events to on_event, so with one the worker stops at the first live
+        event; without one (the older-cloud polling fallback) this per-run stream is the only live feed. With no
+        boundary every event is live: the replay sets the wait, or, beside a workspace stream, it is only shown.
+        Stops when cancelled."""
         try:
             it = iter(evs)
         except TypeError:  # not iterable
             return
-        last, gap, live = time.monotonic(), FIRST_GAP_S, False
+        ws = getattr(self.p, "workspace_events", None) is not None
         for e in it:
-            now = time.monotonic()
             if self._stop.is_set():
                 return
-            if live or now - last > gap:
-                if getattr(self.p, "workspace_events", None) is not None:
-                    return  # live events reach the feed through on_event
-                live = True
-                self.on_event(e)
-                continue
-            last, gap = now, LIVE_GAP_S
             if not isinstance(e, dict):
                 continue
-            with self._lock:
-                self._events.append(e)
+            eid = e.get("id")
+            history = self._boundary is not None and isinstance(eid, int) and eid <= self._boundary
+            if history or (ws and self._boundary is None):
+                self._add(e)
+            elif ws:
+                return  # live events reach the feed through on_event
+            else:
+                self.on_event(e)
+
+    def _add(self, e: dict) -> bool:
+        """Put `e` on the feed unless an event with its id is already there; True when added."""
+        eid = e.get("id")
+        with self._lock:
+            if isinstance(eid, int):
+                if eid in self._ids:
+                    return False
+                self._ids.add(eid)
+            self._events.append(e)
+            if len(self._events) > MAX_EVENTS:
+                for old in self._events[:-MAX_EVENTS]:
+                    self._ids.discard(old.get("id"))
                 del self._events[:-MAX_EVENTS]
-                if self._marker and isinstance(e.get("id"), int):
-                    self.state.history_until = max(self.state.history_until, e["id"])
+        return True
 
     def _take_wait(self, task) -> None:
         if not isinstance(task, dict):
@@ -108,9 +129,7 @@ class Detail:
     def on_event(self, ev: dict) -> None:
         if not isinstance(ev, dict):
             return
-        with self._lock:
-            self._events.append(ev)
-            del self._events[:-MAX_EVENTS]
+        self._add(ev)
         d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
         if ev.get("kind") == "status" and d.get("to"):
             self.run["status"] = d["to"]
@@ -119,15 +138,12 @@ class Detail:
         self._act(self.state.observe(ev))
 
     def _act(self, actions) -> None:
+        """Carry out observe()'s actions with the watch dispatcher: a failed answer keeps the wait for a retry,
+        and one the server no longer waits for (409) is sent as a nudge."""
         notes: list[str] = []
         for action, text in actions:
             try:
-                if action == "refresh":
-                    self.state.seed(self.p.task(self.ref))
-                elif action == "respond":
-                    self.p.respond(self.ref, text)
-                else:
-                    self.p.nudge(self.ref, text)
+                cloud_watch._do(self.p, self.ref, action, text, self.state, say=self._say(notes, "✗ "))
             except cloud_client.CloudError as e:
                 notes.append(self._err(e))
         for n in notes:
@@ -190,10 +206,20 @@ class Detail:
             return LOGIN_EXPIRED
         return f"✗ {clean(e)}"
 
+    @staticmethod
+    def _say(out: list, prefix: str = ""):
+        """A say() for cloud_watch that keeps a 401 as the login-expired line.
+
+        cloud_watch reports a failed answer only as text, from inside its except block, so the error is read there."""
+        def say(msg: str) -> None:
+            e = sys.exc_info()[1]
+            out.append(LOGIN_EXPIRED if getattr(e, "status", None) == 401 else prefix + msg)
+        return say
+
     def _send(self, line: str):
         said: list[str] = []
         try:
-            res = cloud_watch.handle_input(self.p, self.ref, line, self.state, say=said.append)
+            res = cloud_watch.handle_input(self.p, self.ref, line, self.state, say=self._say(said))
         except cloud_client.CloudError as e:
             return None, self._err(e)
         return res, " ".join(said)
@@ -221,6 +247,8 @@ class Detail:
             return "→ sent"
         if res == "hold":
             return said or "· answer held until the run waits for it"
+        if said == LOGIN_EXPIRED:
+            return said
         return f"✗ {said}" if said else "✗ not sent"
 
     def confirm(self, key: str) -> str:

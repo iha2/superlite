@@ -743,3 +743,22 @@ def test_plan_reader_headers_clean_the_names(fake, tmp_path, clock):
     a._start_reader(a.docs[0])
     scr = a.screen()
     assert "\x1b" not in "\n".join(scr) and "\x07" not in "\n".join(scr)
+
+
+def test_plan_fetch_error_toast_is_cleaned(fake, tmp_path, clock, monkeypatch):
+    """Regression (Copilot 4923320675): server error text in a toast cannot carry terminal controls."""
+    import cloud_client
+    e = cloud_client.CloudError("boom\x1b[2J\x1b]0;pwn\x07 down")
+    e.status = 500
+
+    def bad(ref):
+        raise e
+    monkeypatch.setattr(fake, "plan", bad, raising=False)
+    a = make(fake, tmp_path, clock)
+    a.key("p")
+    scr = "\n".join(a.screen())
+    assert "plan unavailable: boom" in scr
+    assert "\x1b" not in scr and "\x07" not in scr
+    open_run(a, a.model.selected()["ref"])
+    a.key("p")
+    assert "\x1b]0" not in "\n".join(a.screen()) and "\x1b[2J" not in "\n".join(a.screen())
