@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import shlex
 import sys
 import threading
 import time
@@ -235,7 +236,9 @@ def test_cli_verbs_delegate(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out.strip() == "opened %9"
     assert seen["argv"] == ["open", "--if-auto"]
     assert str(tmp_path) == str(seen["root"])
-    assert re.fullmatch(r"bash \S*superlite-cli runs_tui --owner-pid %d" % seen["owner"], seen["cmd"]), seen["cmd"]
+    cmd = shlex.split(seen["cmd"])
+    assert cmd[0] == "bash" and cmd[2:] == ["runs_tui", "--owner-pid", str(seen["owner"])], seen["cmd"]
+    assert "\\" not in cmd[1] and cmd[1].rsplit("/", 1)[-1] == "superlite-cli", seen["cmd"]
     assert seen["owner"] > 0
     for verb in ("close", "clean"):
         assert runs_tui.main(["--root", str(tmp_path), verb]) == 0
@@ -525,6 +528,23 @@ class Harness:
             sleep=lambda t: self.rt.stop.wait(0.01), interval=0.01, ready=lambda: bool(self.keys),
             alive=lambda pid: True, root=root, **kw)
         self.thread = threading.Thread(target=self.rt.run, daemon=True)
+        self.ticked = float("-inf")  # the clock reading the provider last finished ticking at
+        self.emitted = 0  # the newest event id the provider's tick produced
+        self.applied = 0  # the newest event id the app has applied
+        real_tick, real_event = self.fake.tick, self.app.event
+
+        def tick(now):
+            out = real_tick(now)
+            if out:
+                self.emitted = out["id"]
+            self.ticked = now
+            return out
+
+        def event(ev):
+            real_event(ev)
+            if isinstance(ev, dict):
+                self.applied = max(self.applied, ev.get("id", 0))
+        self.fake.tick, self.app.event = tick, event
 
     def start(self):
         self.thread.start()
@@ -539,7 +559,11 @@ class Harness:
 
     def advance(self, s):
         self.clock.t += s
-        time.sleep(0.06)  # a few main-loop turns: tick, stream pick-up, draw
+        t = self.clock.t
+        # Settle on events, not on real time: a slow runner must not land a tick one advance late.
+        assert wait_for(lambda: self.ticked >= t), "the runtime never ticked at the new time"
+        assert wait_for(lambda: self.applied >= self.emitted), "the stream never applied the tick's events"
+        time.sleep(0.02)  # a main-loop turn to draw
 
     def screen(self):
         with self.rt.lock:

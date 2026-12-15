@@ -433,7 +433,7 @@ def _adapt(provider):
 
 
 def pane_cmd(owner: int) -> str:
-    cli = os.path.join(_HERE, "superlite-cli")
+    cli = Path(_HERE, "superlite-cli").as_posix()  # forward slashes: bash on Windows eats a backslash path
     return f"bash {shlex.quote(str(cli))} runs_tui --owner-pid {owner}"
 
 
