@@ -176,3 +176,10 @@ def test_plan_drops_non_dict_entries(body):
 def test_plan_other_bodies_give_empty(body):
     out, _ = call(lambda c: c.plan("r1"), Resp(body))
     assert out == []
+
+
+def test_plan_404_still_raises_with_status():
+    with mock.patch("urllib.request.urlopen", side_effect=http_error(404, {"error": "not found"})):
+        with pytest.raises(CloudError) as e:
+            Client(URL, TOKEN).plan("r1")
+    assert e.value.status == 404

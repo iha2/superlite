@@ -762,3 +762,28 @@ def test_plan_fetch_error_toast_is_cleaned(fake, tmp_path, clock, monkeypatch):
     open_run(a, a.model.selected()["ref"])
     a.key("p")
     assert "\x1b]0" not in "\n".join(a.screen()) and "\x1b[2J" not in "\n".join(a.screen())
+
+
+@pytest.mark.parametrize("docs,sel", [(["plans"], 0), ([{"path": "p/x.md", "markdown": "# X"}], 5)])
+def test_read_reports_a_bad_plan_entry(fake, tmp_path, clock, docs, sel):
+    a = make(fake, tmp_path, clock)
+    a._plan_run = {"name": "swarm-lint"}
+    a.docs, a._sel, a.view = docs, sel, "plan_pick"
+    assert a._read() is None
+    assert "can't be opened" in a._toast[0] and a.view == "plan_pick"
+
+
+def test_install_declined_on_a_bad_entry_does_not_raise(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a._plan_run = {"name": "swarm-lint"}
+    a.docs, a._sel, a.view = ["x"], 0, "install"
+    a.key("n")
+    assert a.view == "plan_pick" and "can't be opened" in a._toast[0]
+
+
+def test_download_with_nothing_saved_says_so(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a._plan_run = {"name": "swarm-lint"}
+    a.docs = ["x"]
+    a._download()
+    assert a._toast[0] == "nothing to save" and "//" not in a._toast[0]

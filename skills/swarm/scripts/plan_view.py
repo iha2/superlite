@@ -55,9 +55,11 @@ def fetch(provider, ref):
         return None, f"plan unavailable: {e}"
     except PROVIDER_ERRORS as e:
         return None, f"plan unavailable: {e}"
-    if not isinstance(docs, list):
-        docs = (docs or {}).get("plans") if isinstance(docs, dict) else None
-    return [d for d in (docs or []) if isinstance(d, dict)], None
+    if isinstance(docs, dict):
+        docs = docs.get("plans")
+    if not isinstance(docs, (list, tuple)):
+        docs = []
+    return [d for d in docs if isinstance(d, dict)], None
 
 
 def _safe(name, fallback):

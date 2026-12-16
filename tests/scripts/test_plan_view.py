@@ -232,3 +232,12 @@ def test_picker_skips_str_entry():
 def test_download_skips_non_dict(tmp_path):
     paths = plan_view.download(tmp_path, "run-1", ["plans", DOCS[1]])
     assert [Path(p).read_text() for p in paths] == ["# F"]
+
+
+@pytest.mark.parametrize("body", [{"plans": 7}, {"plans": True}, 7, "text"])
+def test_fetch_non_list_plans_give_empty(body):
+    assert plan_view.fetch(P(body), "r") == ([], None)
+
+
+def test_fetch_accepts_a_tuple_of_docs():
+    assert plan_view.fetch(P((DOCS[1],)), "r") == ([DOCS[1]], None)
