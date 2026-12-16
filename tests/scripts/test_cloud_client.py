@@ -150,3 +150,29 @@ def test_http_error_carries_status():
         with pytest.raises(CloudError) as e:
             Client(URL, TOKEN).task("t_1")
     assert e.value.status == 404
+
+
+PLAN_DOC = {"path": "docs/plans/x.review.md", "kind": "review", "markdown": "# R"}
+
+
+def test_plan_unwraps_plans_object():
+    out, req = call(lambda c: c.plan("r1"), Resp({"plans": [PLAN_DOC]}))
+    assert out == [PLAN_DOC]
+    assert req.full_url.endswith("/plan")
+
+
+def test_plan_accepts_bare_list():
+    out, _ = call(lambda c: c.plan("r1"), Resp([PLAN_DOC]))
+    assert out == [PLAN_DOC]
+
+
+@pytest.mark.parametrize("body", [{"plans": ["plans", 3, None, PLAN_DOC]}, ["x", PLAN_DOC]])
+def test_plan_drops_non_dict_entries(body):
+    out, _ = call(lambda c: c.plan("r1"), Resp(body))
+    assert out == [PLAN_DOC]
+
+
+@pytest.mark.parametrize("body", [{}, {"plans": "nope"}, {"other": []}, "text", 7, None])
+def test_plan_other_bodies_give_empty(body):
+    out, _ = call(lambda c: c.plan("r1"), Resp(body))
+    assert out == []

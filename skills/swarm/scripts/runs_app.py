@@ -321,8 +321,12 @@ class App:
         self._set_toast(f"✔ saved {n} file{'s' if n != 1 else ''} → {state.DIR_NAME}/runs-tui/plans/{folder}/")
 
     def _read(self):
-        doc = self.docs[self._sel]
-        path = plan_view.download(self.root, self._plan_run.get("name", ""), [doc])[0]
+        doc = self.docs[self._sel] if 0 <= self._sel < len(self.docs) else None
+        paths = plan_view.download(self.root, self._plan_run.get("name", ""), [doc])
+        if not paths:
+            self._set_toast("this plan entry can't be opened")
+            return None
+        path = paths[0]
         if plan_view.innomd_path(self.which):
             return f"innomd:{path}"
         if not self._asked_innomd:

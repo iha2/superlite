@@ -55,7 +55,9 @@ def fetch(provider, ref):
         return None, f"plan unavailable: {e}"
     except PROVIDER_ERRORS as e:
         return None, f"plan unavailable: {e}"
-    return list(docs or []), None
+    if not isinstance(docs, list):
+        docs = (docs or {}).get("plans") if isinstance(docs, dict) else None
+    return [d for d in (docs or []) if isinstance(d, dict)], None
 
 
 def _safe(name, fallback):
@@ -70,6 +72,8 @@ def download(root, run_name, docs):
     base.mkdir(parents=True, exist_ok=True)
     used, paths = set(), []
     for i, d in enumerate(docs, 1):
+        if not isinstance(d, dict):
+            continue
         leaf = re.split(r"[\\/]", str(d.get("path") or ""))[-1]
         name = _safe(leaf, f"doc-{i}.md")
         if name in used:
@@ -153,6 +157,8 @@ def picker_lines(docs, sel, cols, opts):
     out = []
     color = (opts or {}).get("color")
     for i, d in enumerate(docs):
+        if not isinstance(d, dict):
+            continue  # keep i: sel indexes the same list
         kind = clean(d.get("kind") or "")
         size = _size(len((d.get("markdown") or "").encode("utf-8")))
         sym = KIND_SYM.get(kind, "·")

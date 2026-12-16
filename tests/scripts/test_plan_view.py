@@ -216,3 +216,19 @@ def test_download_leaves_source_unchanged(tmp_path):
 
 def test_newer_message_has_no_unreachable_action():
     assert "open in browser" not in plan_view.NEWER
+
+
+def test_fetch_drops_non_dict_entries():
+    assert plan_view.fetch(P(["plans", DOCS[1], 3]), "r") == ([DOCS[1]], None)
+    assert plan_view.fetch(P({"plans": [DOCS[1]]}), "r") == ([DOCS[1]], None)
+    assert plan_view.fetch(P({"plans": "x"}), "r") == ([], None)
+
+
+def test_picker_skips_str_entry():
+    ls = plan_view.picker_lines(["plans", DOCS[1]], 1, 100, {})
+    assert len(ls) == 1 and ls[0].startswith("▸") and "x.feature.md" in ls[0]
+
+
+def test_download_skips_non_dict(tmp_path):
+    paths = plan_view.download(tmp_path, "run-1", ["plans", DOCS[1]])
+    assert [Path(p).read_text() for p in paths] == ["# F"]
