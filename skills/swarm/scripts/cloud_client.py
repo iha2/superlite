@@ -105,8 +105,16 @@ class Client:
         return self._call("GET", "/api/runs") or []
 
     def plan(self, ref: str) -> list[dict]:
-        """GET /api/runs/{ref}/plan: [{path, kind, markdown}]. 404 on an older cloud."""
-        return self._call("GET", self._task(ref, "/plan", "runs"), None, ref) or []
+        """GET /api/runs/{ref}/plan -> [{path, kind, markdown}]. 404 on an older cloud.
+
+        The cloud answers {"plans": [...]}; a bare list (older or other servers) is
+        accepted too. Non-dict entries are dropped; any other body gives []."""
+        body = self._call("GET", self._task(ref, "/plan", "runs"), None, ref)
+        if isinstance(body, dict):
+            body = body.get("plans")
+        if not isinstance(body, list):
+            return []
+        return [d for d in body if isinstance(d, dict)]
 
     def last_event_id(self) -> int:
         """Newest workspace event id, from the X-Last-Event-Id header of GET /api/runs.
