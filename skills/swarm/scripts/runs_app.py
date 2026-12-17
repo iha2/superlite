@@ -316,13 +316,20 @@ class App:
 
     def _download(self):
         paths = plan_view.download(self.root, self._plan_run.get("name", ""), self.docs)
+        if not paths:
+            self._set_toast("nothing to save")
+            return
         folder = Path(paths[0]).parent.name if paths else ""
         n = len(paths)
         self._set_toast(f"✔ saved {n} file{'s' if n != 1 else ''} → {state.DIR_NAME}/runs-tui/plans/{folder}/")
 
     def _read(self):
-        doc = self.docs[self._sel]
-        path = plan_view.download(self.root, self._plan_run.get("name", ""), [doc])[0]
+        doc = self.docs[self._sel] if 0 <= self._sel < len(self.docs) else None
+        paths = plan_view.download(self.root, self._plan_run.get("name", ""), [doc])
+        if not paths:
+            self._set_toast("this plan entry can't be opened")
+            return None
+        path = paths[0]
         if plan_view.innomd_path(self.which):
             return f"innomd:{path}"
         if not self._asked_innomd:
@@ -346,7 +353,12 @@ class App:
         if k in ("y", "Y"):
             self.view = "plan_pick"
             return "install"
-        self._start_reader(self.docs[self._sel])
+        doc = self.docs[self._sel] if 0 <= self._sel < len(self.docs) else None
+        if not isinstance(doc, dict):
+            self.view = "plan_pick"
+            self._set_toast("this plan entry can't be opened")
+            return
+        self._start_reader(doc)
 
     def _k_plan_read(self, k, now):
         self._fit_reader()
