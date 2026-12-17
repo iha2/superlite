@@ -135,6 +135,8 @@ class WatchState:
         self.confirmed = False  # the run's status is `waiting` for what waiting_on names
         self.pending: list[str] = []
         self.spent: str | None = None  # the wait the last answer used up, reopened if that answer fails
+        self.gen = 0  # bumped by every live event that opens, confirms or closes a wait
+        self.spent_gen = 0  # self.gen when the last answer used its wait up
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
@@ -154,6 +156,8 @@ class WatchState:
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
+            if kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or "")):
+                self.gen += 1
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
@@ -174,8 +178,11 @@ class WatchState:
         return self.history_until > 0 and isinstance(eid, int) and eid <= self.history_until
 
     def restore(self) -> None:
-        """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
+        """An answer failed in transit: the run may still wait, so keep the wait open for a retry. Unless a newer
+        event arrived while the answer was out: that event says what the run waits on now."""
         with self.locked:
+            if self.gen != self.spent_gen:
+                return
             self.waiting_on, self.confirmed = self.spent or "question", True
 
     def _drain(self) -> list[str]:
@@ -184,7 +191,7 @@ class WatchState:
 
     def _take(self) -> str:
         """Consume the wait with every held line as one answer (caller holds the lock)."""
-        self.spent, self.waiting_on, self.confirmed = self.waiting_on, None, False
+        self.spent, self.waiting_on, self.confirmed, self.spent_gen = self.waiting_on, None, False, self.gen
         return "\n".join(self._drain())
 
     def route(self, text: str) -> str:
@@ -194,7 +201,7 @@ class WatchState:
             if self.waiting_on not in ANSWERED:
                 return "nudge"
             if self.confirmed:
-                self.spent, self.waiting_on, self.confirmed = self.waiting_on, None, False
+                self.spent, self.waiting_on, self.confirmed, self.spent_gen = self.waiting_on, None, False, self.gen
                 return "respond"
             self.pending.append(text)
             return "hold"
