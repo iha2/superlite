@@ -282,8 +282,16 @@ class App:
             self._feed_top = None
         return bottom if self._feed_top is None else max(self._feed_top, 0)
 
+    def _feed(self, cols):
+        """The feed as screen rows: long lines wrap to the pane, ⏺ blocks keep their two-space indent."""
+        out = []
+        for ln in self.detail.feed_lines(self.color):
+            lead = runs_render.strip(ln)[:2]
+            out += runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else "")
+        return out
+
     def _scroll_feed(self, delta):
-        total = len(self.detail.feed_lines(self.color))
+        total = len(self._feed(self.size()[0]))
         n = self._feed_rows()
         was = self._feed_top
         top = self._feed_view(total, n) + delta
@@ -468,14 +476,15 @@ class App:
         vis = [r["ref"] for r in self.model.visible()]
         pos = vis.index(d.ref) + 1 if d.ref in vis else 0
         box, cur = self._input_box(d, cols, now, o)
-        feed = d.feed_lines(self.color)
+        feed = self._feed(cols)
         n = self._feed_rows(cols, rows, box)
         top = self._feed_view(len(feed), n)
         body = feed[top:top + n]
-        out = [d.header(pos, len(vis), o), self._feed_rule(cols, len(feed), o), *body, *[""] * (n - len(body))]
+        clip = runs_render.clip
+        out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, len(feed), o), cols),
+               *[clip(s, cols) for s in body], *[""] * (n - len(body))]  # clip still guards a cell wider than cols
         top = len(out)
-        out += [*box, runs_render.hints(DETAIL_HINTS, o)]
-        out = [runs_render.clip(s, cols) for s in out]
+        out += [clip(s, cols) for s in (*box, runs_render.hints(DETAIL_HINTS, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
     def _feed_rule(self, cols, total, o):

@@ -900,3 +900,27 @@ def test_detail_hints_and_help_mention_scrolling(fake, tmp_path, clock):
     a.size = lambda: (52, 30)
     assert all(tw(ln) <= 52 for ln in a.screen())
     assert "End  follow" in "\n".join(plan_view.help_lines(100, {}))
+
+
+def test_long_feed_lines_wrap_to_the_pane(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 40, 30)
+    long = "⏺ " + " ".join(f"word{i}" for i in range(30))
+    a.detail.feed_lines = lambda color=False: ["first", long, "last"]
+    rows = body(a)
+    assert rows[0] == "first" and rows[-1] == "last"
+    mid = rows[1:-1]
+    assert len(mid) > 1 and mid[0].startswith("⏺ word0") and all(r.startswith("  ") for r in mid[1:])
+    assert " ".join(r.strip() for r in mid).replace("⏺ ", "") == long[2:]  # nothing cut
+    assert all(tw(ln) <= 40 for ln in a.screen())
+
+
+def test_scroll_and_new_count_use_wrapped_rows(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 40, 30)
+    feed = [f"line {i}" for i in range(60)]
+    a.detail.feed_lines = lambda color=False: list(feed)
+    a.key("up")
+    before = body(a)
+    feed.append("x" * 100)  # one feed line, three rows at 40 columns
+    assert body(a) == before and "↓ 3 new" in a.screen()[1]
+    a.key("end")
+    assert body(a)[-3:] == ["x" * 40, "x" * 40, "x" * 20]

@@ -269,3 +269,40 @@ def test_row_strips_control_chars_from_name_and_doing():
     r = run("a", name=f"n{ESC}[2Jx", doing=f"d{ESC}]0;t\x07y")
     out = "\n".join(rr.list_screen(model([r]), NOW, 100, 20, {"conn": "live"}))
     assert ESC not in out and "\x07" not in out
+
+
+# -- wrap ---------------------------------------------------------------------------------------------
+
+def test_wrap_short_line_is_one_row():
+    assert rr.wrap("hello", 10) == ["hello"]
+    assert rr.wrap("", 10) == [""]
+
+
+def test_wrap_breaks_at_words_with_an_indent():
+    rows = rr.wrap("⏺ alpha beta gamma delta", 12, "  ")
+    assert rows == ["⏺ alpha beta", "  gamma", "  delta"]
+    assert all(rr.width(r) <= 12 for r in rows)
+
+
+def test_wrap_hard_breaks_a_long_word():
+    assert rr.wrap("abcdefghij", 4) == ["abcd", "efgh", "ij"]
+    assert rr.wrap("abcdefghij", 4, "  ") == ["abcd", "  ef", "  gh", "  ij"]
+
+
+def test_wrap_counts_wide_chars_and_keeps_every_char():
+    rows = rr.wrap("日本語のテキスト", 5)
+    assert all(sum(rr._tw(c) for c in r) <= 5 for r in rows)
+    assert "".join(rows) == "日本語のテキスト"
+
+
+def test_wrap_is_ansi_aware_and_reopens_the_style():
+    s = "\x1b[1mbold words here\x1b[0m plain"
+    rows = rr.wrap(s, 6)
+    assert [rr.strip(r) for r in rows] == ["bold", "words", "here", "plain"]
+    assert rows[0].startswith("\x1b[1m") and rows[0].endswith(rr.RESET)
+    assert rows[1].startswith("\x1b[1m") and rows[1].endswith(rr.RESET)  # style carried to the next row
+    assert not rows[3].startswith("\x1b[1m")  # reset before the break: plain row
+
+
+def test_wrap_indent_wider_than_the_row_is_dropped():
+    assert rr.wrap("abcdef", 2, "    ") == ["ab", "cd", "ef"]
