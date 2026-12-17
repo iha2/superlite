@@ -10,6 +10,7 @@ if _HERE not in sys.path:
 
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
+import reply_echo  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
 from terminal_text import clean  # noqa: E402
@@ -52,6 +53,7 @@ class Detail:
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
         self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
         self.dropped = 0  # feed lines evicted from the front, so a scrolled view can keep its place
+        self._echoes = reply_echo.Echoes()  # a question or result repeating the shown reply renders short
 
     # -- data ---------------------------------------------------------
     def start(self) -> None:
@@ -122,7 +124,7 @@ class Detail:
                 if eid in self._ids:
                     return False
                 self._ids.add(eid)
-            self._events.append(e)
+            self._events.append(self._echoes.mark(e))  # marked when added, so an eviction counts the lines shown
             if len(self._events) > MAX_EVENTS:
                 for old in self._events[:-MAX_EVENTS]:
                     self._ids.discard(old.get("id"))

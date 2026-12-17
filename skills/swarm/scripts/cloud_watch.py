@@ -24,6 +24,7 @@ import cloud_stream  # noqa: E402
 import agent_panel  # noqa: E402
 import agent_screen  # noqa: E402
 import line_editor  # noqa: E402
+import reply_echo  # noqa: E402
 import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
 from cloud_questions import (LETTERS, answer_text, expand_shorthand, parse_questions,  # noqa: E402,F401
@@ -116,15 +117,13 @@ def render(event: dict, color: bool | None = None) -> str | None:
         if to in TERMINAL:
             return _sty(f"\u2717 {line}", "red", color)
         return _sty(f"\u00b7 {line}", "dim", color)
-    if kind == "question":
-        txt = clean(d.get("text"))
-        qs = parse_questions(d.get("questions"))
-        if not qs:
-            return f"? {txt}" if txt else None
-        return "\n".join([f"? {txt}" if txt else "?", *question_lines(qs, lambda t: _sty(t, "dim", color))])
+    if kind == "question":  # echo: the text event already showed this message (reply_echo)
+        txt, qs = clean(d.get("text")), parse_questions(d.get("questions"))
+        head = reply_echo.marker(qs) if event.get("echo") else (f"? {txt}" if txt else "?" if qs else None)
+        return "\n".join([head, *(question_lines(qs, lambda t: _sty(t, "dim", color)) if qs else [])]) if head else None
     if kind == "result":
-        txt = d.get("result") or d.get("text")
-        return _sty(f"\u2713 result: {clean(txt)}", "green", color) if txt else None
+        txt = clean(strip_question_block(str(d.get("result") or d.get("text") or ""))).strip()
+        return _sty(f"\u2713 result: {txt}", "green", color) if txt and not event.get("echo") else None
     return None
 
 
@@ -366,7 +365,7 @@ def _watch_plain(client, cfg, a) -> int:
     model = agent_panel.PanelModel(a.ref)
     mlock = threading.Lock()
     color = use_color()
-    terminal = False
+    terminal, echoes = False, reply_echo.Echoes()
     offset = time.monotonic() - time.time()
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -377,7 +376,7 @@ def _watch_plain(client, cfg, a) -> int:
                 terminal = terminal or _is_terminal(ev)
                 continue
             flat = agent_panel.flatten(ev)
-            line = model.apply(flat, time.monotonic(), color) if flat is not None else render(ev)
+            line = model.apply(flat, time.monotonic(), color) if flat is not None else render(echoes.mark(ev))
             if line:
                 print(line, flush=True)
             _send(client, a.ref, held, state)
@@ -416,7 +415,7 @@ def _event_time(ev, offset=None):
         return None
 
 
-def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
+def _feed_event(ev, model, mlock, screen, color, offset=None, echoes=None) -> None:
     flat = agent_panel.flatten(ev)
     at = _event_time(ev, offset)
     with mlock:
@@ -426,7 +425,7 @@ def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
             at = _event_time(ev, offset)
             line = model.apply(flat, time.monotonic() if at is None else at, color)
     else:
-        line = render(ev, color)
+        line = render(echoes.mark(ev) if echoes is not None else ev, color)
     if line:
         screen.feed(line)
     if _is_terminal(ev):
@@ -449,7 +448,7 @@ def _replay(ev, model, mlock, color, offset=None):
 
 
 def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=None) -> None:
-    terminal = False
+    terminal, echoes = False, reply_echo.Echoes()
     offset = time.monotonic() - time.time()
     replaying = a.after > 0
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -463,7 +462,7 @@ def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=Non
         if replaying:
             screen.redraw(time.monotonic())
             replaying = False
-        _feed_event(ev, model, mlock, screen, color, offset)
+        _feed_event(ev, model, mlock, screen, color, offset, echoes)
         if _finished(ev, terminal):
             break
         terminal = terminal or _is_terminal(ev)

@@ -480,7 +480,8 @@ def test_reply_after_an_answer_reaches_the_feed_beside_a_status_only_workspace_s
         d.on_event({"id": i, "kind": "status", "data": {"to": to}})
     lines = d.feed_lines()
     assert any(reply in ln and ln.startswith("\u23fa") for ln in lines)
-    assert sum(reply in ln for ln in lines) == 3  # text, question and result: each once
+    assert sum(reply in ln for ln in lines) == 1  # the question and result repeat it: shown once (reply_echo)
+    assert "? waiting on your answer" in lines
     assert [e["id"] for e in d._events] == [217, 230, 231, 232, 233, 234, 235]
     assert d.mode() == "answer" and d.submit("btree") == "→ answered"
     assert p.calls == [("respond", "r1", "btree")]
