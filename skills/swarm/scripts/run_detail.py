@@ -50,6 +50,7 @@ class Detail:
         self._done = threading.Event()
         self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
+        self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
         self.dropped = 0  # feed lines evicted from the front, so a scrolled view can keep its place
 
     # -- data ---------------------------------------------------------
@@ -92,10 +93,10 @@ class Detail:
     def _load_history(self, evs) -> None:
         """Add the history of `evs` (ids up to the boundary), then the live events through on_event.
 
-        A workspace stream already delivers live events to on_event, so with one the worker stops at the first live
-        event; without one (the older-cloud polling fallback) this per-run stream is the only live feed. With no
-        boundary every event is live: the replay sets the wait, or, beside a workspace stream, it is only shown.
-        Stops when cancelled."""
+        Live events always go through on_event: the workspace stream carries only status events, so a resumed run's
+        text, question and result reach the feed only from here (on_event drops the status copies it already has).
+        With no boundary every event is live: the replay sets the wait, or, beside a workspace stream, it is only
+        shown. Stops when cancelled."""
         try:
             it = iter(evs)
         except TypeError:  # not iterable
@@ -110,8 +111,6 @@ class Detail:
             history = self._boundary is not None and isinstance(eid, int) and eid <= self._boundary
             if history or (ws and self._boundary is None):
                 self._add(e)
-            elif ws:
-                return  # live events reach the feed through on_event
             else:
                 self.on_event(e)
 
@@ -145,7 +144,14 @@ class Detail:
         if ev.get("kind") == "status" and d.get("to"):
             ev = {**ev, "data": {**d, "to": runs_model.canon_status(d["to"])}}
             d = ev["data"]
+        eid = ev.get("id")
+        with self._lock:
+            stale = isinstance(eid, int) and eid <= self._applied
+            if isinstance(eid, int) and not stale:
+                self._applied = eid
         self._add(ev)
+        if stale:
+            return  # the other stream's copy, or a question its waiting status beat: shown once, never re-applied
         if ev.get("kind") == "status" and d.get("to"):
             self.run["status"] = d["to"]
             if d["to"] != "waiting":

@@ -309,7 +309,8 @@ def test_live_events_keep_flowing_without_a_workspace_stream(monkeypatch):
     d.close()
 
 
-def test_live_events_left_to_the_workspace_stream(monkeypatch):
+def test_live_events_keep_flowing_beside_a_workspace_stream(monkeypatch):
+    """The workspace stream carries only status events: the per-run stream still feeds the detail live."""
     import time
     gate = __import__("threading").Event()
     P = _gapped(monkeypatch, gate)
@@ -319,7 +320,10 @@ def test_live_events_left_to_the_workspace_stream(monkeypatch):
     time.sleep(0.3)
     gate.set()
     d._done.wait(2)
-    assert [e["id"] for e in d._events] == [3]  # on_event delivers live ones: no duplicates
+    assert [e["id"] for e in d._events] == [3, 8, 9]
+    d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})  # the workspace copy
+    assert [e["id"] for e in d._events] == [3, 8, 9] and d.mode() == "answer"
+    d.close()
 
 
 def test_sync_settles_the_wait_state_from_a_polled_row():
@@ -350,16 +354,16 @@ def _raced(workspace):
 
 
 def test_events_after_the_boundary_are_live_with_a_workspace_stream():
-    """Regression (Copilot 4923320570): the workspace copies of a racing question still open the wait."""
+    """Regression (Copilot 4923320570): a racing question opens the wait; its workspace copies change nothing."""
     p = _raced(workspace=True)
     d = Detail(p, mkrun())
     d.start()
     d._done.wait(2)
     assert d.state.history_until == 7
     d.on_event({"id": 8, "kind": "question", "data": {"text": "which db?"}})
-    assert d.mode() == "answer"
-    assert "held" in d.submit("btree")
     d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})
+    assert d.mode() == "answer"
+    assert d.submit("btree") == "→ answered"
     assert p.calls == [("respond", "r1", "btree")]
     assert [e["id"] for e in d._events] == [3, 7, 8, 9]
 
@@ -446,3 +450,47 @@ def test_list_terminal_aliases_end_detail(alias):
     d3, _ = det()
     d3.sync(mkrun(alias))
     assert d3.ended()
+
+
+def test_reply_after_an_answer_reaches_the_feed_beside_a_status_only_workspace_stream():
+    """Regression: /api/events carries only status events, so a resumed run's new reply (text, question, result)
+    must come from the per-run stream. Ids are the live defect_dashboard_on sequence after a POST /respond."""
+    reply = "Here are the four questions again, shorter"
+
+    class P(Prov):
+        workspace_events = lambda self, after=0: iter(())  # noqa: E731
+
+        def last_event_id(self):
+            return 229
+
+        def events(self, ref, after=0):
+            yield {"id": 217, "kind": "text", "data": {"text": "old reply"}}
+            yield {"id": 230, "kind": "status", "data": {"to": "queued"}}
+            yield {"id": 231, "kind": "status", "data": {"to": "running"}}
+            yield {"id": 232, "kind": "text", "data": {"text": reply}}
+            yield {"id": 233, "kind": "question", "data": {"text": reply, "questions": None}}
+            yield {"id": 234, "kind": "result", "data": {"text": reply}}
+            yield {"id": 235, "kind": "status", "data": {"to": "waiting"}}
+
+    p = P(task={"status": "waiting", "waiting_on": "question"})
+    d = Detail(p, mkrun("waiting", "question"))
+    d.start()
+    d._done.wait(2)
+    for i, to in ((230, "queued"), (231, "running"), (235, "waiting")):  # the workspace copies: status only
+        d.on_event({"id": i, "kind": "status", "data": {"to": to}})
+    lines = d.feed_lines()
+    assert any(reply in ln and ln.startswith("\u23fa") for ln in lines)
+    assert sum(reply in ln for ln in lines) == 3  # text, question and result: each once
+    assert [e["id"] for e in d._events] == [217, 230, 231, 232, 233, 234, 235]
+    assert d.mode() == "answer" and d.submit("btree") == "→ answered"
+    assert p.calls == [("respond", "r1", "btree")]
+
+
+def test_a_question_older_than_an_applied_waiting_status_is_shown_but_not_reopened():
+    """The workspace copy of `waiting` can beat the per-run question: the late question must not reset the wait."""
+    d, p = det()
+    d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})
+    d.state.seed({"status": "waiting", "waiting_on": "question"})
+    d.on_event({"id": 8, "kind": "question", "data": {"text": "which db?"}})
+    assert any("which db?" in ln for ln in d.feed_lines())
+    assert d.submit("btree") == "→ answered"
