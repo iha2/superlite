@@ -787,3 +787,116 @@ def test_download_with_nothing_saved_says_so(fake, tmp_path, clock):
     a.docs = ["x"]
     a._download()
     assert a._toast[0] == "nothing to save" and "//" not in a._toast[0]
+
+
+# -- detail feed scrolling ----------------------------------------------------------------------------
+
+def scrolled(fake, tmp_path, clock, count=100):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    feed = [f"line {i}" for i in range(count)]
+    a.detail.feed_lines = lambda color=False: list(feed)
+    return a, feed
+
+
+def body(a):
+    scr = a.screen()
+    _, top = box(scr)
+    return [ln for ln in scr[2:top] if ln]
+
+
+def test_feed_follows_the_newest_lines_by_default(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock)
+    n = a._feed_rows()
+    assert body(a) == feed[-n:] and a.screen()[1] == "─" * 100
+    feed.append("line 100")
+    assert body(a)[-1] == "line 100"  # following: new lines show at once
+
+
+def test_feed_scrolls_by_line_and_page_and_clamps(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock)
+    n = a._feed_rows()
+    a.key("up")
+    assert body(a) == feed[-n - 1:-1]
+    a.key("down")
+    assert body(a) == feed[-n:] and a._feed_top is None
+    a.key("down")  # already at the bottom: stays
+    assert body(a) == feed[-n:]
+    a.key("pgup")
+    assert body(a)[0] == feed[len(feed) - n - (n - 1)]
+    a.key("pgdn")
+    assert body(a) == feed[-n:] and a._feed_top is None
+    for _ in range(20):
+        a.key("pgup")
+    assert body(a) == feed[:n]  # clamped at the top
+    a.key("up")
+    assert body(a) == feed[:n]
+    a.key("end")
+    assert body(a) == feed[-n:] and a._feed_top is None
+    a.key("home")
+    assert body(a) == feed[:n]
+
+
+def test_short_feed_does_not_scroll(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock, count=3)
+    for k in ("up", "pgup", "home"):
+        a.key(k)
+        assert body(a) == feed and a._feed_top is None
+
+
+def test_scrolled_view_stays_put_and_counts_new_lines(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock)
+    a.key("pgup")
+    before = body(a)
+    assert "↑ scrolled · End to follow" in a.screen()[1]
+    for i in range(12):
+        feed.append(f"new {i}")
+    assert body(a) == before  # same lines on screen while the feed grows
+    assert "↓ 12 new · End to follow" in a.screen()[1]
+    feed.append("new 12")
+    assert "↓ 13 new" in a.screen()[1] and tw(a.screen()[1]) == 100
+    a.key("end")
+    assert body(a)[-1] == "new 12" and a.screen()[1] == "─" * 100
+
+
+def test_scrolling_back_to_the_bottom_resumes_following(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock)
+    a.key("up")
+    feed.extend(["a", "b"])
+    for _ in range(3):
+        a.key("down")
+    assert a._feed_top is None and body(a)[-1] == "b"
+    feed.append("c")
+    assert body(a)[-1] == "c" and "End to follow" not in a.screen()[1]
+
+
+def test_feed_scroll_resets_on_run_switch_and_reopen(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock)
+    a.key("pgup")
+    assert a._feed_top is not None
+    a.key("]")
+    assert a._feed_top is None and "End to follow" not in a.screen()[1]
+    a.detail.feed_lines = lambda color=False: list(feed)
+    a.key("pgup")
+    a.key("esc")
+    a.key("enter")
+    assert a._feed_top is None
+
+
+def test_scroll_keys_leave_the_input_box_alone(fake, tmp_path, clock):
+    a, feed = scrolled(fake, tmp_path, clock)
+    for ch in "hi Gg":
+        a.key(ch)
+    assert a.editor.buf == "hi Gg" and a._feed_top is None  # g/G are text here, not top/end
+    a.key("up")
+    a.key("pgup")
+    assert a.editor.buf == "hi Gg" and a._feed_top is not None
+    a.key("!")
+    assert a.editor.buf == "hi Gg!"
+
+
+def test_detail_hints_and_help_mention_scrolling(fake, tmp_path, clock):
+    a, _ = scrolled(fake, tmp_path, clock)
+    assert "↑↓ PgUp/Dn scroll" in a.screen()[-1] and tw(a.screen()[-1]) <= 100
+    a.size = lambda: (52, 30)
+    assert all(tw(ln) <= 52 for ln in a.screen())
+    assert "End  follow" in "\n".join(plan_view.help_lines(100, {}))

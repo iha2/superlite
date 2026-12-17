@@ -191,6 +191,7 @@ def help_lines(cols, opts):
         "RUN",
         "  type + ⏎  send   [ ]  prev/next   esc ←  back   → plan",
         "  /approve  /cancel   p  plan (empty input)",
+        "  ↑↓ PgUp PgDn  scroll feed   Home  top   End  follow",
         "PLAN",
         "  ↑↓ PgUp PgDn  scroll   g/G  top/end   ⏎ →  read",
         "  d  download      o  browser      esc ←  back",

@@ -1,13 +1,14 @@
 """Runs TUI app: views and keys. Pure state; the runtime feeds keys and events and paints screen().
 
-Key names passed to key(k): "up" "down" "left" "right" "enter" "esc" "f1" "backspace" "pgup" "pgdn"
+Key names passed to key(k): "up" "down" "left" "right" "enter" "esc" "f1" "backspace" "pgup" "pgdn" "home" "end"
 "ctrl-c", "[" "]" and printable characters as themselves (" " is space).
 key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd), "install"
 (runtime runs plan_view.install_cmd()), or None.
 Views: welcome, list, detail, help, plan_pick, plan_read, install.
 List: up/down/j/k move, enter open, p plan, t window, l live, w needs-you, c compact, r refresh,
 ? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
-f1 help, ? help only when the input is empty. Plan: enter read, d download all, esc back.
+f1 help, ? help only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
+the newest lines. Plan: enter read, d download all, esc back.
 """
 import json
 import os
@@ -33,7 +34,7 @@ FLASH_S = 3.0
 BOX_ROWS = 3
 BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
 DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"), ("/approve", ""), ("/cancel", ""),
-                ("p/→", "plan"), ("?", "help")]
+                ("p/→", "plan"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
@@ -58,6 +59,8 @@ class App:
         self._plan_run: dict = {}
         self.detail = None
         self.editor = line_editor.LineEditor()
+        self._feed_top = None  # first feed line on screen while scrolled up; None follows the newest lines
+        self._feed_base = 0  # feed length when following stopped: lines past it are new
         self._confirm = False
         self._flash = ("", 0.0)
         self._ask = ""
@@ -220,6 +223,7 @@ class App:
         self.detail = run_detail.Detail(self.p, run)
         self.detail.start()
         self.editor = line_editor.LineEditor()
+        self._feed_top = None
         self._confirm, self._flash, self._ask = False, ("", 0.0), ""
         self.view = "detail"
 
@@ -241,6 +245,14 @@ class App:
             self._step(1 if k == "]" else -1)
         elif k == "p" and not self.editor.buf:
             self._open_plan("detail")
+        elif k in ("up", "down"):
+            self._scroll_feed(1 if k == "down" else -1)
+        elif k in ("pgup", "pgdn"):
+            self._scroll_feed((1 if k == "pgdn" else -1) * max(self._feed_rows() - 1, 1))
+        elif k == "home":
+            self._scroll_feed(-(1 << 30))
+        elif k == "end":
+            self._feed_top = None
         elif k == "enter":
             line, self.editor = self.editor.buf, line_editor.LineEditor()
             res = d.submit(line)
@@ -253,6 +265,32 @@ class App:
             self.editor.feed(EDIT_KEYS[k])
         elif len(k) == 1 and k.isprintable():
             self.editor.feed(k.encode())
+
+    def _feed_rows(self, cols=None, rows=None, box=None):
+        """How many feed lines fit above the input box."""
+        if cols is None:
+            cols, rows = self.size()
+        if box is None:
+            box = self._input_box(self.detail, cols, self.clock(), self._opts(self.clock()))[0]
+        return max(rows - 3 - len(box), 1)
+
+    def _feed_view(self, total, n):
+        """First feed line on screen. Following shows the newest n; scrolled up keeps its line, clamped. Reaching the
+        bottom resumes following."""
+        bottom = max(total - n, 0)
+        if self._feed_top is not None and self._feed_top >= bottom:
+            self._feed_top = None
+        return bottom if self._feed_top is None else max(self._feed_top, 0)
+
+    def _scroll_feed(self, delta):
+        total = len(self.detail.feed_lines(self.color))
+        n = self._feed_rows()
+        was = self._feed_top
+        top = self._feed_view(total, n) + delta
+        self._feed_top = max(top, 0)
+        self._feed_view(total, n)  # at or past the bottom: follow again
+        if was is None and self._feed_top is not None:
+            self._feed_base = total
 
     def _step(self, delta):
         vis = self.model.visible()
@@ -431,13 +469,25 @@ class App:
         pos = vis.index(d.ref) + 1 if d.ref in vis else 0
         box, cur = self._input_box(d, cols, now, o)
         feed = d.feed_lines(self.color)
-        n = max(rows - 3 - len(box), 1)
-        body = feed[-n:]
-        out = [d.header(pos, len(vis), o), "─" * cols, *body, *[""] * (n - len(body))]
+        n = self._feed_rows(cols, rows, box)
+        top = self._feed_view(len(feed), n)
+        body = feed[top:top + n]
+        out = [d.header(pos, len(vis), o), self._feed_rule(cols, len(feed), o), *body, *[""] * (n - len(body))]
         top = len(out)
         out += [*box, runs_render.hints(DETAIL_HINTS, o)]
         out = [runs_render.clip(s, cols) for s in out]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
+
+    def _feed_rule(self, cols, total, o):
+        """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""
+        if self._feed_top is None:
+            return "─" * cols
+        new = max(total - self._feed_base, 0)
+        tag = f"↓ {new} new · End to follow" if new else "↑ scrolled · End to follow"
+        if o.get("ascii"):
+            tag = runs_render._ascii(tag)
+        tag = runs_render._paint(tag, "1;33", o)
+        return runs_render.clip("─ " + tag + " " + "─" * cols, cols)
 
     def _input_box(self, d, cols, now, o):
         """The bordered input box rows and the cursor (row in box, cell col), None when there is none."""
