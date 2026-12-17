@@ -21,6 +21,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import agents_strip  # noqa: E402
 import cloud_client  # noqa: E402
 import feed_scroll  # noqa: E402
 import line_editor  # noqa: E402
@@ -311,7 +312,11 @@ class App:
             cols, rows = self.size()
         if box is None:
             box = self._input_box(self.detail, cols, self.clock(), self._opts(self.clock()))[0]
-        return max(rows - 3 - len(box), 1)
+        return max(rows - 3 - len(box) - len(self._strip(rows, box)), 1)
+
+    def _strip(self, rows, box):
+        """The background agents under the box (agents_strip); the box, picker included, gets the height first."""
+        return agents_strip.lines(self.detail.agents(), self.clock(), self._opts(self.clock()), rows - 4 - len(box))
 
     def _feed_view(self, feed, n):
         """First feed row on screen (feed_scroll.view); reaching the bottom resumes following."""
@@ -521,7 +526,7 @@ class App:
                *[clip(s, cols) for s in body], *[""] * (n - len(body))]  # clip still guards a cell wider than cols
         top = len(out)
         hints = self.picker.hints() if self.picker is not None else DETAIL_HINTS
-        out += [clip(s, cols) for s in (*box, runs_render.hints(hints, o))]
+        out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
     def _feed_rule(self, cols, feed, o):

@@ -8,6 +8,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import agents_strip  # noqa: E402
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
 import feed_layout  # noqa: E402
@@ -195,6 +196,12 @@ class Detail:
         with self._lock:
             evs, dropped = list(self._events), self.dropped
         return dropped, feed_layout.layout(evs, color, self.verbose)
+
+    def agents(self) -> list:
+        """The run's subagents and background tasks (agents_strip.agents); none still running once the run ended."""
+        with self._lock:
+            evs = list(self._events)
+        return agents_strip.agents(evs, self.ended())
 
     def feed_lines(self, color: bool = False) -> list:
         return self.feed(color)[1]

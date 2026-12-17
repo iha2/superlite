@@ -1185,3 +1185,34 @@ def test_tool_view_carries_to_the_next_run(fake, tmp_path, clock):
     a.key("esc")
     a.key("enter")
     assert a.detail.verbose
+
+
+# -- background agents strip ------------------------------------------------------------------------
+
+def _agent_ev(eid, i, state, task):
+    import datetime
+    when = datetime.datetime.fromtimestamp(T0, datetime.timezone.utc).isoformat()
+    return {"id": eid, "kind": "agent", "at": when,
+            "data": {"id": i, "state": state, "task": task, "type": "implementer", "tokens": 0}}
+
+
+def test_agents_strip_sits_under_the_box(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    before = a._feed_rows()
+    for n in range(2):
+        a.detail.on_event(_agent_ev(9000 + n, f"a{n}", "start", f"T{n} build"))
+    clock[1][0] = T0 + 75
+    scr = a.screen()
+    rows, top = box(scr)
+    under = scr[top + len(rows):top + len(rows) + 2]
+    assert "T0 build · implementer · 1m15s" in under[0] and "T1 build" in under[1]
+    assert len(scr) == 30 and a._feed_rows() == before - 2
+    assert scr[-1] == a.screen()[-1] and "T1 build" not in scr[-1]
+
+
+def test_agents_strip_yields_to_the_picker(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock, rows=12)
+    a.detail.on_event(_agent_ev(9000, "a0", "start", "T0 build"))
+    scr = a.screen()
+    assert len(scr) == 12 and "T0 build" not in "\n".join(scr)
+    assert box(scr)[0][0].startswith("╭─ answer")
