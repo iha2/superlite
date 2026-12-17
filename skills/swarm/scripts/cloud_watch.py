@@ -140,14 +140,15 @@ class WatchState:
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
-        """Start from the run's current state, so a cursor past the question still answers it."""
-        if not isinstance(task, dict) or task.get("status") != "waiting":
+        """Start from the run's current state, so a cursor past the question still answers it. Any snapshot is the
+        server's word on the wait, so it also stops a failed in-flight answer from restoring the wait it used up."""
+        if not isinstance(task, dict):
             return
-        on = task.get("waiting_on")
+        on = task.get("waiting_on") if task.get("status") == "waiting" else None
         with self.locked:
+            self.gen += 1
             if on in ("question", "plan"):
                 self.waiting_on, self.confirmed = on, True
-                self.gen += 1  # the server's word replaces a wait an in-flight answer may restore
 
     def observe(self, event) -> list[tuple[str, str]]:
         """Track the wait; return what to do now: ("respond" | "nudge", text) or ("refresh", "")."""

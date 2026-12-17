@@ -594,3 +594,18 @@ def test_refresh_during_a_failed_answer_wins_over_the_restore(capsys):
     c.respond.side_effect = respond
     cloud_watch.handle_input(c, "login_fix", "add a cache", s)
     assert s.get() == "question"
+
+
+@pytest.mark.parametrize("snapshot", ["running", "done", "failed"])
+def test_non_waiting_refresh_during_a_failed_answer_blocks_the_restore(capsys, snapshot):
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+
+    def respond(ref, text):
+        s.observe(_status("waiting"))
+        s.seed({"status": snapshot})  # the refresh succeeds: the run is no longer parked
+        raise _err("login_fix: HTTP 502", 502)
+
+    c.respond.side_effect = respond
+    cloud_watch.handle_input(c, "login_fix", "add a cache", s)
+    assert s.route("more") == "nudge"
