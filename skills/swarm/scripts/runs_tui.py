@@ -31,6 +31,8 @@ KEY_NAMES = {
     "\r": "enter", "\n": "enter", "\x1b": "esc", "\x7f": "backspace", "\x08": "backspace",
     "\x1bOP": "f1", "\x1b[11~": "f1", "\x1b[[A": "f1",
     "\x1b[5~": "pgup", "\x1b[6~": "pgdn", "\x03": "ctrl-c",
+    "\x1b[H": "home", "\x1bOH": "home", "\x1b[1~": "home", "\x1b[7~": "home",
+    "\x1b[F": "end", "\x1bOF": "end", "\x1b[4~": "end", "\x1b[8~": "end",
 }
 _EOF = object()
 _WAKE = object()

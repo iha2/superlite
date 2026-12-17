@@ -28,6 +28,7 @@ import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
 
 PLAN_MARKER = "Reply approve to start"
+ANSWERED = ("question", "plan")  # waits a typed line answers (respond) rather than nudges
 TERMINAL = {"done", "failed", "cancelled"}
 
 
@@ -133,14 +134,19 @@ class WatchState:
         self.waiting_on: str | None = None
         self.confirmed = False  # the run's status is `waiting` for what waiting_on names
         self.pending: list[str] = []
+        self.spent: str | None = None  # the wait the last answer used up, reopened if that answer fails
+        self.gen = 0  # bumped by every live event that opens, confirms or closes a wait
+        self.spent_gen = 0  # self.gen when the last answer used its wait up
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
-        """Start from the run's current state, so a cursor past the question still answers it."""
-        if not isinstance(task, dict) or task.get("status") != "waiting":
+        """Start from the run's current state, so a cursor past the question still answers it. Any snapshot is the
+        server's word on the wait, so it also stops a failed in-flight answer from restoring the wait it used up."""
+        if not isinstance(task, dict):
             return
-        on = task.get("waiting_on")
+        on = task.get("waiting_on") if task.get("status") == "waiting" else None
         with self.locked:
+            self.gen += 1
             if on in ("question", "plan"):
                 self.waiting_on, self.confirmed = on, True
 
@@ -152,6 +158,9 @@ class WatchState:
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
+            refresh_only = kind == "status" and d.get("to") == "waiting" and self.waiting_on is None
+            if not refresh_only and (kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""))):
+                self.gen += 1  # a late `waiting` with nothing open changes nothing: the refresh it asks for may fail
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
@@ -159,7 +168,7 @@ class WatchState:
             elif kind == "status" and d.get("to") == "waiting":
                 if self.waiting_on is None:
                     return [("refresh", "")]  # the cursor skipped what it waits on: ask the server
-                if self.waiting_on == "question" and self.pending:
+                if self.waiting_on in ANSWERED and self.pending:
                     return [("respond", self._take())]  # one answer per wait
                 self.confirmed = True
             elif kind == "status":
@@ -172,26 +181,30 @@ class WatchState:
         return self.history_until > 0 and isinstance(eid, int) and eid <= self.history_until
 
     def restore(self) -> None:
-        """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
+        """An answer failed in transit: the run may still wait, so keep the wait open for a retry. Unless a newer
+        event arrived while the answer was out: that event says what the run waits on now."""
         with self.locked:
-            self.waiting_on, self.confirmed = "question", True
+            if self.gen != self.spent_gen:
+                return
+            self.waiting_on, self.confirmed = self.spent or "question", True
 
     def _drain(self) -> list[str]:
         out, self.pending = self.pending, []
         return out
 
     def _take(self) -> str:
-        """Consume the question wait with every held line as one answer (caller holds the lock)."""
-        self.waiting_on, self.confirmed = None, False
+        """Consume the wait with every held line as one answer (caller holds the lock)."""
+        self.spent, self.waiting_on, self.confirmed, self.spent_gen = self.waiting_on, None, False, self.gen
         return "\n".join(self._drain())
 
     def route(self, text: str) -> str:
-        """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line."""
+        """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line.
+        At a plan gate a typed line is a change to the plan: an answer, since a parked run never reads a nudge."""
         with self.locked:
-            if self.waiting_on != "question":
+            if self.waiting_on not in ANSWERED:
                 return "nudge"
             if self.confirmed:
-                self.waiting_on, self.confirmed = None, False
+                self.spent, self.waiting_on, self.confirmed, self.spent_gen = self.waiting_on, None, False, self.gen
                 return "respond"
             self.pending.append(text)
             return "hold"

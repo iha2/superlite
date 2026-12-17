@@ -82,6 +82,46 @@ def test_approve():
     assert p.calls == [("respond", "r1", "approve")]
 
 
+def test_plan_wait_typed_line_is_sent_as_a_change():
+    d, p = det("waiting", "plan")
+    assert d.submit("split task 3") == "→ sent as a change"
+    assert p.calls == [("respond", "r1", "split task 3")]
+    assert d.run["waiting_on"] is None
+
+
+def test_failed_change_at_a_plan_gate_keeps_the_approve_box():
+    d, p = det("waiting", "plan")
+    p.fail = err(500, "server down")
+    assert d.submit("split task 3").startswith("✗")
+    assert d.mode() == "approve"
+
+
+def test_change_at_a_plan_gate_the_run_left_says_it_went_as_a_nudge():
+    # the server no longer waits (409): the text goes as a nudge and the box says so, since a parked run's nudges wait
+    d, p = det("waiting", "plan")
+    real = p.respond
+
+    def respond(ref, text):
+        p.calls.append(("respond", ref, text))
+        raise err(409, "respond needs waiting, task is running")
+    p.respond = respond
+    msg = d.submit("split task 3")
+    assert "nudge" in msg and msg.startswith("→")
+    assert p.calls == [("respond", "r1", "split task 3"), ("nudge", "r1", "split task 3")]
+    assert d.state.get() is None  # the wait is not reopened
+    p.respond = real
+
+
+def test_eviction_counts_the_dropped_feed_lines(monkeypatch):
+    import run_detail
+    monkeypatch.setattr(run_detail, "MAX_EVENTS", 3)
+    d, _ = det()
+    for i in range(5):
+        d.on_event({"id": 100 + i, "kind": "text", "data": {"text": f"m{i}\nsecond"}})
+    dropped, lines = d.feed()
+    assert dropped == 4 and lines[0] == "⏺ m2" and len(lines) == 6
+
+
 def test_cancel_asks():
     d, p = det(name="swarm-lint")
     msg = d.submit("/cancel")
