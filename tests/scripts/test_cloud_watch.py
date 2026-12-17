@@ -102,15 +102,16 @@ def test_approve_unchanged():
     s.observe({"kind": "result", "data": {"text": "Plan\nReply approve to start"}})
     s.observe(_status("waiting"))
     assert s.waiting_on == "plan"
-    cloud_watch.handle_input(c, "r", "tweak it", s)
-    c.nudge.assert_called_once_with("r", "tweak it")
+    cloud_watch.handle_input(c, "r", "tweak it", s)  # a change at the plan gate is an answer, not a nudge
+    c.respond.assert_called_once_with("r", "tweak it")
+    assert not c.nudge.called
     s.observe(_q())
     cloud_watch.handle_input(c, "r", "/approve", s)
-    c.respond.assert_called_once_with("r", "approve")
+    c.respond.assert_called_with("r", "approve")
     cloud_watch.handle_input(c, "r", "/cancel", s)
     c.cancel.assert_called_once_with("r")
     cloud_watch.handle_input(c, "r", "   ", s)
-    assert c.respond.call_count == 1 and c.nudge.call_count == 1
+    assert c.respond.call_count == 2 and not c.nudge.called
 
 
 def test_answer_in_question_gap_is_held_then_sent():
@@ -196,7 +197,7 @@ def test_send_reports_errors_and_continues(capsys):
 
 @pytest.mark.parametrize("task, want", [
     ({"status": "waiting", "waiting_on": "question"}, "respond"),
-    ({"status": "waiting", "waiting_on": "plan"}, "nudge"),
+    ({"status": "waiting", "waiting_on": "plan"}, "respond"),
     ({"status": "running", "waiting_on": None}, "nudge"),
     ({}, "nudge"),
     (None, "nudge"),
@@ -474,3 +475,48 @@ def test_use_color_handles_unavailable_tty():
     stream = io.StringIO()
     stream.close()
     assert cloud_watch.use_color(stream) is False
+
+
+def test_plan_wait_typed_line_is_an_answer():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+    assert cloud_watch.handle_input(c, "login_fix", "split task 3", s) == "respond"
+    c.respond.assert_called_once_with("login_fix", "split task 3")
+    assert not c.nudge.called
+    assert s.get() is None  # the wait is used up
+    assert cloud_watch.handle_input(c, "login_fix", "more", s) == "nudge"
+
+
+def test_plan_wait_approve_unchanged():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+    assert cloud_watch.handle_input(c, "login_fix", "/approve", s) == "approve"
+    c.respond.assert_called_once_with("login_fix", "approve")
+    assert s.get() == "plan"
+
+
+def test_question_wait_unchanged():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question"})
+    assert cloud_watch.handle_input(c, "login_fix", "btree", s) == "respond"
+    c.respond.assert_called_once_with("login_fix", "btree")
+
+
+def test_unconfirmed_plan_wait_holds_then_answers():
+    s = cloud_watch.WatchState()
+    s.observe({"id": 1, "kind": "result", "data": {"result": cloud_watch.PLAN_MARKER}})
+    assert s.route("drop task 2") == "hold"
+    assert s.observe({"id": 2, "kind": "status", "data": {"to": "waiting"}}) == [("respond", "drop task 2")]
+    assert s.get() is None
+
+
+def test_failed_plan_answer_keeps_the_plan_wait():
+    c = mock.Mock()
+    c.respond.side_effect = _err("server down", 500)
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+    assert cloud_watch.handle_input(c, "login_fix", "x", s, say=lambda m: None) == "failed"
+    assert s.get() == "plan" and s.route("x") == "respond"

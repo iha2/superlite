@@ -239,6 +239,7 @@ class Detail:
             self._confirming = True
             return (f"⊘ cancel {clean(self.run.get('name', self.ref))}? "
                     "this stops the run for everyone · y cancel · N keep")
+        on = self.state.get()
         res, said = self._send(text)
         if res is None:
             return said
@@ -247,7 +248,7 @@ class Detail:
         if res == "approve":
             return "→ approved"
         if res == "respond":
-            return "→ answered"
+            return "→ sent as a change" if on == "plan" else "→ answered"
         if res == "nudge":
             return "→ sent"
         if res == "hold":

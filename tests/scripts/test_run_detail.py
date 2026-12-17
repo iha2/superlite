@@ -82,6 +82,20 @@ def test_approve():
     assert p.calls == [("respond", "r1", "approve")]
 
 
+def test_plan_wait_typed_line_is_sent_as_a_change():
+    d, p = det("waiting", "plan")
+    assert d.submit("split task 3") == "→ sent as a change"
+    assert p.calls == [("respond", "r1", "split task 3")]
+    assert d.run["waiting_on"] is None
+
+
+def test_failed_change_at_a_plan_gate_keeps_the_approve_box():
+    d, p = det("waiting", "plan")
+    p.fail = err(500, "server down")
+    assert d.submit("split task 3").startswith("✗")
+    assert d.mode() == "approve"
+
+
 def test_cancel_asks():
     d, p = det(name="swarm-lint")
     msg = d.submit("/cancel")
