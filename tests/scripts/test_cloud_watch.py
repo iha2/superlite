@@ -643,3 +643,32 @@ def test_render_lists_questions_under_the_prose():
 
 def test_render_question_without_questions_is_unchanged():
     assert cloud_watch.render({"kind": "question", "data": {"text": "which?"}}, color=False) == "? which?"
+
+
+def test_failed_answer_does_not_overwrite_a_newer_wait(capsys):
+    # a plan change is in flight, the run asks a new question, then the change fails: the new question stands
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+
+    def respond(ref, text):
+        s.observe(_q())  # the event loop sees the new question while the request is out
+        raise _err("login_fix: HTTP 502", 502)
+
+    c.respond.side_effect = respond
+    assert cloud_watch.handle_input(c, "login_fix", "add a cache", s) == "failed"
+    assert s.get() == "question"
+    assert s.route("web") == "hold"  # unconfirmed: held until the run waits, not sent early
+    assert s.observe(_status("waiting")) == [("respond", "web")]
+
+
+def test_failed_answer_after_the_run_moved_on_does_not_reopen_the_wait(capsys):
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question"})
+
+    def respond(ref, text):
+        s.observe(_status("running"))
+        raise _err("cloud unreachable: http://x")
+
+    c.respond.side_effect = respond
+    cloud_watch.handle_input(c, "login_fix", "web", s)
+    assert s.route("more") == "nudge"

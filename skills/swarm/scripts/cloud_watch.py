@@ -49,6 +49,8 @@ class WatchState:
         self.questions: list[dict] = []  # the question wait's structured questions (parse_questions), or []
         self._spent_qs: list[dict] = []
         self.nudge_status: str | None = None  # the server's word on the last nudge sent ("queued", ...)
+        self.gen = 0  # bumped by every live event that opens, confirms or closes a wait
+        self.spent_gen = 0  # self.gen when the last answer used its wait up
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
@@ -71,6 +73,8 @@ class WatchState:
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
+            if kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or "")):
+                self.gen += 1
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
                 self.questions = parse_questions(d.get("questions"))
@@ -92,8 +96,11 @@ class WatchState:
         return self.history_until > 0 and isinstance(eid, int) and eid <= self.history_until
 
     def restore(self) -> None:
-        """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
+        """An answer failed in transit: the run may still wait, so keep the wait open for a retry. Unless a newer
+        event arrived while the answer was out: that event says what the run waits on now."""
         with self.locked:
+            if self.gen != self.spent_gen:
+                return
             self.waiting_on, self.confirmed = self.spent or "question", True
             if self.waiting_on == "question":
                 self.questions = self._spent_qs
@@ -109,7 +116,7 @@ class WatchState:
 
     def _spend(self) -> None:
         """Use up the open wait (caller holds the lock); kept in spent so a failed answer can reopen it."""
-        self.spent, self._spent_qs = self.waiting_on, self.questions
+        self.spent, self._spent_qs, self.spent_gen = self.waiting_on, self.questions, self.gen
         self.waiting_on, self.confirmed, self.questions = None, False, []
 
     def open_questions(self) -> list[dict]:
