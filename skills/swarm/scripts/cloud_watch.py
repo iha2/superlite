@@ -147,6 +147,7 @@ class WatchState:
         with self.locked:
             if on in ("question", "plan"):
                 self.waiting_on, self.confirmed = on, True
+                self.gen += 1  # the server's word replaces a wait an in-flight answer may restore
 
     def observe(self, event) -> list[tuple[str, str]]:
         """Track the wait; return what to do now: ("respond" | "nudge", text) or ("refresh", "")."""
@@ -156,8 +157,9 @@ class WatchState:
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
-            if kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or "")):
-                self.gen += 1
+            refresh_only = kind == "status" and d.get("to") == "waiting" and self.waiting_on is None
+            if not refresh_only and (kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""))):
+                self.gen += 1  # a late `waiting` with nothing open changes nothing: the refresh it asks for may fail
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
