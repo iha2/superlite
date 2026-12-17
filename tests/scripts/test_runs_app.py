@@ -1136,3 +1136,52 @@ def test_redraw_does_not_rewrap_seen_lines(fake, tmp_path, clock, monkeypatch):
     feed.append("fresh")
     a.screen()
     assert [c[0] for c in calls] == ["fresh"]
+
+
+# -- feed tool view (v) -------------------------------------------------------------------------------
+
+def tooled(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    d = a.detail
+    with d._lock:
+        d._events.clear()
+    for i in range(60):
+        d.on_event({"id": 1000 + 3 * i, "kind": "text", "data": {"text": f"msg {i}"}})
+        d.on_event({"id": 1001 + 3 * i, "kind": "tool", "data": {"tool": "Bash", "target": f"a{i}"}})
+        d.on_event({"id": 1002 + 3 * i, "kind": "tool", "data": {"tool": "Read", "target": f"b{i}"}})
+    return a
+
+
+def test_v_toggles_one_line_per_tool_and_keeps_the_view(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    assert "  ⎿ 2 tool calls (Bash ×1, Read ×1)" in body(a)
+    for _ in range(40):
+        a.key("up")
+    top = body(a)[0]
+    a.key("v")
+    assert a.editor.buf == "" and a.detail.verbose and a.verbose
+    assert "  ⎿ Bash  a59" not in body(a)  # still scrolled: the view did not jump to the bottom
+    assert body(a)[0] == top or body(a)[0].startswith("  ⎿") or body(a)[0].startswith("⏺")
+    a.key("end")
+    assert body(a)[-2:] == ["  ⎿ Bash  a59", "  ⎿ Read  b59"]
+    feed = a._feed(100)
+    a._feed_top = runs_app.feed_scroll.anchor_at(feed[0].index("  ⎿ Read  b30"), feed)
+    a.key("v")  # anchored on a tool line that collapses: the view lands on its summary, not past it
+    assert not a.detail.verbose and body(a)[:2] == ["  ⎿ 2 tool calls (Bash ×1, Read ×1)", "⏺ msg 31"]
+
+
+def test_v_is_text_while_typing_and_listed_in_hints_and_help(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    a.key("h")
+    a.key("v")
+    assert a.editor.buf == "hv" and not a.detail.verbose
+    assert "v tools" in a.screen()[-1] or "v tools" in text(a)
+    assert "v  tool calls" in "\n".join(plan_view.help_lines(100, {}))
+
+
+def test_tool_view_carries_to_the_next_run(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    a.key("v")
+    a.key("esc")
+    a.key("enter")
+    assert a.detail.verbose

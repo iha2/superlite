@@ -95,9 +95,8 @@ def _other(event: dict, kind, d: dict, color: bool) -> str | None:
         tool = clean(d.get("tool"))
         if not tool:
             return None
-        target = clean(d.get("target"))
-        tail = f"({target})" if target else ""
-        return "\u23fa " + _sty(tool, "bold", color) + tail
+        target = " ".join(clean(d.get("target")).split())
+        return _sty(f"  \u23bf {tool}" + (f"  {target}" if target else ""), "dim", color)
     if kind == "file":
         path = clean(d.get("path"))
         return _sty(f"  \u23bf  {path}", "dim", color) if path else None

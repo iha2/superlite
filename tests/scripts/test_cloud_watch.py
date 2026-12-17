@@ -428,8 +428,8 @@ def test_text_multiline_indented():
 
 def test_thinking_tool_file_plain():
     assert R({"kind": "thinking", "data": {"text": "a\nb"}}, color=False) == "\u273b Thinking\u2026\n  a\n  b"
-    assert R({"kind": "tool", "data": {"tool": "Bash", "target": "ls"}}, color=False) == "\u23fa Bash(ls)"
-    assert R({"kind": "tool", "data": {"tool": "Read"}}, color=False) == "\u23fa Read"
+    assert R({"kind": "tool", "data": {"tool": "Bash", "target": "ls\n  -la"}}, color=False) == "  \u23bf Bash  ls -la"
+    assert R({"kind": "tool", "data": {"tool": "Read"}}, color=False) == "  \u23bf Read"
     assert R({"kind": "file", "data": {"path": "a/b.py"}}, color=False) == "  \u23bf  a/b.py"
 
 
@@ -444,7 +444,7 @@ def test_color_on_and_off():
     plain = [R(_ev(1, k, text="x", tool="T", target="t", path="p", run="r", to="done"), color=False)
              for k in ("text", "thinking", "tool", "file", "status", "nudge", "result")]
     assert all(p and "\x1b" not in p for p in plain)
-    assert "\x1b[1mBash\x1b[0m" in R(_ev(1, "tool", tool="Bash", target="ls"), color=True)
+    assert R(_ev(1, "tool", tool="Bash", target="ls"), color=True) == "\x1b[2m  \u23bf Bash  ls\x1b[0m"  # dim: secondary
     assert "\x1b[32m" in R(_ev(1, "status", run="r", to="done"), color=True)
     assert "\x1b[31m" in R(_ev(1, "status", run="r", to="failed"), color=True)
     assert "\x1b[2;3m" in R(_ev(1, "thinking", text="hm"), color=True)

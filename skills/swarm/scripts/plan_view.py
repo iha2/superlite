@@ -183,6 +183,7 @@ def help_lines(cols, opts):
         "  type + ⏎  send   [ ]  prev/next   esc ←  back   → plan",
         "  /approve  /cancel   p  plan (empty input)",
         "  ↑↓ PgUp PgDn  scroll feed   Home  top   End  follow",
+        "  v  tool calls: one line each, or one summary (empty input)",
         "  questions: ←→ Tab  switch question/Submit   ↑↓ move",
         "  space tick  ⏎ pick, next  Other… type  esc type instead",
         "  Submit tab: ⏎ send (every question answered)  type a note",

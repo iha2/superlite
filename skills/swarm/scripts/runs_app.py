@@ -7,7 +7,7 @@ key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd
 Views: welcome, list, detail, help, plan_pick, plan_read, install.
 List: up/down/j/k move, enter open, p plan, t window, l live, w needs-you, c compact, r refresh,
 ? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
-f1 help, ? help only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
+f1 help, ? help and v tool view only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
 the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
 the keys except pgup/pgdn/home/end/f1 (and [ ] ? p while choosing); esc drops to the plain box for that wait. Plan: enter read, d download all, esc back.
 """
@@ -37,7 +37,7 @@ FLASH_S = 3.0
 BOX_ROWS = 3
 BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
 DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"), ("/approve", ""), ("/cancel", ""),
-                ("p/→", "plan"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
+                ("p/→", "plan"), ("v", "tools"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
@@ -58,6 +58,7 @@ class App:
         self.conn = "live"
         self.model = runs_model.RunsModel(clock())
         self.compact = False
+        self.verbose = False  # the run feed's tool view, kept across runs
         self._asked_innomd = False
         self._toast = ("", 0.0)
         self._plan_from = "list"
@@ -228,6 +229,7 @@ class App:
         if self.detail is not None:
             self.detail.close()
         self.detail = run_detail.Detail(self.p, run)
+        self.detail.verbose = self.verbose
         self.detail.start()
         self.editor = line_editor.LineEditor()
         self._feed_top = None
@@ -265,6 +267,9 @@ class App:
             self._step(1 if k == "]" else -1)
         elif k == "p" and not self.editor.buf:
             self._open_plan("detail")
+        elif k == "v" and not self.editor.buf:  # one line per tool call, or one summary per run of them
+            self.verbose = d.verbose = not d.verbose
+            self._feed_top = feed_scroll.settle(self._feed_top, self._feed(self.size()[0]))
         elif k in ("up", "down"):
             self._scroll_feed(1 if k == "down" else -1)
         elif k in ("pgup", "pgdn"):

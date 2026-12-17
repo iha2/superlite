@@ -10,6 +10,7 @@ if _HERE not in sys.path:
 
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
+import feed_layout  # noqa: E402
 import reply_echo  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
@@ -29,13 +30,6 @@ MODES = {"nudge": ("nudge", "type a nudge and press ⏎"), "answer": ("answer", 
          "approve": ("approve?", "/approve or type a change"), "ended": ("run ended", "")}
 
 
-def _ev_lines(ev: dict, color: bool) -> list:
-    """The feed lines one event shows; a colour change never changes how many."""
-    if ev.get("kind") == "_note":
-        return [ev["data"]["text"]]
-    return cloud_watch.render_feed(ev, color=color) or []  # a markdown message is one md_render.Doc line
-
-
 class Detail:
     def __init__(self, provider, run: dict):
         self.p = provider
@@ -51,7 +45,9 @@ class Detail:
         self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
         self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
-        self.dropped = 0  # feed lines evicted from the front, so a scrolled view can keep its place
+        self.dropped = 0  # events evicted from the front (one feed item each), so a scrolled view keeps its place
+        self.verbose = False  # one line per tool call instead of one summary line per run of them
+        self._answer = None  # (verb, text) the user just sent from here, shown on the next turn rule
         self._echoes = reply_echo.Echoes()  # a question or result repeating the shown reply renders short
 
     # -- data ---------------------------------------------------------
@@ -123,11 +119,13 @@ class Detail:
                 if eid in self._ids:
                     return False
                 self._ids.add(eid)
-            self._events.append(self._echoes.mark(e))  # marked when added, so an eviction counts the lines shown
+            if e.get("at") is None:
+                e = {**e, "_seen": time.time()}  # the live stream carries no time: the turn rule shows when it came
+            self._events.append(self._echoes.mark(e))
             if len(self._events) > MAX_EVENTS:
                 for old in self._events[:-MAX_EVENTS]:
                     self._ids.discard(old.get("id"))
-                    self.dropped += len(_ev_lines(old, False))
+                self.dropped += len(self._events) - MAX_EVENTS
                 del self._events[:-MAX_EVENTS]
         return True
 
@@ -145,6 +143,8 @@ class Detail:
         if ev.get("kind") == "status" and d.get("to"):
             ev = {**ev, "data": {**d, "to": runs_model.canon_status(d["to"])}}
             d = ev["data"]
+            if self._answer and d["to"] in ("queued", "running"):
+                ev, self._answer = {**ev, "answer": self._answer}, None
         eid = ev.get("id")
         with self._lock:
             stale = isinstance(eid, int) and eid <= self._applied
@@ -191,13 +191,10 @@ class Detail:
         return self.run.get("status") in cloud_watch.TERMINAL
 
     def feed(self, color: bool = False) -> tuple:
-        """(dropped, lines): the feed lines and how many lines were evicted before the first, read together."""
+        """(dropped, items): one feed item per event (feed_layout) and how many were evicted before the first."""
         with self._lock:
             evs, dropped = list(self._events), self.dropped
-        out: list[str] = []
-        for ev in evs:
-            out.extend(_ev_lines(ev, color))
-        return dropped, out
+        return dropped, feed_layout.layout(evs, color, self.verbose)
 
     def feed_lines(self, color: bool = False) -> list:
         return self.feed(color)[1]
@@ -261,6 +258,8 @@ class Detail:
             return said
         if res in ("respond", "approve"):
             self.run["status"], self.run["waiting_on"] = "queued", None
+            self._answer = ("approved", "") if res == "approve" else ("asked for a change" if on == "plan"
+                                                                        else "answered", text)
         if res == "approve":
             return "→ approved"
         if res == "respond":

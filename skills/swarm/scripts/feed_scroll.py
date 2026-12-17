@@ -13,17 +13,15 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-import md_render  # noqa: E402
-import runs_render  # noqa: E402
+import feed_layout  # noqa: E402
 
 
 @functools.lru_cache(maxsize=8192)
 def wrap_line(ln: str, cols: int) -> tuple:
     """One feed line wrapped to cols, cached: a redraw re-wraps only lines it has not seen at this width."""
-    if isinstance(ln, md_render.Doc):
-        return ln.rows(cols)  # a markdown message: its rendered rows at this width
-    lead = runs_render.strip(ln)[:2]
-    return tuple(runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else ""))
+    if hasattr(ln, "rows"):
+        return tuple(ln.rows(cols))  # a markdown message or a laid-out event (feed_layout.Item): rows at this width
+    return feed_layout.wrap_plain(ln, cols)
 
 
 def build(dropped: int, lines: list, cols: int) -> tuple:
@@ -67,3 +65,21 @@ def new_rows(feed, base) -> int:
     rows, starts, dropped = feed
     i = max(base - dropped, 0)
     return len(rows) - starts[i] if i < len(starts) else 0
+
+
+def settle(anchor, feed):
+    """The anchor moved back off lines that draw no rows (a tool folded into its run's summary), so a view
+    change keeps the anchored line on screen; the row is clamped by view()."""
+    if anchor is None:
+        return None
+    rows, starts, dropped = feed
+    i = min(anchor[0] - dropped, len(starts) - 1)
+    if i < 0:
+        return anchor
+
+    def empty(k):
+        return (starts[k + 1] if k + 1 < len(starts) else len(rows)) == starts[k]
+    moved = i
+    while moved > 0 and empty(moved):
+        moved -= 1
+    return anchor if moved == i else (dropped + moved, 1 << 30)  # its last row: the summary, past the blank

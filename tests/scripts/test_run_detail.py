@@ -124,6 +124,28 @@ def test_eviction_counts_the_dropped_feed_lines(monkeypatch):
     assert feed_scroll.build(dropped, lines, 80)[0][:2] == ["⏺ m2", "  second"]
 
 
+def test_feed_is_one_item_per_event_and_eviction_counts_events(monkeypatch):
+    import run_detail
+    monkeypatch.setattr(run_detail, "MAX_EVENTS", 4)
+    d, _ = det()
+    for i in range(6):
+        d.on_event({"id": 100 + i, "kind": "tool", "data": {"tool": "Bash", "target": str(i)}})
+    dropped, lines = d.feed()
+    assert dropped == 2 and len(lines) == 4
+    assert feed_scroll.build(dropped, lines, 80)[0] == ["  ⎿ 4 tool calls (Bash ×4)"]
+    d.verbose = True
+    assert feed_scroll.build(*d.feed(), 80)[0] == [f"  ⎿ Bash  {i}" for i in range(2, 6)]
+
+
+def test_an_answer_sent_here_shows_on_the_turn_rule():
+    d, _ = det("waiting", "question")
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    assert d.submit("btree") == "→ answered"
+    d.on_event({"id": 51, "kind": "status", "data": {"to": "queued"}})
+    rows = feed_scroll.build(*d.feed(), 60)[0]
+    assert any(r.startswith("──── you answered: btree · ") for r in rows)
+
+
 def test_cancel_asks():
     d, p = det(name="swarm-lint")
     msg = d.submit("/cancel")
@@ -207,7 +229,7 @@ def test_feed_render():
     d.on_event({"id": 3, "kind": "nudge", "data": {"text": "go"}})
     lines = d.feed_lines()
     assert feed_scroll.build(0, lines, 80)[0][:2] == ["⏺ hello", "  world"]
-    assert "⏺ Read(a.py)" in lines
+    assert "  ⎿ Read  a.py" in feed_scroll.build(0, lines, 80)[0]
     assert lines[-1] == "» nudge: go"
     assert not any("\x1b" in ln for ln in lines)
     assert any("\x1b" in ln for ln in d.feed_lines(color=True))

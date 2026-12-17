@@ -201,7 +201,7 @@ def test_run_detail_feed_renders_markdown_styled():
     d.on_event({"id": 200, "kind": "text", "data": {"text": MSG}})
     rows = feed_scroll.build(*d.feed(True), 40)[0]
     i = next(k for k, r in enumerate(rows) if "Done." in r)
-    assert rows[i] == f"⏺ Done. {B}Two{OFF} fixes:"
+    assert rows[i] == f"\x1b[1;36m⏺{OFF} Done. {B}Two{OFF} fixes:"  # the marker in the accent colour
     assert rows[i + 2:i + 4] == [f"  - first {I}thing{OFF}", "  - second"]
     plain = feed_scroll.build(*d.feed(False), 40)[0]
     assert plain[i:i + 4] == ["⏺ Done. Two fixes:", "", "  - first thing", "  - second"]
@@ -215,7 +215,7 @@ def test_run_detail_feed_rewraps_markdown_at_each_width_and_keeps_anchor():
     assert len(narrow[0]) > len(wide[0]) and all(md_render.cells(r) <= 20 for r in narrow[0])
     anchor = feed_scroll.anchor_at(narrow[1][-1], narrow)
     top, _ = feed_scroll.view(anchor, wide, 1)
-    assert wide[0][top] == "⏺ Read"
+    assert wide[0][top:top + 2] == ["", "  ⎿ Read"]  # the tool line keeps its blank gap under the message
 
 
 def test_watch_pane_renders_question_markdown_at_its_width():

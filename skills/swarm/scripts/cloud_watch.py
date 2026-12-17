@@ -23,7 +23,7 @@ import cloud_stream  # noqa: E402
 import agent_panel  # noqa: E402
 import agent_screen  # noqa: E402
 import line_editor  # noqa: E402
-import reply_echo  # noqa: E402
+import feed_layout  # noqa: E402
 import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
 from cloud_questions import (LETTERS, answer_text, expand_shorthand, parse_questions,  # noqa: E402,F401
@@ -272,7 +272,7 @@ def _watch_plain(client, cfg, a) -> int:
     model = agent_panel.PanelModel(a.ref)
     mlock = threading.Lock()
     color = use_color()
-    terminal, echoes = False, reply_echo.Echoes()
+    terminal, flow = False, feed_layout.Flow()
     offset = time.monotonic() - time.time()
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -283,7 +283,7 @@ def _watch_plain(client, cfg, a) -> int:
                 terminal = terminal or _is_terminal(ev)
                 continue
             flat = agent_panel.flatten(ev)
-            line = model.apply(flat, time.monotonic(), color) if flat is not None else render(echoes.mark(ev))
+            line = model.apply(flat, time.monotonic(), color) if flat is not None else flow.render(ev, color)
             if line:
                 print(line, flush=True)
             _send(client, a.ref, held, state)
@@ -332,7 +332,10 @@ def _feed_event(ev, model, mlock, screen, color, offset=None, echoes=None) -> No
             at = _event_time(ev, offset)
             line = model.apply(flat, time.monotonic() if at is None else at, color)
     else:
-        line = render(echoes.mark(ev) if echoes is not None else ev, color, _cols(screen))
+        if isinstance(echoes, feed_layout.Flow):  # the feed's layout: spacing, dim tool lines, turn rules
+            line = echoes.render(ev, color, _cols(screen))
+        else:
+            line = render(echoes.mark(ev) if echoes is not None else ev, color, _cols(screen))
     if line:
         screen.feed(line)
     if _is_terminal(ev):
@@ -363,7 +366,7 @@ def _replay(ev, model, mlock, color, offset=None):
 
 
 def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=None) -> None:
-    terminal, echoes = False, reply_echo.Echoes()
+    terminal, echoes = False, feed_layout.Flow()
     offset = time.monotonic() - time.time()
     replaying = a.after > 0
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):

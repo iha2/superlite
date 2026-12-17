@@ -5,6 +5,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 import cloud_watch  # noqa: E402
+import feed_scroll  # noqa: E402
 import reply_echo  # noqa: E402
 from run_detail import Detail  # noqa: E402
 
@@ -92,7 +93,7 @@ def test_run_detail_feed_shows_the_reply_once():
     d._done.wait(2)
     lines = d.feed_lines()
     assert count_msg(lines) == 1
-    assert "? 2 questions \u2014 answer below" in lines
+    assert "? 2 questions \u2014 answer below" in feed_scroll.build(0, lines, 80)[0]
 
 
 def test_run_detail_live_events_show_the_reply_once():
@@ -103,7 +104,7 @@ def test_run_detail_live_events_show_the_reply_once():
         d.on_event(ev)
     lines = d.feed_lines()
     assert count_msg(lines) == 1
-    assert "? 2 questions \u2014 answer below" in lines
+    assert "? 2 questions \u2014 answer below" in feed_scroll.build(0, lines, 80)[0]
 
 
 def test_watch_pane_feed_shows_the_reply_once():
