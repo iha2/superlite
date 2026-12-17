@@ -924,3 +924,135 @@ def test_scroll_and_new_count_use_wrapped_rows(fake, tmp_path, clock):
     assert body(a) == before and "↓ 3 new" in a.screen()[1]
     a.key("end")
     assert body(a)[-3:] == ["x" * 40, "x" * 40, "x" * 20]
+
+
+# -- question picker ----------------------------------------------------------------------------------
+
+PICK_QS = [
+    {"header": "Scope", "question": "Which repos should the dashboard cover?", "multi": False, "recommended": 0,
+     "options": [{"label": "All repos", "description": "every repo the team touched"}, {"label": "CEDT only"}]},
+    {"header": "Charts", "question": "Which charts?", "multi": True,
+     "options": [{"label": "Trend"}, {"label": "Severity"}]},
+]
+MIGRATE = "me/migrate-db-index"
+
+
+def asking(fake, tmp_path, clock, cols=100, rows=30):
+    fake._runs[MIGRATE]["questions"] = PICK_QS
+    return opened(fake, tmp_path, clock, "migrate-db-index", cols, rows)
+
+
+def responds(fake):
+    return [c for c in fake.calls if c[0] in ("respond", "nudge")]
+
+
+def test_picker_replaces_the_box_when_the_run_has_questions(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ answer · 1/2 ─")
+    t = "\n".join(rows)
+    assert "Scope" in t and "Which repos should the dashboard cover?" in t and "All repos (recommended)" in t
+    assert "Other…" in t
+    assert "move" in a.screen()[-1] and "type instead" in a.screen()[-1]
+    assert a.cursor() is None
+
+
+def test_picker_sends_the_exact_answer(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    for k in ("enter", " ", "down", " ", "enter"):
+        a.key(k)
+    assert "1. Scope: All repos" in "\n".join(box(a.screen())[0])
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "1. Scope: All repos\n2. Charts: Trend, Severity")]
+    rows, _ = box(a.screen())
+    assert "→ answered" in rows[-1] and "1/2" not in rows[0]  # picker gone
+
+
+def test_picker_other_answer(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    for k in ("down", "down", "enter", *"web", "enter", "enter", "enter"):
+        a.key(k)
+    assert responds(fake) == [("respond", MIGRATE, "1. Scope: web\n2. Charts: Trend")]
+
+
+def test_esc_drops_to_the_plain_box_for_this_wait(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("down")
+    a.key("esc")
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ answer ─") and "type your answer" in rows[1]
+    for ch in "my own words":
+        a.key(ch)
+    assert a.editor.buf == "my own words"
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "my own words")]
+    assert a.view == "detail"
+
+
+def test_esc_twice_leaves_the_detail(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("esc")
+    a.key("esc")
+    assert a.view == "list" and responds(fake) == []
+
+
+def test_wait_ending_mid_picker_closes_it_and_sends_nothing(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("enter")  # one question answered in the picker
+    a.event({"kind": "status", "data": {"ref": MIGRATE, "to": "running"}})
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ nudge ─")
+    a.key("enter")
+    assert responds(fake) == []
+
+
+def test_picker_from_a_live_question_event(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    ref = a.detail.ref
+    a.event({"id": 900, "kind": "question", "data": {"ref": ref, "text": "two things", "questions": PICK_QS}})
+    a.event({"id": 901, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
+    assert box(a.screen())[0][0].startswith("╭─ answer · 1/2 ─")
+    assert any("1a  All repos" in ln for ln in a.screen())  # the feed lists the options too
+
+
+def test_no_questions_keeps_the_plain_answer_box(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ answer ─")
+    for ch in "btree":
+        a.key(ch)
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "btree")]
+
+
+def test_picker_keeps_page_keys_for_the_feed(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    feed = [f"line {i}" for i in range(100)]
+    a.detail.feed_lines = lambda color=False: list(feed)
+    a.key("down")
+    assert a._feed_top is None and a.picker.cur == 1  # ↑↓ belong to the picker
+    a.key("pgup")
+    assert a._feed_top is not None
+    a.key("end")
+    assert a._feed_top is None
+
+
+@pytest.mark.parametrize("cols", [30, 52])
+def test_picker_fits_narrow_panes(fake, tmp_path, clock, cols):
+    a = asking(fake, tmp_path, clock, cols, 30)
+    for stage in ((), ("down", "down", "enter", *"a long free text answer that wraps"), ("esc",)):
+        for k in stage:
+            a.key(k)
+        scr = a.screen()
+        assert len(scr) <= 30 and all(tw(ln) <= cols for ln in scr)
+
+
+def test_picker_shows_on_a_short_terminal(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock, 40, 12)
+    scr = a.screen()
+    assert len(scr) <= 12 and any("▸" in ln for ln in scr)
+
+
+def test_help_mentions_the_picker():
+    t = "\n".join(plan_view.help_lines(100, {}))
+    assert "space" in t and "Other" in t

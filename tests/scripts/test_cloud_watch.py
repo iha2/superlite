@@ -520,3 +520,114 @@ def test_failed_plan_answer_keeps_the_plan_wait():
     s.seed({"status": "waiting", "waiting_on": "plan"})
     assert cloud_watch.handle_input(c, "login_fix", "x", s, say=lambda m: None) == "failed"
     assert s.get() == "plan" and s.route("x") == "respond"
+
+
+# -- structured questions ------------------------------------------------------------------------------
+
+QS = [
+    {"header": "Scope", "question": "Which repos?", "multi": False, "recommended": 1,
+     "options": [{"label": "All repos", "description": "every repo"}, {"label": "CEDT only"}]},
+    {"header": "Charts", "question": "Which charts?", "multi": True,
+     "options": [{"label": "Trend"}, {"label": "Severity", "description": "by level"}, {"label": "Age"}]},
+]
+
+
+def test_parse_questions_accepts_the_contract():
+    qs = cloud_watch.parse_questions(QS)
+    assert [q["header"] for q in qs] == ["Scope", "Charts"]
+    assert qs[0]["recommended"] == 1 and qs[1]["recommended"] is None
+    assert qs[1]["multi"] is True and qs[0]["options"][1] == {"label": "CEDT only", "description": ""}
+
+
+@pytest.mark.parametrize("bad", [
+    None, "x", [], {"questions": QS}, [{"header": "H", "question": "q", "options": [{"label": "one"}]}],
+    [{"header": "H", "question": "q", "options": [{"label": str(i)} for i in range(5)]}],
+    [{"header": "H", "question": "q", "options": [{"label": "a"}, {"description": "no label"}]}],
+    [dict(QS[0])] * 5,
+])
+def test_parse_questions_rejects_malformed(bad):
+    assert cloud_watch.parse_questions(bad) == []
+
+
+def test_parse_questions_cleans_text_and_drops_a_bad_recommended():
+    qs = cloud_watch.parse_questions([{"header": "H\x1b[31m", "question": "q\x07?", "recommended": 7,
+                                       "options": [{"label": "a\x1b]0;x\x07"}, {"label": "b"}]}])
+    assert "\x1b" not in qs[0]["header"] + qs[0]["question"] + qs[0]["options"][0]["label"]
+    assert qs[0]["recommended"] is None
+
+
+def test_state_takes_questions_from_the_event_and_clears_them():
+    s = cloud_watch.WatchState()
+    s.observe({"id": 1, "kind": "question", "data": {"text": "pick", "questions": QS}})
+    assert [q["header"] for q in s.open_questions()] == ["Scope", "Charts"]
+    s.observe(_status("waiting"))
+    s.seed({"status": "waiting", "waiting_on": "question"})  # a run row without questions keeps them
+    assert len(s.open_questions()) == 2
+    assert s.route("1. Scope: All repos") == "respond"
+    assert s.open_questions() == []
+
+
+def test_state_seeds_questions_from_the_task_and_drops_them_when_the_wait_ends():
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question", "questions": QS})
+    assert len(s.open_questions()) == 2
+    s.observe(_status("running"))
+    assert s.open_questions() == []
+
+
+def test_failed_answer_brings_the_questions_back():
+    c = mock.Mock()
+    c.respond.side_effect = _err("server down", 500)
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question", "questions": QS})
+    assert cloud_watch.handle_input(c, "r", "1a", s, say=lambda m: None) == "failed"
+    assert len(s.open_questions()) == 2
+
+
+def test_answer_text_format():
+    qs = cloud_watch.parse_questions(QS)
+    assert cloud_watch.answer_text(qs, [["All repos"], ["Trend", "Age"]]) == \
+        "1. Scope: All repos\n2. Charts: Trend, Age"
+    assert cloud_watch.answer_text(qs, [["only the web repo"], ["Trend"]], "thanks") == \
+        "1. Scope: only the web repo\n2. Charts: Trend\n\nthanks"
+
+
+@pytest.mark.parametrize("line, want", [
+    ("1a 2cb", "1. Scope: All repos\n2. Charts: Severity, Age"),
+    ("2c, 1b", "1. Scope: CEDT only\n2. Charts: Age"),
+    ("1A", "1. Scope: All repos"),
+    ("1ab", None), ("1z", None), ("3a", None), ("1a 1b", None), ("use 1a", None), ("all repos", None), ("", None),
+])
+def test_shorthand(line, want):
+    assert cloud_watch.expand_shorthand(line, cloud_watch.parse_questions(QS)) == want
+
+
+def test_shorthand_is_expanded_when_answering():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question", "questions": QS})
+    assert cloud_watch.handle_input(c, "r", "1b 2a", s) == "respond"
+    c.respond.assert_called_once_with("r", "1. Scope: CEDT only\n2. Charts: Trend")
+
+
+def test_shorthand_without_questions_is_sent_as_typed():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question"})
+    cloud_watch.handle_input(c, "r", "1a", s)
+    c.respond.assert_called_once_with("r", "1a")
+
+
+def test_render_lists_questions_under_the_prose():
+    out = cloud_watch.render({"kind": "question", "data": {"text": "A few things", "questions": QS}}, color=False)
+    lines = out.split("\n")
+    assert lines[0] == "? A few things"
+    assert "  1. Scope: Which repos?" in lines
+    assert any(ln.strip().startswith("1b  CEDT only (recommended)") for ln in lines)
+    assert any(ln.strip().startswith("1a  All repos") and "every repo" in ln for ln in lines)
+    assert any("2. Charts: Which charts? (pick any)" in ln for ln in lines)
+    assert any("1a 2b" in ln for ln in lines)  # the shorthand hint
+
+
+def test_render_question_without_questions_is_unchanged():
+    assert cloud_watch.render({"kind": "question", "data": {"text": "which?"}}, color=False) == "? which?"

@@ -26,6 +26,7 @@ import agent_screen  # noqa: E402
 import line_editor  # noqa: E402
 import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
+from cloud_questions import LETTERS, answer_text, expand_shorthand, parse_questions, question_lines  # noqa: E402,F401
 
 PLAN_MARKER = "Reply approve to start"
 ANSWERED = ("question", "plan")  # waits a typed line answers (respond) rather than nudges
@@ -116,7 +117,10 @@ def render(event: dict, color: bool | None = None) -> str | None:
         return _sty(f"\u00b7 {line}", "dim", color)
     if kind == "question":
         txt = clean(d.get("text"))
-        return f"? {txt}" if txt else None
+        qs = parse_questions(d.get("questions"))
+        if not qs:
+            return f"? {txt}" if txt else None
+        return "\n".join([f"? {txt}" if txt else "?", *question_lines(qs, lambda t: _sty(t, "dim", color))])
     if kind == "result":
         txt = d.get("result") or d.get("text")
         return _sty(f"\u2713 result: {clean(txt)}", "green", color) if txt else None
@@ -135,6 +139,8 @@ class WatchState:
         self.confirmed = False  # the run's status is `waiting` for what waiting_on names
         self.pending: list[str] = []
         self.spent: str | None = None  # the wait the last answer used up, reopened if that answer fails
+        self.questions: list[dict] = []  # the question wait's structured questions (parse_questions), or []
+        self._spent_qs: list[dict] = []
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
@@ -144,6 +150,9 @@ class WatchState:
         on = task.get("waiting_on")
         with self.locked:
             if on in ("question", "plan"):
+                qs = parse_questions(task.get("questions")) if on == "question" else []
+                if qs or self.waiting_on != on:  # a row without questions keeps the ones the event gave
+                    self.questions = qs
                 self.waiting_on, self.confirmed = on, True
 
     def observe(self, event) -> list[tuple[str, str]]:
@@ -156,8 +165,9 @@ class WatchState:
         with self.locked:
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
+                self.questions = parse_questions(d.get("questions"))
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
-                self.waiting_on, self.confirmed = "plan", False
+                self.waiting_on, self.confirmed, self.questions = "plan", False, []
             elif kind == "status" and d.get("to") == "waiting":
                 if self.waiting_on is None:
                     return [("refresh", "")]  # the cursor skipped what it waits on: ask the server
@@ -165,7 +175,7 @@ class WatchState:
                     return [("respond", self._take())]  # one answer per wait
                 self.confirmed = True
             elif kind == "status":
-                self.waiting_on, self.confirmed = None, False
+                self.waiting_on, self.confirmed, self.questions = None, False, []
                 return [("nudge", t) for t in self._drain()]  # the wait never came: keep the text as a nudge
         return []
 
@@ -177,6 +187,8 @@ class WatchState:
         """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
         with self.locked:
             self.waiting_on, self.confirmed = self.spent or "question", True
+            if self.waiting_on == "question":
+                self.questions = self._spent_qs
 
     def _drain(self) -> list[str]:
         out, self.pending = self.pending, []
@@ -184,8 +196,18 @@ class WatchState:
 
     def _take(self) -> str:
         """Consume the wait with every held line as one answer (caller holds the lock)."""
-        self.spent, self.waiting_on, self.confirmed = self.waiting_on, None, False
+        self._spend()
         return "\n".join(self._drain())
+
+    def _spend(self) -> None:
+        """Use up the open wait (caller holds the lock); kept in spent so a failed answer can reopen it."""
+        self.spent, self._spent_qs = self.waiting_on, self.questions
+        self.waiting_on, self.confirmed, self.questions = None, False, []
+
+    def open_questions(self) -> list[dict]:
+        """The structured questions of the open question wait, or []."""
+        with self.locked:
+            return list(self.questions) if self.waiting_on == "question" else []
 
     def route(self, text: str) -> str:
         """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line.
@@ -194,7 +216,7 @@ class WatchState:
             if self.waiting_on not in ANSWERED:
                 return "nudge"
             if self.confirmed:
-                self.spent, self.waiting_on, self.confirmed = self.waiting_on, None, False
+                self._spend()
                 return "respond"
             self.pending.append(text)
             return "hold"
@@ -241,6 +263,7 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None, s
     if state is None:
         client.nudge(ref, text)
         return "nudge"
+    text = expand_shorthand(text, state.open_questions()) or text
     action = state.route(text)
     if action == "respond":
         return _answer(client, ref, text, state, say)
