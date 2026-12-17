@@ -10,6 +10,8 @@ List: up/down/j/k move, enter open, p plan, t window, l live, w needs-you, c com
 f1 help, ? help only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
 the newest lines. Plan: enter read, d download all, esc back.
 """
+import bisect
+import functools
 import json
 import os
 import shutil
@@ -41,6 +43,13 @@ READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), (
 EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f"}
 
 
+@functools.lru_cache(maxsize=8192)
+def _wrap_feed_line(ln: str, cols: int) -> tuple:
+    """One feed line wrapped to cols, cached: a redraw re-wraps only lines it has not seen at this width."""
+    lead = runs_render.strip(ln)[:2]
+    return tuple(runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else ""))
+
+
 class App:
     def __init__(self, provider, root, clock, size):
         self.p = provider
@@ -59,8 +68,8 @@ class App:
         self._plan_run: dict = {}
         self.detail = None
         self.editor = line_editor.LineEditor()
-        self._feed_top = None  # first feed line on screen while scrolled up; None follows the newest lines
-        self._feed_base = 0  # feed length when following stopped: lines past it are new
+        self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
+        self._feed_base = 0  # absolute feed line count when following stopped: lines from it on are new
         self._confirm = False
         self._flash = ("", 0.0)
         self._ask = ""
@@ -274,31 +283,54 @@ class App:
             box = self._input_box(self.detail, cols, self.clock(), self._opts(self.clock()))[0]
         return max(rows - 3 - len(box), 1)
 
-    def _feed_view(self, total, n):
-        """First feed line on screen. Following shows the newest n; scrolled up keeps its line, clamped. Reaching the
-        bottom resumes following."""
-        bottom = max(total - n, 0)
-        if self._feed_top is not None and self._feed_top >= bottom:
+    def _feed_view(self, feed, n):
+        """First feed row on screen. Following shows the newest n; scrolled up keeps its (line, row) anchor, clamped.
+        Reaching the bottom resumes following."""
+        rows, starts, dropped = feed
+        bottom = max(len(rows) - n, 0)
+        top = None
+        if self._feed_top is not None:
+            line, sub = self._feed_top
+            i = line - dropped
+            if i < 0:
+                top = 0  # the anchored line was evicted: stay at the oldest one left
+            elif i < len(starts):
+                end = starts[i + 1] if i + 1 < len(starts) else len(rows)
+                top = starts[i] + min(sub, max(end - starts[i] - 1, 0))
+        if top is None or top >= bottom:
             self._feed_top = None
-        return bottom if self._feed_top is None else max(self._feed_top, 0)
+            return bottom
+        return top
 
     def _feed(self, cols):
-        """The feed as screen rows: long lines wrap to the pane, ⏺ blocks keep their two-space indent."""
-        out = []
-        for ln in self.detail.feed_lines(self.color):
-            lead = runs_render.strip(ln)[:2]
-            out += runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else "")
-        return out
+        """(rows, starts, dropped): the feed as screen rows (long lines wrap to the pane, ⏺ blocks keep their
+        two-space indent), the first row of each feed line, and how many lines were evicted before the first.
+        Scroll anchors use absolute line numbers (dropped + index), so evictions and resizes keep the view's place."""
+        dropped, lines = self.detail.feed(self.color)
+        rows: list = []
+        starts = []
+        for ln in lines:
+            starts.append(len(rows))
+            rows += _wrap_feed_line(ln, cols)
+        return rows, starts, dropped
 
     def _scroll_feed(self, delta):
-        total = len(self._feed(self.size()[0]))
+        feed = self._feed(self.size()[0])
+        rows, starts, dropped = feed
         n = self._feed_rows()
         was = self._feed_top
-        top = self._feed_view(total, n) + delta
-        self._feed_top = max(top, 0)
-        self._feed_view(total, n)  # at or past the bottom: follow again
+        top = max(self._feed_view(feed, n) + delta, 0)
+        i = max(bisect.bisect_right(starts, top) - 1, 0)
+        self._feed_top = (dropped + i, top - starts[i]) if starts else None
+        self._feed_view(feed, n)  # at or past the bottom: follow again
         if was is None and self._feed_top is not None:
-            self._feed_base = total
+            self._feed_base = dropped + len(starts)
+
+    def _new_rows(self, feed):
+        """Rows of the lines that arrived since scrolling started, at the current width."""
+        rows, starts, dropped = feed
+        i = max(self._feed_base - dropped, 0)
+        return len(rows) - starts[i] if i < len(starts) else 0
 
     def _step(self, delta):
         vis = self.model.visible()
@@ -478,20 +510,20 @@ class App:
         box, cur = self._input_box(d, cols, now, o)
         feed = self._feed(cols)
         n = self._feed_rows(cols, rows, box)
-        top = self._feed_view(len(feed), n)
-        body = feed[top:top + n]
+        top = self._feed_view(feed, n)
+        body = feed[0][top:top + n]
         clip = runs_render.clip
-        out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, len(feed), o), cols),
+        out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, feed, o), cols),
                *[clip(s, cols) for s in body], *[""] * (n - len(body))]  # clip still guards a cell wider than cols
         top = len(out)
         out += [clip(s, cols) for s in (*box, runs_render.hints(DETAIL_HINTS, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
-    def _feed_rule(self, cols, total, o):
+    def _feed_rule(self, cols, feed, o):
         """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""
         if self._feed_top is None:
             return "─" * cols
-        new = max(total - self._feed_base, 0)
+        new = self._new_rows(feed)
         tag = f"↓ {new} new · End to follow" if new else "↑ scrolled · End to follow"
         if o.get("ascii"):
             tag = runs_render._ascii(tag)

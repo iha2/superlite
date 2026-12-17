@@ -794,7 +794,7 @@ def test_download_with_nothing_saved_says_so(fake, tmp_path, clock):
 def scrolled(fake, tmp_path, clock, count=100):
     a = opened(fake, tmp_path, clock, "swarm-lint")
     feed = [f"line {i}" for i in range(count)]
-    a.detail.feed_lines = lambda color=False: list(feed)
+    a.detail.feed = lambda color=False: (0, list(feed))
     return a, feed
 
 
@@ -875,7 +875,7 @@ def test_feed_scroll_resets_on_run_switch_and_reopen(fake, tmp_path, clock):
     assert a._feed_top is not None
     a.key("]")
     assert a._feed_top is None and "End to follow" not in a.screen()[1]
-    a.detail.feed_lines = lambda color=False: list(feed)
+    a.detail.feed = lambda color=False: (0, list(feed))
     a.key("pgup")
     a.key("esc")
     a.key("enter")
@@ -905,7 +905,7 @@ def test_detail_hints_and_help_mention_scrolling(fake, tmp_path, clock):
 def test_long_feed_lines_wrap_to_the_pane(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint", 40, 30)
     long = "⏺ " + " ".join(f"word{i}" for i in range(30))
-    a.detail.feed_lines = lambda color=False: ["first", long, "last"]
+    a.detail.feed = lambda color=False: (0, ["first", long, "last"])
     rows = body(a)
     assert rows[0] == "first" and rows[-1] == "last"
     mid = rows[1:-1]
@@ -917,10 +917,60 @@ def test_long_feed_lines_wrap_to_the_pane(fake, tmp_path, clock):
 def test_scroll_and_new_count_use_wrapped_rows(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint", 40, 30)
     feed = [f"line {i}" for i in range(60)]
-    a.detail.feed_lines = lambda color=False: list(feed)
+    a.detail.feed = lambda color=False: (0, list(feed))
     a.key("up")
     before = body(a)
     feed.append("x" * 100)  # one feed line, three rows at 40 columns
     assert body(a) == before and "↓ 3 new" in a.screen()[1]
     a.key("end")
     assert body(a)[-3:] == ["x" * 40, "x" * 40, "x" * 20]
+
+
+def test_evicted_lines_keep_the_scrolled_view_and_the_new_count(fake, tmp_path, clock):
+    # at the event cap each arrival evicts the oldest line: the view must not slide and N must still grow
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    st = {"dropped": 0, "feed": [f"line {i}" for i in range(100)]}
+    a.detail.feed = lambda color=False: (st["dropped"], list(st["feed"]))
+    a.key("pgup")
+    before = body(a)
+    for i in range(100, 105):
+        st["feed"] = st["feed"][1:] + [f"line {i}"]
+        st["dropped"] += 1
+    assert body(a) == before and "↓ 5 new" in a.screen()[1]
+
+
+def test_evicted_anchor_line_stays_at_the_oldest_line(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    st = {"dropped": 0, "feed": [f"line {i}" for i in range(100)]}
+    a.detail.feed = lambda color=False: (st["dropped"], list(st["feed"]))
+    a.key("home")
+    st["feed"], st["dropped"] = st["feed"][10:] + [f"x{i}" for i in range(10)], 10
+    assert body(a)[0] == "line 10" and "↓ 10 new" in a.screen()[1]
+
+
+def test_resize_keeps_the_scrolled_line_and_invents_no_new_rows(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint", 100, 30)
+    feed = [f"{i:02d} " + "y" * 87 for i in range(60)]
+    a.detail.feed = lambda color=False: (0, list(feed))
+    a.key("pgup")
+    first = body(a)[0]
+    a.size = lambda: (45, 30)
+    scr = a.screen()
+    assert "new" not in scr[1] and "End to follow" in scr[1]
+    assert body(a)[0][:2] == first[:2]  # the same source line is on top
+    a.size = lambda: (100, 30)
+    feed.append("z" * 10)
+    assert "↓ 1 new" in a.screen()[1]
+
+
+def test_redraw_does_not_rewrap_seen_lines(fake, tmp_path, clock, monkeypatch):
+    a, feed = scrolled(fake, tmp_path, clock)
+    a.screen()
+    calls = []
+    real = runs_app.runs_render.wrap
+    monkeypatch.setattr(runs_app.runs_render, "wrap", lambda *x, **k: calls.append(x) or real(*x, **k))
+    a.screen()
+    assert calls == []
+    feed.append("fresh")
+    a.screen()
+    assert [c[0] for c in calls] == ["fresh"]

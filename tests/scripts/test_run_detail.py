@@ -96,6 +96,16 @@ def test_failed_change_at_a_plan_gate_keeps_the_approve_box():
     assert d.mode() == "approve"
 
 
+def test_eviction_counts_the_dropped_feed_lines(monkeypatch):
+    import run_detail
+    monkeypatch.setattr(run_detail, "MAX_EVENTS", 3)
+    d, _ = det()
+    for i in range(5):
+        d.on_event({"id": 100 + i, "kind": "text", "data": {"text": f"m{i}\nsecond"}})
+    dropped, lines = d.feed()
+    assert dropped == 4 and lines[0] == "⏺ m2" and len(lines) == 6
+
+
 def test_cancel_asks():
     d, p = det(name="swarm-lint")
     msg = d.submit("/cancel")
