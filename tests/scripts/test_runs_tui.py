@@ -359,6 +359,13 @@ def test_key_names():
     assert app.seen == ["enter", "esc", "backspace", "f1", "pgup", "pgdn", "left", " ", "[", "q"]
 
 
+def test_tab_key_names():
+    app = App(keys={"q": "quit"})
+    r = rt(app=app, chunks=[b"\t", b"\x1b[Z", b"q"])
+    r.run()
+    assert app.seen == ["tab", "shift-tab", "q"]
+
+
 def test_home_end_key_names():
     app = App(keys={"q": "quit"})
     raw = [b"\x1b[H", b"\x1b[1~", b"\x1bOH", b"\x1b[F", b"\x1b[4~", b"\x1bOF", b"q"]

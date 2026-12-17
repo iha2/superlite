@@ -6,6 +6,8 @@ joined with `, `, an optional note after a blank line.
 """
 from __future__ import annotations
 
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -16,6 +18,8 @@ if _HERE not in sys.path:
 from terminal_text import clean  # noqa: E402
 
 LETTERS = "abcd"
+# the fenced block an agent message carries the questions in; unclosed runs to the end
+_BLOCK = re.compile(r"```superlite-questions[^\n]*(?:\n(.*?))?(?:\n```[^\n]*|\Z)", re.S)
 
 
 def parse_questions(raw) -> list[dict]:
@@ -42,6 +46,22 @@ def parse_questions(raw) -> list[dict]:
         out.append({"header": clean(q.get("header") or ""), "question": clean(q.get("question") or ""),
                     "multi": q.get("multi") is True, "options": options, "recommended": rec if ok else None})
     return out
+
+
+def strip_question_block(text: str) -> str:
+    """An agent message with its ```superlite-questions block swapped for `(N questions — answer below)`: the
+    question event and the picker show the questions, so the raw JSON never reaches the feed."""
+    def placeholder(m):
+        try:
+            raw = json.loads(m.group(1) or "")
+        except ValueError:
+            raw = None
+        if isinstance(raw, dict):
+            raw = raw.get("questions")
+        n = len(raw) if isinstance(raw, list) and raw else 0
+        what = f"{n} question{'s' if n != 1 else ''}" if n else "questions"
+        return f"({what} \u2014 answer below)"
+    return _BLOCK.sub(placeholder, text)
 
 
 def answer_text(questions: list[dict], answers: list[list[str]], note: str = "") -> str:

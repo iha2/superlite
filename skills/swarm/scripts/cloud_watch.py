@@ -26,7 +26,8 @@ import agent_screen  # noqa: E402
 import line_editor  # noqa: E402
 import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
-from cloud_questions import LETTERS, answer_text, expand_shorthand, parse_questions, question_lines  # noqa: E402,F401
+from cloud_questions import (LETTERS, answer_text, expand_shorthand, parse_questions,  # noqa: E402,F401
+                             question_lines, strip_question_block)
 
 PLAN_MARKER = "Reply approve to start"
 ANSWERED = ("question", "plan")  # waits a typed line answers (respond) rather than nudges
@@ -72,7 +73,7 @@ def render(event: dict, color: bool | None = None) -> str | None:
     d = d if isinstance(d, dict) else {}
     kind = event.get("kind")
     if kind == "text":
-        text = clean(d.get("text"), keep_newlines=True).strip("\n")
+        text = strip_question_block(clean(d.get("text"), keep_newlines=True)).strip("\n")
         if not text.strip():
             return None
         lines = _block(text)

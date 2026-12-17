@@ -1015,6 +1015,36 @@ def test_picker_from_a_live_question_event(fake, tmp_path, clock):
     assert any("1a  All repos" in ln for ln in a.screen())  # the feed lists the options too
 
 
+def test_picker_tabs_flip_between_questions(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    rows, _ = box(a.screen())
+    assert "Scope" in rows[1] and "Charts" in rows[1] and "Submit" in rows[1]
+    a.key("tab")
+    assert "Which charts?" in "\n".join(box(a.screen())[0])
+    a.key("right")
+    t = "\n".join(box(a.screen())[0])
+    assert "(unanswered)" in t and a.picker.stage == "submit"
+    a.key("enter")  # blocked: nothing answered
+    assert responds(fake) == [] and "answer Scope, Charts first" in "\n".join(box(a.screen())[0])
+    for k in ("shift-tab", " ", "left", "enter"):
+        a.key(k)
+    assert a.picker.stage == "submit"
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "1. Scope: All repos\n2. Charts: Trend")]
+
+
+def test_open_picker_feed_hides_the_raw_questions_block(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    ref = a.detail.ref
+    block = "```superlite-questions\n" + json.dumps(PICK_QS) + "\n```"
+    a.event({"id": 899, "kind": "text", "data": {"ref": ref, "text": "Two things first.\n" + block}})
+    a.event({"id": 900, "kind": "question", "data": {"ref": ref, "text": "Two things first.", "questions": PICK_QS}})
+    a.event({"id": 901, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
+    scr = "\n".join(a.screen())
+    assert "superlite-questions" not in scr and '"header"' not in scr
+    assert "(2 questions — answer below)" in scr
+
+
 def test_no_questions_keeps_the_plain_answer_box(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "migrate-db-index")
     rows, _ = box(a.screen())
@@ -1055,7 +1085,7 @@ def test_picker_shows_on_a_short_terminal(fake, tmp_path, clock):
 
 def test_help_mentions_the_picker():
     t = "\n".join(plan_view.help_lines(100, {}))
-    assert "space" in t and "Other" in t
+    assert "space" in t and "Other" in t and "Tab" in t and "Submit" in t
 
 
 def test_evicted_lines_keep_the_scrolled_view_and_the_new_count(fake, tmp_path, clock):
