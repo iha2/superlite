@@ -488,6 +488,18 @@ def test_plan_wait_typed_line_is_an_answer():
     assert cloud_watch.handle_input(c, "login_fix", "more", s) == "nudge"
 
 
+def test_plan_wait_409_becomes_nudge():
+    c = mock.Mock()
+    c.respond.side_effect = _err("login_fix: respond needs waiting, task is running", 409)
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+    said = []
+    assert cloud_watch.handle_input(c, "login_fix", "split task 3", s, say=said.append) == "nudge"
+    c.nudge.assert_called_once_with("login_fix", "split task 3")
+    assert any("sent as a nudge" in m for m in said)
+    assert s.get() is None  # the server moved on: the wait is not reopened
+
+
 def test_plan_wait_approve_unchanged():
     c = mock.Mock()
     s = cloud_watch.WatchState()

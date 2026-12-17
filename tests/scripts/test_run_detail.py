@@ -96,6 +96,22 @@ def test_failed_change_at_a_plan_gate_keeps_the_approve_box():
     assert d.mode() == "approve"
 
 
+def test_change_at_a_plan_gate_the_run_left_says_it_went_as_a_nudge():
+    # the server no longer waits (409): the text goes as a nudge and the box says so, since a parked run's nudges wait
+    d, p = det("waiting", "plan")
+    real = p.respond
+
+    def respond(ref, text):
+        p.calls.append(("respond", ref, text))
+        raise err(409, "respond needs waiting, task is running")
+    p.respond = respond
+    msg = d.submit("split task 3")
+    assert "nudge" in msg and msg.startswith("→")
+    assert p.calls == [("respond", "r1", "split task 3"), ("nudge", "r1", "split task 3")]
+    assert d.state.get() is None  # the wait is not reopened
+    p.respond = real
+
+
 def test_eviction_counts_the_dropped_feed_lines(monkeypatch):
     import run_detail
     monkeypatch.setattr(run_detail, "MAX_EVENTS", 3)

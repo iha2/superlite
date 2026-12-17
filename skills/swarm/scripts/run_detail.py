@@ -259,7 +259,7 @@ class Detail:
         if res == "respond":
             return "→ sent as a change" if on == "plan" else "→ answered"
         if res == "nudge":
-            return "→ sent"
+            return f"→ {said}" if said else "→ sent"  # a 409 says why it went as a nudge
         if res == "hold":
             return said or "· answer held until the run waits for it"
         if said == LOGIN_EXPIRED:
