@@ -13,12 +13,15 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import md_render  # noqa: E402
 import runs_render  # noqa: E402
 
 
 @functools.lru_cache(maxsize=8192)
 def wrap_line(ln: str, cols: int) -> tuple:
     """One feed line wrapped to cols, cached: a redraw re-wraps only lines it has not seen at this width."""
+    if isinstance(ln, md_render.Doc):
+        return ln.rows(cols)  # a markdown message: its rendered rows at this width
     lead = runs_render.strip(ln)[:2]
     return tuple(runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else ""))
 

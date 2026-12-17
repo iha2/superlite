@@ -71,7 +71,7 @@ def _status(to):
 
 def test_render_question():
     assert R(_q()) == "? " + Q
-    assert R({"kind": "question", "data": {"text": "a\nb"}}) == "? a b"
+    assert R({"kind": "question", "data": {"text": "a\nb"}}) == "? a\n  b"  # markdown keeps the message's lines
     assert R({"kind": "question", "data": {}}) is None
 
 

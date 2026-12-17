@@ -33,8 +33,7 @@ def _ev_lines(ev: dict, color: bool) -> list:
     """The feed lines one event shows; a colour change never changes how many."""
     if ev.get("kind") == "_note":
         return [ev["data"]["text"]]
-    s = cloud_watch.render(ev, color=color)
-    return s.split("\n") if s else []
+    return cloud_watch.render_feed(ev, color=color) or []  # a markdown message is one md_render.Doc line
 
 
 class Detail:

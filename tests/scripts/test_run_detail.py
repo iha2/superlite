@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" 
 
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
+import feed_scroll  # noqa: E402
 from run_detail import Detail  # noqa: E402
 
 
@@ -118,8 +119,9 @@ def test_eviction_counts_the_dropped_feed_lines(monkeypatch):
     d, _ = det()
     for i in range(5):
         d.on_event({"id": 100 + i, "kind": "text", "data": {"text": f"m{i}\nsecond"}})
-    dropped, lines = d.feed()
-    assert dropped == 4 and lines[0] == "⏺ m2" and len(lines) == 6
+    dropped, lines = d.feed()  # a markdown message is one feed line, wrapped to rows by feed_scroll
+    assert dropped == 2 and str(lines[0]) == "⏺ m2\n  second" and len(lines) == 3
+    assert feed_scroll.build(dropped, lines, 80)[0][:2] == ["⏺ m2", "  second"]
 
 
 def test_cancel_asks():
@@ -204,7 +206,7 @@ def test_feed_render():
     d.start()
     d.on_event({"id": 3, "kind": "nudge", "data": {"text": "go"}})
     lines = d.feed_lines()
-    assert lines[0] == "⏺ hello" and lines[1] == "  world"
+    assert feed_scroll.build(0, lines, 80)[0][:2] == ["⏺ hello", "  world"]
     assert "⏺ Read(a.py)" in lines
     assert lines[-1] == "» nudge: go"
     assert not any("\x1b" in ln for ln in lines)

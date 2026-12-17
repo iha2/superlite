@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import math
-import os
 import queue
 import shutil
 import signal
@@ -29,102 +28,10 @@ import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
 from cloud_questions import (LETTERS, answer_text, expand_shorthand, parse_questions,  # noqa: E402,F401
                              question_lines, strip_question_block)
+from event_render import TERMINAL, render, render_feed, use_color  # noqa: E402,F401
 
 PLAN_MARKER = "Reply approve to start"
 ANSWERED = ("question", "plan")  # waits a typed line answers (respond) rather than nudges
-TERMINAL = {"done", "failed", "cancelled"}
-
-
-def use_color(stream=None) -> bool:
-    stream = stream if stream is not None else sys.stdout
-    try:
-        tty = bool(stream.isatty())
-    except (AttributeError, ValueError):
-        tty = False
-    return tty and not os.environ.get("NO_COLOR")
-
-
-_STYLES = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "dim_italic": "2;3"}
-
-
-def _sty(text: str, style: str, color: bool) -> str:
-    """Wrap already-cleaned text in ANSI, per line so multi-line output stays styled."""
-    if not color or not text:
-        return text
-    code = _STYLES[style]
-    return "\n".join(f"\x1b[{code}m{ln}\x1b[0m" if ln else ln for ln in text.split("\n"))
-
-
-def _status_line(d: dict) -> str:
-    line = f"{clean(d.get('run', ''))} {clean(d.get('to', ''))}".strip()
-    if d.get("result"):
-        line += f": {clean(d['result'])}"
-    return line
-
-
-def _block(text: str) -> list[str]:
-    return text.split("\n")
-
-
-def render(event: dict, color: bool | None = None) -> str | None:
-    if not isinstance(event, dict):
-        return None
-    color = use_color() if color is None else color
-    d = event.get("data")
-    d = d if isinstance(d, dict) else {}
-    kind = event.get("kind")
-    if kind == "text":
-        text = strip_question_block(clean(d.get("text"), keep_newlines=True)).strip("\n")
-        if not text.strip():
-            return None
-        lines = _block(text)
-        return "\n".join([f"\u23fa {lines[0]}"] + [f"  {ln}" for ln in lines[1:]])
-    if kind == "thinking":
-        text = clean(d.get("text"), keep_newlines=True).strip("\n")
-        head = _sty("\u273b Thinking\u2026", "dim_italic", color)
-        if not text.strip():
-            return head
-        return head + "\n" + _sty("\n".join(f"  {ln}" for ln in _block(text)), "dim_italic", color)
-    if kind == "tool":
-        tool = clean(d.get("tool"))
-        if not tool:
-            return None
-        target = clean(d.get("target"))
-        tail = f"({target})" if target else ""
-        return "\u23fa " + _sty(tool, "bold", color) + tail
-    if kind == "file":
-        path = clean(d.get("path"))
-        return _sty(f"  \u23bf  {path}", "dim", color) if path else None
-    if kind == "nudge":
-        text = clean(d.get("text"))
-        if not text:
-            return None
-        by = clean(d.get("by")) if d.get("by") else ""
-        return _sty(f"\u00bb nudge from {by}: {text}" if by else f"\u00bb nudge: {text}", "yellow", color)
-    if kind == "rename":
-        return f"renamed {clean(d.get('from'))} to {clean(d.get('to'))}: {clean(d.get('why'))}"
-    if kind == "given":
-        line = f"{clean(d.get('name'))} given to {clean(d.get('to'))}"
-        email = d.get("to_email") or d.get("email")
-        if email:
-            line += f" ({clean(email)})"
-        return line
-    if kind == "status":
-        line = _status_line(d)
-        to = d.get("to")
-        if to == "done":
-            return _sty(f"\u2713 {line}", "green", color)
-        if to in TERMINAL:
-            return _sty(f"\u2717 {line}", "red", color)
-        return _sty(f"\u00b7 {line}", "dim", color)
-    if kind == "question":  # echo: the text event already showed this message (reply_echo)
-        txt, qs = clean(d.get("text")), parse_questions(d.get("questions"))
-        head = reply_echo.marker(qs) if event.get("echo") else (f"? {txt}" if txt else "?" if qs else None)
-        return "\n".join([head, *(question_lines(qs, lambda t: _sty(t, "dim", color)) if qs else [])]) if head else None
-    if kind == "result":
-        txt = clean(strip_question_block(str(d.get("result") or d.get("text") or ""))).strip()
-        return _sty(f"\u2713 result: {txt}", "green", color) if txt and not event.get("echo") else None
-    return None
 
 
 class WatchState:
@@ -425,7 +332,7 @@ def _feed_event(ev, model, mlock, screen, color, offset=None, echoes=None) -> No
             at = _event_time(ev, offset)
             line = model.apply(flat, time.monotonic() if at is None else at, color)
     else:
-        line = render(echoes.mark(ev) if echoes is not None else ev, color)
+        line = render(echoes.mark(ev) if echoes is not None else ev, color, _cols(screen))
     if line:
         screen.feed(line)
     if _is_terminal(ev):
@@ -433,6 +340,14 @@ def _feed_event(ev, model, mlock, screen, color, offset=None, echoes=None) -> No
             at = _event_time(ev, offset)
             model.finish_all(time.monotonic() if at is None else at)
         screen.redraw(time.monotonic())
+
+
+def _cols(screen):
+    """The screen's width for laying out markdown, or None (the terminal's) when it cannot say."""
+    try:
+        return max(int(screen.size()[0]), 1)
+    except (AttributeError, TypeError, ValueError, IndexError):
+        return None
 
 
 def _replay(ev, model, mlock, color, offset=None):

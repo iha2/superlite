@@ -57,7 +57,7 @@ def test_plain_question_without_structured_questions_shows_a_waiting_marker():
 def test_question_and_result_without_a_prior_text_show_the_full_text_once_each():
     evs = turn_end(with_block=False)[1:]
     lines = shown(evs)
-    assert lines[0] == "? " + " ".join(MSG.split())
+    assert lines[:4] == ["? Two things before I start:", "", "  - which repos", "  - which charts"]  # markdown
     assert any(ln.startswith("\u2713 result: Two things") for ln in lines)
 
 

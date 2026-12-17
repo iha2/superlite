@@ -9,6 +9,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import md_render  # noqa: E402
 import state  # noqa: E402
 from terminal_text import clean  # noqa: E402
 from cloud_client import PROVIDER_ERRORS, CloudError  # noqa: E402
@@ -104,13 +105,16 @@ def innomd_cmd(path):
 
 
 class Reader:
+    """Scrolls a plan rendered as markdown (md_render) at the pane width."""
+
     def __init__(self, markdown, rows):
-        self.src = clean(markdown or "", keep_newlines=True).split("\n") if markdown else []
+        self.src = clean(markdown or "", keep_newlines=True) if markdown else ""
         self.rows = max(int(rows), 0)
         self.off = 0
+        self._n = len(self.src.split("\n")) if self.src else 0  # rendered rows at the last width drawn
 
     def _max(self):
-        return max(len(self.src) - self.rows, 0)
+        return max(self._n - self.rows, 0)
 
     def _set(self, v):
         self.off = min(max(v, 0), self._max())
@@ -132,23 +136,10 @@ class Reader:
         return 100 if m == 0 else round(self.off * 100 / m)
 
     def lines(self, cols, color):
-        fence = False
-        for l in self.src[: self.off]:
-            if l.lstrip().startswith("```"):
-                fence = not fence
-        out = []
-        for l in self.src[self.off: self.off + self.rows]:
-            is_fence = l.lstrip().startswith("```")
-            dim = is_fence or fence
-            if is_fence:
-                fence = not fence
-            t = _fit(l, cols)
-            if color and dim:
-                t = DIM + t + OFF
-            elif color and not fence and l.startswith("#"):
-                t = BOLD + t + OFF
-            out.append(t)
-        return out
+        body = md_render.render(self.src, max(cols, 1), bool(color)) if self.src else ()
+        self._n = len(body)
+        self._set(self.off)
+        return list(body[self.off: self.off + self.rows])
 
 
 def _size(n):
