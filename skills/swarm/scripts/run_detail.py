@@ -28,6 +28,14 @@ MODES = {"nudge": ("nudge", "type a nudge and press ⏎"), "answer": ("answer", 
          "approve": ("approve?", "/approve or type a change"), "ended": ("run ended", "")}
 
 
+def _ev_lines(ev: dict, color: bool) -> list:
+    """The feed lines one event shows; a colour change never changes how many."""
+    if ev.get("kind") == "_note":
+        return [ev["data"]["text"]]
+    s = cloud_watch.render(ev, color=color)
+    return s.split("\n") if s else []
+
+
 class Detail:
     def __init__(self, provider, run: dict):
         self.p = provider
@@ -42,6 +50,7 @@ class Detail:
         self._done = threading.Event()
         self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
+        self.dropped = 0  # feed lines evicted from the front, so a scrolled view can keep its place
 
     # -- data ---------------------------------------------------------
     def start(self) -> None:
@@ -118,6 +127,7 @@ class Detail:
             if len(self._events) > MAX_EVENTS:
                 for old in self._events[:-MAX_EVENTS]:
                     self._ids.discard(old.get("id"))
+                    self.dropped += len(_ev_lines(old, False))
                 del self._events[:-MAX_EVENTS]
         return True
 
@@ -173,18 +183,17 @@ class Detail:
     def ended(self) -> bool:
         return self.run.get("status") in cloud_watch.TERMINAL
 
-    def feed_lines(self, color: bool = False) -> list:
+    def feed(self, color: bool = False) -> tuple:
+        """(dropped, lines): the feed lines and how many lines were evicted before the first, read together."""
         with self._lock:
-            evs = list(self._events)
+            evs, dropped = list(self._events), self.dropped
         out: list[str] = []
         for ev in evs:
-            if ev.get("kind") == "_note":
-                out.append(ev["data"]["text"])
-                continue
-            s = cloud_watch.render(ev, color=color)
-            if s:
-                out.extend(s.split("\n"))
-        return out
+            out.extend(_ev_lines(ev, color))
+        return dropped, out
+
+    def feed_lines(self, color: bool = False) -> list:
+        return self.feed(color)[1]
 
     # -- input --------------------------------------------------------
     def _wait(self) -> str | None:
@@ -250,7 +259,7 @@ class Detail:
         if res == "respond":
             return "→ sent as a change" if on == "plan" else "→ answered"
         if res == "nudge":
-            return "→ sent"
+            return f"→ {said}" if said else "→ sent"  # a 409 says why it went as a nudge
         if res == "hold":
             return said or "· answer held until the run waits for it"
         if said == LOGIN_EXPIRED:

@@ -22,6 +22,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import cloud_client  # noqa: E402
+import feed_scroll  # noqa: E402
 import line_editor  # noqa: E402
 import plan_view  # noqa: E402
 import question_picker  # noqa: E402
@@ -63,10 +64,10 @@ class App:
         self._plan_run: dict = {}
         self.detail = None
         self.editor = line_editor.LineEditor()
-        self._feed_top = None  # first feed line on screen while scrolled up; None follows the newest lines
+        self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
         self.picker = None  # question_picker.Picker while a question wait with structured questions is open
         self._dismissed = None  # the questions esc (or a sent answer) set aside: no picker again for them
-        self._feed_base = 0  # feed length when following stopped: lines past it are new
+        self._feed_base = 0  # absolute feed line count when following stopped: lines from it on are new
         self._confirm = False
         self._flash = ("", 0.0)
         self._ask = ""
@@ -307,31 +308,27 @@ class App:
             box = self._input_box(self.detail, cols, self.clock(), self._opts(self.clock()))[0]
         return max(rows - 3 - len(box), 1)
 
-    def _feed_view(self, total, n):
-        """First feed line on screen. Following shows the newest n; scrolled up keeps its line, clamped. Reaching the
-        bottom resumes following."""
-        bottom = max(total - n, 0)
-        if self._feed_top is not None and self._feed_top >= bottom:
-            self._feed_top = None
-        return bottom if self._feed_top is None else max(self._feed_top, 0)
+    def _feed_view(self, feed, n):
+        """First feed row on screen (feed_scroll.view); reaching the bottom resumes following."""
+        top, self._feed_top = feed_scroll.view(self._feed_top, feed, n)
+        return top
 
     def _feed(self, cols):
-        """The feed as screen rows: long lines wrap to the pane, ⏺ blocks keep their two-space indent."""
-        out = []
-        for ln in self.detail.feed_lines(self.color):
-            lead = runs_render.strip(ln)[:2]
-            out += runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else "")
-        return out
+        """(rows, starts, dropped) for the detail feed at cols (feed_scroll.build)."""
+        return feed_scroll.build(*self.detail.feed(self.color), cols)
 
     def _scroll_feed(self, delta):
-        total = len(self._feed(self.size()[0]))
+        feed = self._feed(self.size()[0])
         n = self._feed_rows()
         was = self._feed_top
-        top = self._feed_view(total, n) + delta
-        self._feed_top = max(top, 0)
-        self._feed_view(total, n)  # at or past the bottom: follow again
+        self._feed_top = feed_scroll.anchor_at(max(self._feed_view(feed, n) + delta, 0), feed)
+        self._feed_view(feed, n)  # at or past the bottom: follow again
         if was is None and self._feed_top is not None:
-            self._feed_base = total
+            self._feed_base = feed[2] + len(feed[1])
+
+    def _new_rows(self, feed):
+        """Rows of the lines that arrived since scrolling started, at the current width."""
+        return feed_scroll.new_rows(feed, self._feed_base)
 
     def _step(self, delta):
         vis = self.model.visible()
@@ -512,21 +509,21 @@ class App:
         box, cur = self._input_box(d, cols, now, o)
         feed = self._feed(cols)
         n = self._feed_rows(cols, rows, box)
-        top = self._feed_view(len(feed), n)
-        body = feed[top:top + n]
+        top = self._feed_view(feed, n)
+        body = feed[0][top:top + n]
         clip = runs_render.clip
-        out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, len(feed), o), cols),
+        out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, feed, o), cols),
                *[clip(s, cols) for s in body], *[""] * (n - len(body))]  # clip still guards a cell wider than cols
         top = len(out)
         hints = self.picker.hints() if self.picker is not None else DETAIL_HINTS
         out += [clip(s, cols) for s in (*box, runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
-    def _feed_rule(self, cols, total, o):
+    def _feed_rule(self, cols, feed, o):
         """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""
         if self._feed_top is None:
             return "─" * cols
-        new = max(total - self._feed_base, 0)
+        new = self._new_rows(feed)
         tag = f"↓ {new} new · End to follow" if new else "↑ scrolled · End to follow"
         if o.get("ascii"):
             tag = runs_render._ascii(tag)
