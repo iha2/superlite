@@ -82,7 +82,7 @@ def test_acceptance_flow(fake, tmp_path, clock):
         a.key(ch)
     a.key("enter")
     assert ("nudge", "me/tick-run-1", "hello") in fake.calls
-    assert "→ sent" in text(a)
+    assert "→ queued" in text(a)
     a.key("esc")
     assert a.view == "list"
     assert a.model.selected()["ref"] == "me/tick-run-1"
@@ -630,7 +630,7 @@ def test_send_flashes_green_and_errors_red_for_three_seconds(fake, tmp_path, clo
     for ch in "go":
         a.key(ch)
     a.key("enter")
-    assert "\x1b[32m→ sent" in "\n".join(a.screen())
+    assert "\x1b[32m→ queued" in "\n".join(a.screen())
     a.detail._send = lambda line: (None, "✗ server down")
     a.key("x")
     a.key("enter")

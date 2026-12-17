@@ -85,3 +85,12 @@ def test_ascii_and_color():
     assert out == ["  - T1 seed - implementer - 1s", "  + T1 seed - implementer - 0s"]
     col = s.lines(items, T0 + 1, {"color": True, "spin": 0})
     assert "\x1b[" in col[0]
+
+
+def test_tools_counted_from_tagged_tool_events():
+    """Without a server tool count, the agent's own tool events (tagged `agent`) are counted."""
+    t = tool(2, "Bash", T0 + 1)
+    evs = [ag(1, "a", "start", T0), {**t, "data": {**t["data"], "agent": "a"}},
+           {**t, "id": 3, "data": {**t["data"], "agent": "a"}}, tool(4, "Read", T0 + 2)]
+    (a,) = s.agents(evs)
+    assert a["tools"] == 2

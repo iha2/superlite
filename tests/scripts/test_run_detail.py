@@ -35,6 +35,7 @@ class Prov:
 
     def nudge(self, ref, text):
         self._do("nudge", ref, text)
+        return getattr(self, "nudge_status", None)
 
     def respond(self, ref, text):
         self._do("respond", ref, text)
@@ -67,8 +68,16 @@ def test_prompt_kinds():
 
 def test_nudge():
     d, p = det()
-    assert d.submit("hurry up") == "→ sent"
+    assert d.submit("hurry up") == "→ queued · delivers when the agent next reads input"
     assert p.calls == [("nudge", "r1", "hurry up")]
+
+
+def test_nudge_status_from_the_server():
+    d, p = det()
+    p.nudge_status = "delivered"
+    assert d.submit("hurry up") == "→ delivered"
+    p.nudge_status = "unsupported"
+    assert d.submit("again") == "✗ not delivered: this agent takes no nudges"
 
 
 def test_answer():
@@ -187,7 +196,7 @@ def test_handle_input_is_the_router(monkeypatch):
 
     monkeypatch.setattr(cloud_watch, "handle_input", spy)
     d, p = det()
-    assert d.submit("hello") == "→ sent"
+    assert d.submit("hello").startswith("→ queued")
     assert seen[0][:3] == (p, "r1", "hello")
     assert isinstance(seen[0][3], cloud_watch.WatchState)
     assert p.calls == []  # the spy replaced the sending

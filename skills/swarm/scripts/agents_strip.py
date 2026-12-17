@@ -63,6 +63,13 @@ def agents(events, ended: bool = False) -> list:
         a["background"] = a["background"] or d.get("background") is True
         if d.get("state") in _MARK and a["state"] == "running":
             a["state"], a["end"] = d["state"], t
+    if found:  # an older server sends no tool count: count each agent's own (tagged) tool events instead
+        own: dict = {}
+        for ev in events:
+            if isinstance(ev, dict) and ev.get("kind") == "tool" and _data(ev).get("agent") in found:
+                own[_data(ev)["agent"]] = own.get(_data(ev)["agent"], 0) + 1
+        for i, c in own.items():
+            found[i]["tools"] = max(found[i]["tools"], c)
     out = list(found.values()) if found else _from_tools(events)
     return [a for a in out if not (ended and a["state"] == "running")]
 

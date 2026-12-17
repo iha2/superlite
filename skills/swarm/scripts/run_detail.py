@@ -272,7 +272,16 @@ class Detail:
         if res == "respond":
             return "→ sent as a change" if on == "plan" else "→ answered"
         if res == "nudge":
-            return f"→ {said}" if said else "→ sent"  # a 409 says why it went as a nudge
+            if said:
+                return f"→ {said}"  # a 409 says why it went as a nudge
+            st = getattr(self.state, "nudge_status", None)
+            if st == "delivered":
+                return "→ delivered"
+            if st == "unsupported":
+                return "✗ not delivered: this agent takes no nudges"
+            # The server queues it; the worker hands it over when the agent next reads input (the feed then
+            # shows it as a nudge event).
+            return "→ queued · delivers when the agent next reads input"
         if res == "hold":
             return said or "· answer held until the run waits for it"
         if said == LOGIN_EXPIRED:

@@ -48,6 +48,7 @@ class WatchState:
         self.spent: str | None = None  # the wait the last answer used up, reopened if that answer fails
         self.questions: list[dict] = []  # the question wait's structured questions (parse_questions), or []
         self._spent_qs: list[dict] = []
+        self.nudge_status: str | None = None  # the server's word on the last nudge sent ("queued", ...)
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
@@ -175,7 +176,7 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None, s
     if action == "respond":
         return _answer(client, ref, text, state, say)
     if action == "nudge":
-        client.nudge(ref, text)
+        state.nudge_status = client.nudge(ref, text)
     else:
         say("\u00b7 answer held until the run waits for it")
     return action

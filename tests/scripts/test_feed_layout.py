@@ -111,3 +111,31 @@ def test_watch_flow_hides_a_repeated_reply():
     f = feed_layout.Flow()
     f.render(txt(1, "pick one"), False, 40)
     assert f.render({"id": 2, "kind": "result", "data": {"text": "pick one"}}, False, 40) is None
+
+
+def sub(ev, agent="toolu_A"):
+    return {**ev, "data": {**ev["data"], "agent": agent}}
+
+
+def agent_ev(i, aid="toolu_A", task="T1 seed"):
+    return {"id": i, "kind": "agent", "data": {"id": aid, "state": "start", "task": task, "type": "implementer"}}
+
+
+def test_subagent_lines_are_not_main_agent_messages():
+    """A subagent's text and tools (tagged `agent`) stay off the feed; its Agent call is on the strip."""
+    evs = [txt(1, "dispatching"), tool(2, "Agent"), agent_ev(3), sub(txt(4, "READY")), sub(tool(5, "Bash", "ls")),
+           tool(6, "Read", "a.py"), sub(tool(7, "Edit", "b.py")), tool(8, "Bash", "pytest"), txt(9, "waiting")]
+    assert len(feed_layout.layout(evs, False, False)) == len(evs)
+    assert rows(evs) == ["⏺ dispatching", "", "  ⎿ 2 tool calls (Read ×1, Bash ×1)", "", "⏺ waiting"]
+
+
+def test_verbose_indents_subagent_lines_under_their_agent():
+    evs = [txt(1, "go"), agent_ev(2), sub(txt(3, "READY")), sub(tool(4, "Bash", "ls")), tool(5, "Read", "a.py")]
+    out = rows(evs, verbose=True)
+    assert out == ["⏺ go", "", "    T1 seed · READY", "      ⎿ Bash  ls", "  ⎿ Read  a.py"]
+
+
+def test_untagged_prime_ack_is_dropped():
+    """An older server tags nothing: a bare one-word ack like READY is a subagent's, not the main agent's."""
+    evs = [txt(1, "go"), txt(2, "READY"), txt(3, "DONE."), txt(4, "Ready for review")]
+    assert rows(evs) == ["⏺ go", "", "⏺ Ready for review"]

@@ -6,6 +6,9 @@ stay put when the view changes. An item renders to rows at a width (rows(cols)) 
 - Agent messages lead: rendered markdown, an accent ⏺ marker, a blank line before and after.
 - Tool calls are dim one-liners cut to the width, never wrapped. By default a run of them between two messages is
   one summary line (`⎿ 6 tool calls (Bash ×5, Skill ×1)`), drawn by the run's first event; verbose shows each.
+- A subagent's lines (events tagged `agent`, and on older servers a bare one-word ack like `READY`) are not the
+  main agent's: hidden by default (the agents strip under the input box carries them), indented under the agent's
+  task in verbose. The main agent's own Agent and Task calls are on the strip too, so only verbose lists them.
 - A run of status events is one dim line (`· queued → running`). A resume after a wait (an answer or a nudge)
   starts with a thin rule carrying the time and, when known, the answer: `──── you answered: btree · 04:06 ────`.
 """
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import shutil
 import sys
 
@@ -30,6 +34,8 @@ QUIET = ("tool", "file", "thinking")  # between two messages: collapsed into one
 ACCENT = "1;36"
 TERMINAL = event_render.TERMINAL
 PARKED = ("waiting", *TERMINAL)  # leaving one of these for queued or running is a new turn
+AGENT_TOOLS = ("Agent", "Task")
+_ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off ack, never a main-agent message
 
 
 def _paint(s: str, code: str, color: bool) -> str:
@@ -125,13 +131,49 @@ def _tool_line(ev) -> str:
     return f"  ⎿ {clean(d.get('tool'))}" + (f"  {target}" if target else "")
 
 
-def _quiet(group: list, color: bool, verbose: bool) -> list:
-    """Parts for each event of a run of tool, file and thinking events."""
-    tools = [e for e in group if _kind(e) == "tool" and clean(_data(e).get("tool"))]
+def _sub(ev) -> bool:
+    """A subagent's event: tagged with its Agent call, or (untagged, from an older server) a bare one-word ack."""
+    d = _data(ev)
+    if isinstance(d.get("agent"), str) and d["agent"]:
+        return True
+    return _kind(ev) == "text" and bool(_ACK.fullmatch(str(d.get("text") or "").strip()))
+
+
+def _agent_names(events: list) -> dict:
+    names: dict = {}
+    for e in events:
+        d = _data(e)
+        if _kind(e) == "agent" and isinstance(d.get("id"), str) and clean(d.get("task")):
+            names[d["id"]] = next((ln for ln in clean(d["task"]).splitlines() if ln.strip()), "")
+    return names
+
+
+def _sub_parts(ev, names: dict) -> list:
+    """A subagent's line, indented under its agent: `    T1 seed · text` or `      ⎿ Bash  ls`, dim, never wrapped."""
+    d = _data(ev)
+    if _kind(ev) == "tool":
+        return [("cut", "    " + _tool_line(ev), "2")] if clean(d.get("tool")) else []
+    if _kind(ev) == "file":
+        path = clean(d.get("path"))
+        return [("cut", f"        {path}", "2")] if path else []
+    text = " ".join(clean(d.get("text")).split())
+    if not text:
+        return []
+    who = names.get(d.get("agent"), "")
+    return [("cut", "    " + (f"{who} · " if who else "") + text, "2")]
+
+
+def _quiet(group: list, color: bool, verbose: bool, names: dict | None = None) -> list:
+    """Parts for each event of a run of tool, file and thinking events (and subagent lines)."""
+    mine = [e for e in group if not _sub(e)]
+    tools = [e for e in mine if _kind(e) == "tool" and clean(_data(e).get("tool"))
+             and (verbose or clean(_data(e).get("tool")) not in AGENT_TOOLS)]
     if verbose:
         out = []
         for e in group:
-            if _kind(e) == "tool":
+            if _sub(e):
+                out.append(_sub_parts(e, names or {}))
+            elif _kind(e) == "tool":
                 out.append([("cut", _tool_line(e), "2")] if any(e is t for t in tools) else [])
             elif _kind(e) == "file":
                 path = clean(_data(e).get("path"))
@@ -149,8 +191,10 @@ def _quiet(group: list, color: bool, verbose: bool) -> list:
             counts[name] = counts.get(name, 0) + 1
         names = sorted(counts, key=lambda n: -counts[n])  # stable: ties keep first-seen order
         head = ("cut", f"  ⎿ {len(tools)} tool calls (" + ", ".join(f"{n} ×{counts[n]}" for n in names) + ")", "2")
-    else:
+    elif any(_kind(e) in ("thinking", "file") for e in mine):
         head = ("cut", "  ✻ Thinking…", "2")
+    else:
+        return [[] for _ in group]  # only subagent lines and Agent calls: the strip shows them
     return [[head]] + [[] for _ in group[1:]]
 
 
@@ -211,14 +255,15 @@ def layout(events: list, color: bool = False, verbose: bool = False, collapse: b
     out: list = []
     prev_loud = None  # loudness of the last item with rows; None before the first
     last_status, nudged = None, False
+    names = _agent_names(events) if verbose else {}
     i, n = 0, len(events)
     while i < n:
         ev, k = events[i], _kind(events[i])
         j = i + 1
-        if k in QUIET:
-            while j < n and _kind(events[j]) in QUIET:
+        if k in QUIET or _sub(ev):
+            while j < n and (_kind(events[j]) in QUIET or _sub(events[j])):
                 j += 1
-            group = [(p, False, False) for p in _quiet(events[i:j], color, verbose)]
+            group = [(p, False, False) for p in _quiet(events[i:j], color, verbose, names)]
         elif k == "status":
             while collapse and j < n and _kind(events[j]) == "status":
                 j += 1
