@@ -41,7 +41,7 @@ def use_color(stream=None) -> bool:
     return tty and not os.environ.get("NO_COLOR")
 
 
-_STYLES = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "dim_italic": "2;3"}
+_STYLES = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "cyan": "36", "dim_italic": "2;3"}
 
 
 def _sty(text: str, style: str, color: bool) -> str:
@@ -117,6 +117,12 @@ def render(event: dict, color: bool | None = None) -> str | None:
     if kind == "question":
         txt = clean(d.get("text"))
         return f"? {txt}" if txt else None
+    if kind == "preview":
+        url = clean(d.get("url"))
+        if not url:
+            return None
+        name = clean(d.get("label")) or clean(d.get("port"))
+        return _sty(f"\u2197 preview {name}: {url}", "cyan", color)
     if kind == "result":
         txt = d.get("result") or d.get("text")
         return _sty(f"\u2713 result: {clean(txt)}", "green", color) if txt else None
