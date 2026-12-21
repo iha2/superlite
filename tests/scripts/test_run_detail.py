@@ -886,3 +886,29 @@ def test_an_answer_does_not_overwrite_a_newer_status_that_came_first():
     d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
     assert d.submit("btree") == "→ answered"
     assert d.run["status"] == "done"
+
+
+def test_an_older_event_applied_late_never_overwrites_a_newer_one(monkeypatch):
+    """The workspace stream and the run's own stream call on_event from two threads: accepting an event and applying
+    it are one step, so the older event cannot land after the newer one it lost the race to."""
+    d, _ = det()
+    inside, release = threading.Event(), threading.Event()
+    add = d._add
+
+    def slow_add(ev):
+        if ev.get("id") == 10:
+            inside.set()
+            release.wait(2)
+        return add(ev)
+
+    monkeypatch.setattr(d, "_add", slow_add)
+    a = threading.Thread(target=d.on_event, args=({"id": 10, "kind": "status", "data": {"to": "queued"}},))
+    a.start()
+    assert inside.wait(2)
+    b = threading.Thread(target=d.on_event, args=({"id": 11, "kind": "status", "data": {"to": "done"}},))
+    b.start()
+    time.sleep(0.1)
+    release.set()
+    a.join(2)
+    b.join(2)
+    assert d.run["status"] == "done"

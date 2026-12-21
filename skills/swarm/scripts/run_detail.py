@@ -45,6 +45,7 @@ class Detail:
         self.state = cloud_watch.WatchState()
         self._events: list[dict] = []
         self._lock = threading.Lock()
+        self._order = threading.RLock()  # accepting a live event and applying it are one step across the two streams
         self._confirming = False
         self._stop = threading.Event()
         self._done = threading.Event()
@@ -188,24 +189,30 @@ class Detail:
             ev = {**ev, "data": {**d, "to": runs_model.canon_status(d["to"])}}
             d = ev["data"]
         eid = ev.get("id")
-        with self._lock:
-            stale = isinstance(eid, int) and eid <= self._applied
-            if isinstance(eid, int) and not stale:
-                self._applied = eid
-            if self._answer and not stale and d.get("to") in ("queued", "running") and ev.get("kind") == "status":
-                ev, self._answer = {**ev, "answer": self._answer}, None  # only a fresh status opens the labelled turn
-        self._add(ev)
-        if stale:
-            return  # the other stream's copy, or a question its waiting status beat: shown once, never re-applied
-        if ev.get("kind") == "status" and d.get("to"):
-            if d["to"] not in cloud_watch.TERMINAL and self.run.get("status") in cloud_watch.TERMINAL:
-                self._follow()  # reopened (here or elsewhere): its replies come on the run's own stream
-            self.run["status"] = d["to"]
-            if d["to"] != "waiting":
-                self.run["waiting_on"] = None
-            if d["to"] == "failed":  # fetched off the UI lock the caller holds
-                threading.Thread(target=self._why_failed, daemon=True).start()
-        self._act(self.state.observe(ev))
+        follow = failed = False
+        with self._order:  # the two streams call this from two threads: an older event never lands after a newer one
+            with self._lock:
+                stale = isinstance(eid, int) and eid <= self._applied
+                if isinstance(eid, int) and not stale:
+                    self._applied = eid
+                if self._answer and not stale and d.get("to") in ("queued", "running") and ev.get("kind") == "status":
+                    ev, self._answer = {**ev, "answer": self._answer}, None  # only a fresh status opens the labelled turn
+            self._add(ev)
+            if stale:
+                return  # the other stream's copy, or a question its waiting status beat: shown once, never re-applied
+            if ev.get("kind") == "status" and d.get("to"):
+                # reopened (here or elsewhere): its replies come on the run's own stream
+                follow = d["to"] not in cloud_watch.TERMINAL and self.run.get("status") in cloud_watch.TERMINAL
+                self.run["status"] = d["to"]
+                if d["to"] != "waiting":
+                    self.run["waiting_on"] = None
+                failed = d["to"] == "failed"
+            actions = self.state.observe(ev)
+        if follow:
+            self._follow()  # after the status is published, so the follower's own events see it
+        if failed:  # fetched off the UI lock the caller holds
+            threading.Thread(target=self._why_failed, daemon=True).start()
+        self._act(actions)  # provider calls stay outside the critical section
 
     def _why_failed(self, task=None) -> None:
         """Put the run's error on the feed: a failed status event carries no reason, the task row does."""
@@ -238,16 +245,20 @@ class Detail:
         """Take status and waiting_on from a polled or reloaded run row and settle the wait state to match."""
         if not isinstance(run, dict):
             return
-        ended = self.run.get("status") in cloud_watch.TERMINAL
-        self._take_wait(run)
-        if ended and self.run.get("status") not in cloud_watch.TERMINAL:
+        actions = []
+        with self._order:  # a poll applies under the same order as the streams' events
+            ended = self.run.get("status") in cloud_watch.TERMINAL
+            self._take_wait(run)
+            follow = ended and self.run.get("status") not in cloud_watch.TERMINAL
+            if self.run.get("status") == "waiting":
+                if run.get("waiting_on") in ("question", "plan"):
+                    self.state.seed(run)
+                    actions = self.state.observe({"kind": "status", "data": {"to": "waiting"}})
+            elif self.state.confirmed:  # the server moved on from a wait it had confirmed
+                actions = self.state.observe({"kind": "status", "data": {"to": self.run.get("status")}})
+        if follow:
             self._follow()  # reopened while this pane missed the queued event (a reload or a poll)
-        if self.run.get("status") == "waiting":
-            if run.get("waiting_on") in ("question", "plan"):
-                self.state.seed(run)
-                self._act(self.state.observe({"kind": "status", "data": {"to": "waiting"}}))
-        elif self.state.confirmed:  # the server moved on from a wait it had confirmed
-            self._act(self.state.observe({"kind": "status", "data": {"to": self.run.get("status")}}))
+        self._act(actions)
 
     def _note(self, text: str) -> None:
         with self._lock:
