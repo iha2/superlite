@@ -119,10 +119,10 @@ def render(event: dict, color: bool | None = None) -> str | None:
         return f"? {txt}" if txt else None
     if kind == "preview":
         url = clean(d.get("url"))
-        if not url:
+        if not url.startswith(("https://", "http://")) or " " in url:
             return None
         name = clean(d.get("label")) or clean(d.get("port"))
-        return _sty(f"\u2197 preview {name}: {url}", "cyan", color)
+        return _sty(f"\u2197 preview {name} \u2192 {url}", "cyan", color)
     if kind == "result":
         txt = d.get("result") or d.get("text")
         return _sty(f"\u2713 result: {clean(txt)}", "green", color) if txt else None

@@ -6,6 +6,7 @@ superlite-cloud emits {"kind": "preview", "data": {"port", "label", "url"}} when
 """
 import os
 import sys
+import threading
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -14,6 +15,7 @@ if _HERE not in sys.path:
 import cloud_client  # noqa: E402
 
 NONE = "no preview for this run"
+HISTORY_S = 1.5  # how long `o` reads a run's stream: history arrives first, the live tail never ends
 
 
 def latest_url(events) -> str:
@@ -28,9 +30,23 @@ def latest_url(events) -> str:
     return ""
 
 
-def fetch_url(provider, ref: str) -> str:
-    """The newest preview URL of run `ref` from its event history; "" when none or the call fails."""
-    try:
-        return latest_url(provider.events(ref))
-    except cloud_client.PROVIDER_ERRORS:
-        return ""
+def fetch_url(provider, ref: str, wait: float = HISTORY_S) -> str:
+    """The newest preview URL of run `ref` from its event history; "" when none or the call fails.
+
+    provider.events may be a live stream that only ends with the run, so it is read in a daemon worker and
+    the caller takes what arrived within `wait` seconds; the key handler never blocks on an open run."""
+    seen: list = []
+    done = threading.Event()
+
+    def read():
+        try:
+            for e in provider.events(ref):
+                seen.append(e)
+        except cloud_client.PROVIDER_ERRORS:
+            pass
+        finally:
+            done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    done.wait(wait)
+    return latest_url(list(seen))

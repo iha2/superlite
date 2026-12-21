@@ -2,8 +2,11 @@
 import json
 import os
 import shutil
+import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -67,11 +70,39 @@ def test_template_without_port_placeholder_falls_back_to_localhost():
 
 def test_feed_renders_preview():
     ev = {"kind": "preview", "data": {"port": 3000, "label": "dashboard", "url": URL}}
-    assert cloud_watch.render(ev, color=False) == f"\u2197 preview dashboard: {URL}"
+    assert cloud_watch.render(ev, color=False) == f"\u2197 preview dashboard \u2192 {URL}"
     ev["data"]["label"] = ""
-    assert cloud_watch.render(ev, color=False) == f"\u2197 preview 3000: {URL}"
+    assert cloud_watch.render(ev, color=False) == f"\u2197 preview 3000 \u2192 {URL}"
     assert cloud_watch.render({"kind": "preview", "data": {"port": 3000}}, color=False) is None
     assert "\x1b[36m" in cloud_watch.render({"kind": "preview", "data": {"port": 1, "url": URL}}, color=True)
+
+
+def test_feed_preview_is_escape_safe_and_http_only():
+    ev = {"kind": "preview", "data": {"port": 1, "label": "a\x1b[31mb\x1b]8;;x\x07", "url": URL}}
+    assert "\x1b" not in cloud_watch.render(ev, color=False)
+    for bad in ("javascript:alert(1)", "u", "ftp://x/"):
+        assert cloud_watch.render({"kind": "preview", "data": {"port": 1, "url": bad}}, color=False) is None
+
+
+# The server's detection pattern (superlite-cloud src/slcloud/previews.py); the documented invocation must match it.
+SERVER_PATTERN = re.compile(
+    r"(?:^|[\s;&|/])superlite-cli[\"']?\s+preview\s+([1-9]\d{0,4})(?:\s+(.*?))?\s*(?:$|[;&|<>])", re.M)
+
+
+def test_documented_invocations_are_detected_by_the_server():
+    doc = (ROOT / "skills" / "swarm" / "implementing.md").read_text(encoding="utf-8")
+    examples = re.findall(r"`([^`]*superlite-cli[^`]* preview [^`]*)`", doc)
+    assert examples, "implementing.md shows how to announce a preview"
+    for ex in examples:
+        cmd = ex.replace("<port>", "3000").replace(" [label]", " dashboard")
+        assert SERVER_PATTERN.search(cmd), ex
+
+
+def test_label_follows_server_rules():
+    long = "x" * 70
+    out = cli("3000", long).stdout.strip()
+    assert out == f"preview: {'x' * 60} http://localhost:3000/"
+    assert cli("3000", '"my app"').stdout.strip() == "preview: my app http://localhost:3000/"
 
 
 # --- latest_url ----------------------------------------------------------------
@@ -86,6 +117,32 @@ def test_latest_url_newest_http_wins():
     assert run_previews.latest_url([{"kind": "preview", "data": {"url": "http://x/\x1b[2J"}}]) == ""
     assert run_previews.latest_url([]) == ""
     assert run_previews.latest_url(None) == ""
+
+
+class _Live:
+    """A provider whose events() is a live stream: history, then it blocks like an open SSE connection."""
+    def __init__(self, history):
+        self.history, self.gate = history, threading.Event()
+
+    def events(self, ref, after=0):
+        yield from self.history
+        self.gate.wait(30)
+
+
+def test_fetch_url_does_not_block_on_a_live_stream():
+    p = _Live([{"kind": "text", "data": {}}, {"kind": "preview", "data": {"url": URL}}])
+    t0 = time.monotonic()
+    assert run_previews.fetch_url(p, "r") == URL
+    assert time.monotonic() - t0 < 5
+    p.gate.set()
+
+
+def test_fetch_url_on_a_live_stream_without_preview_returns_empty_quickly():
+    p = _Live([{"kind": "text", "data": {}}])
+    t0 = time.monotonic()
+    assert run_previews.fetch_url(p, "r") == ""
+    assert time.monotonic() - t0 < 5
+    p.gate.set()
 
 
 def test_fetch_url_swallows_provider_errors():
