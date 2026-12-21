@@ -49,6 +49,7 @@ class Detail:
         self._stop = threading.Event()
         self._done = threading.Event()
         self._follow_owed = False  # a reopen came while a replay still ran: follow once it ends
+        self._cursor = 0  # newest id read from the run's own stream: a follow resumes here, not at a workspace copy
         self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
         self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
@@ -117,7 +118,7 @@ class Detail:
                 self._follow_owed = True  # the running replay may end before the reopen's events
                 return
             self._done.clear()
-            after = max(self._ids, default=0)
+            after = self._cursor  # copies of what the workspace already delivered are dropped by id
         threading.Thread(target=self._follow_worker, args=(after,), daemon=True).start()
 
     def _follow_worker(self, after: int) -> None:
@@ -146,6 +147,8 @@ class Detail:
             if not isinstance(e, dict):
                 continue
             eid = e.get("id")
+            if isinstance(eid, int):
+                self._cursor = max(self._cursor, eid)
             history = self._boundary is not None and isinstance(eid, int) and eid <= self._boundary
             if history or (ws and self._boundary is None):
                 self._add(e)
@@ -195,7 +198,7 @@ class Detail:
         if stale:
             return  # the other stream's copy, or a question its waiting status beat: shown once, never re-applied
         if ev.get("kind") == "status" and d.get("to"):
-            if d["to"] in ("queued", "running") and self.run.get("status") in cloud_watch.TERMINAL:
+            if d["to"] not in cloud_watch.TERMINAL and self.run.get("status") in cloud_watch.TERMINAL:
                 self._follow()  # reopened (here or elsewhere): its replies come on the run's own stream
             self.run["status"] = d["to"]
             if d["to"] != "waiting":
@@ -237,7 +240,7 @@ class Detail:
             return
         ended = self.run.get("status") in cloud_watch.TERMINAL
         self._take_wait(run)
-        if ended and self.run.get("status") in ("queued", "running"):
+        if ended and self.run.get("status") not in cloud_watch.TERMINAL:
             self._follow()  # reopened while this pane missed the queued event (a reload or a poll)
         if self.run.get("status") == "waiting":
             if run.get("waiting_on") in ("question", "plan"):

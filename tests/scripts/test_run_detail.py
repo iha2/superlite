@@ -815,3 +815,33 @@ def test_a_stale_status_copy_keeps_the_label_for_the_real_one():
     assert d._answer == ("answered", "btree")
     d.on_event({"id": 51, "kind": "status", "data": {"to": "queued"}})
     assert _labelled(d, "you answered: btree")
+
+
+def test_a_follow_resumes_from_the_run_streams_own_cursor():
+    """The workspace's waiting #5 can land before the follow starts: the follow must still read text #4."""
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "the reply between"}},
+              {"id": 5, "kind": "status", "data": {"to": "waiting"}}]
+    with d._lock:
+        d._done.clear()  # a replay still running: the reopen's follow is owed
+    d.on_event({"id": 3, "kind": "status", "data": {"to": "queued"}})
+    d.on_event({"id": 5, "kind": "status", "data": {"to": "waiting"}})  # workspace copy, before the follow
+    d._replay_ended()
+    assert _wait_for(d, "the reply between")
+    assert p.follows == [0, 2]
+
+
+def test_a_reload_that_finds_the_reopened_run_already_waiting_follows_it():
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "question", "data": {"text": "which repo?"}},
+              {"id": 5, "kind": "status", "data": {"to": "waiting"}}]
+    d.sync({"status": "waiting", "waiting_on": "question"})
+    assert _wait_for(d, "which repo?")
