@@ -289,7 +289,9 @@ class App:
 
     def _submit(self, line):
         d = self.detail
-        res = d.submit(line)
+        was, res = d.mode(), d.submit(line)
+        if was == "reopen" and not d.ended():  # reopened: the list shows it queued at once
+            self.model.apply({"ref": d.ref, "status": d.run["status"], "waiting_on": None}, self.clock())
         self._confirm = d._confirming
         if self._confirm:
             self._ask = res
@@ -550,9 +552,7 @@ class App:
         border, tone = ("2", "") if mode == "ended" else ("1;36", "1;33" if mode in ("answer", "approve") else "")
         if self._confirm:
             rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
-        elif mode == "ended":
-            rows = [("", "")]
-        elif self.editor.buf:
+        elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint; cursor() hides the cursor
             r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
             rows, cur = [(t, "") for t in r], (cr, cc)
         else:
@@ -566,7 +566,7 @@ class App:
         if text and now < until:
             code = tint
         else:
-            text, code = BOX_FOOT, "2"
+            text, code = {"reopen": "⏎ send · ← back", "ended": "← back"}.get(mode, BOX_FOOT), "2"
         return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
 
     def _picker_box(self, cols, w, now, o):
@@ -589,7 +589,7 @@ class App:
 
     def cursor(self):
         """Where the real cursor sits (1-based row, col), or None to hide it."""
-        if self.view != "detail" or self._confirm or self.detail is None or self.detail.ended():
+        if self.view != "detail" or self._confirm or self.detail is None or self.detail.mode() == "ended":
             return None
         cols, rows = self.size()
         return self._detail_screen(cols, rows, self._opts(self.clock()))[1]

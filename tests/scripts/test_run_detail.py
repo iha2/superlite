@@ -1,4 +1,5 @@
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
@@ -6,7 +7,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" 
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
 import feed_scroll  # noqa: E402
+import run_detail  # noqa: E402
 from run_detail import Detail  # noqa: E402
+import pytest  # noqa: E402
 
 
 def err(status, msg="boom"):
@@ -63,7 +66,9 @@ def test_prompt_kinds():
     assert det("waiting", "question")[0].prompt() == "answer› "
     assert det("waiting", "plan")[0].prompt() == "approve?› "
     assert det("running")[0].prompt() == "nudge› "
-    assert det("done")[0].prompt() == "run ended"
+    assert det("done")[0].prompt() == "reopen› "
+    assert det("failed")[0].prompt() == "reopen› "
+    assert det("cancelled")[0].prompt() == "run ended"
 
 
 def test_nudge():
@@ -205,18 +210,71 @@ def test_handle_input_is_the_router(monkeypatch):
     assert seen[-1][2] == "/cancel"
 
 
-def test_ended_rejects_input():
-    d, p = det("done")
-    assert d.ended()
+def test_cancelled_rejects_input():
+    d, p = det("cancelled")
+    assert d.ended() and d.mode() == "ended"
     assert d.submit("hello") == "run ended"
     assert d.submit("/cancel") == "run ended"
     assert p.calls == []
 
 
+@pytest.mark.parametrize("status", ["done", "failed"])
+def test_reopen_a_done_or_failed_run(status):
+    d, p = det(status)
+    d.on_event({"id": 40, "kind": "status", "data": {"run": "x", "to": status}})  # how the run ended, in its feed
+    assert d.ended() and d.mode() == "reopen"
+    p.nudge_status = "reopened"
+    assert d.submit("  fix the flaky test  ") == "→ reopened"
+    assert p.calls == [("nudge", "r1", "fix the flaky test")]
+    assert d.run["status"] == "queued" and not d.ended() and d.mode() == "nudge"
+    # the server's queued status opens a new turn, labelled with what was sent
+    d.on_event({"id": 50, "kind": "status", "data": {"run": "x", "to": "queued"}})
+    assert any("you reopened: fix the flaky test" in str(i) for i in d.feed_lines())
+
+
+def test_reopen_rejects_cancel_and_blank():
+    d, p = det("done")
+    assert d.submit("/cancel") == "run ended"
+    assert d.submit("   ") == ""
+    assert p.calls == [] and d.run["status"] == "done"
+
+
+def test_reopen_on_an_older_cloud():
+    d, p = det("failed")
+    p.fail = err(409, "migrate-db-index has ended")
+    assert d.submit("again") == "✗ this cloud can't reopen runs yet"
+    assert d.run["status"] == "failed" and d.mode() == "reopen"
+
+
+def test_reopen_of_a_run_already_live_again_is_a_delivered_nudge():
+    """Review: a 2xx other than "reopened" means another client reopened it first; the line was delivered."""
+    d, p = det("done")
+    p.nudge_status = "queued"
+    assert d.submit("again") == "→ queued · delivers when the agent next reads input"
+    assert d.run["status"] == "queued" and d.mode() == "nudge"
+
+
+@pytest.mark.parametrize("msg", ["name in use", "migrate-db-index was cancelled; cancelled runs are final"])
+def test_reopen_refusal_shown_as_given(msg):
+    d, p = det("done")
+    p.fail = err(409, msg)
+    assert d.submit("again") == f"✗ {msg}"
+    assert d.run["status"] == "done"
+
+
+def test_reopen_login_expired():
+    d, p = det("done")
+    p.fail = err(401)
+    assert d.submit("again") == run_detail.LOGIN_EXPIRED
+
+
 def test_ended_by_event():
     d, p = det()
-    d.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "done"}})
+    d.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "cancelled"}})
     assert d.ended() and d.submit("x") == "run ended"
+    d2, _ = det()
+    d2.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "done"}})
+    assert d2.ended() and d2.mode() == "reopen"
 
 
 def test_held_answer_sent_on_waiting():
@@ -475,11 +533,11 @@ import pytest  # noqa: E402
 @pytest.mark.parametrize("alias", ["succeeded", "completed", "success", "error", "canceled"])
 def test_list_terminal_aliases_end_detail(alias):
     d, p = det(alias)
-    assert d.ended() and d.submit("x") == "run ended"
-    assert p.calls == []
+    assert d.ended()
+    assert d.mode() == ("ended" if alias == "canceled" else "reopen")
     d2, _ = det()
     d2.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": alias}})
-    assert d2.ended()
+    assert d2.ended() and d2.mode() == ("ended" if alias == "canceled" else "reopen")
     d3, _ = det()
     d3.sync(mkrun(alias))
     assert d3.ended()
@@ -528,3 +586,104 @@ def test_a_question_older_than_an_applied_waiting_status_is_shown_but_not_reopen
     d.on_event({"id": 8, "kind": "question", "data": {"text": "which db?"}})
     assert any("which db?" in ln for ln in d.feed_lines())
     assert d.submit("btree") == "→ answered"
+
+
+SANDBOX_ERR = '{"msg":"exec container process `/usr/bin/claude`: Exec format error","level":"error"}'
+
+
+def _notes(d):
+    return [i for i in d.feed_lines() if "Exec format error" in str(i) or "can't reopen" in str(i)]
+
+
+def test_failed_status_puts_the_error_on_the_feed():
+    d, p = det("queued")
+    p._task = {"status": "failed", "error": SANDBOX_ERR}
+    d.on_event({"id": 60, "kind": "status", "data": {"run": "x", "to": "failed"}})
+    for _ in range(100):
+        if any("Exec format" in str(i) for i in d.feed_lines()):
+            break
+        time.sleep(0.01)
+    lines = [str(i) for i in d.feed_lines()]
+    assert any("✗ exec container process `/usr/bin/claude`: Exec format error" in ln for ln in lines)
+    assert not any('"level"' in ln for ln in lines)  # the JSON wrapper is dropped
+
+
+def test_opening_a_failed_run_shows_its_error_under_the_history():
+    run = mkrun("failed")
+    p = Prov(task={"status": "failed", "error": "boom: out of disk"},
+             events=[{"id": 1, "kind": "text", "data": {"text": "working"}}])
+    p.last_event_id = lambda: 5
+    d = Detail(p, run)
+    d.start()
+    d._done.wait(2)
+    lines = [str(i) for i in d.feed_lines()]
+    at = next(k for k, ln in enumerate(lines) if "boom: out of disk" in ln)
+    assert any("working" in ln for ln in lines[:at])
+
+
+def test_failed_status_without_an_error_adds_nothing():
+    d, p = det("queued")
+    n = len(d.feed_lines())
+    p._task = {"status": "failed"}
+    d.on_event({"id": 60, "kind": "status", "data": {"run": "x", "to": "failed"}})
+    time.sleep(0.1)
+    assert not any("✗ " in str(i) and "failed" not in str(i) for i in d.feed_lines()[n:])
+
+
+def test_refused_reopen_stays_on_the_feed():
+    d, p = det("failed")
+    p.fail = err(409, "migrate-db-index has ended")
+    d.submit("again")
+    assert any("this cloud can't reopen runs yet" in str(i) for i in d.feed_lines())
+
+
+class _Reopenable(Prov):
+    """A per-run stream that, like the cloud's, ends at a terminal status; after a reopen it carries the reply."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.follows = []
+        self.log = [{"id": 1, "kind": "text", "data": {"text": "first try"}},
+                    {"id": 2, "kind": "status", "data": {"to": "failed"}}]
+
+    def last_event_id(self):
+        return 2
+
+    def events(self, ref, after=0):
+        self.follows.append(after)
+        return iter([e for e in self.log if e["id"] > after])
+
+
+def _wait_for(d, text):
+    for _ in range(200):
+        if any(text in str(i) for i in d.feed_lines()):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_reopen_here_follows_the_run_stream_again():
+    p = _Reopenable(task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "the build broke on T2"}}]
+    assert d.submit("why did it fail?") == "→ reopened"
+    assert _wait_for(d, "the build broke on T2")
+    assert p.follows == [0, 2]  # history, then from the newest id shown
+
+
+def test_reopen_elsewhere_follows_the_run_stream_on_its_status():
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "picked it back up"}}]
+    d.on_event({"id": 3, "kind": "status", "data": {"to": "queued"}})  # the workspace copy
+    assert _wait_for(d, "picked it back up")
+    d._done.wait(2)
+    d.on_event({"id": 5, "kind": "status", "data": {"to": "running"}})  # not from an ended status: no new follow
+    time.sleep(0.05)
+    assert p.follows == [0, 3]

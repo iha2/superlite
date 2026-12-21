@@ -1,4 +1,5 @@
 """Run detail: one run's feed, prompt and input, routed through the real cloud_watch."""
+import json
 import sys
 import threading
 import time
@@ -28,7 +29,11 @@ _SYMS = {"question": ("?", "?", "answer?"), "plan": ("▤", "=", "approve?"),
 
 # mode -> (box title, placeholder)
 MODES = {"nudge": ("nudge", "type a nudge and press ⏎"), "answer": ("answer", "type your answer and press ⏎"),
-         "approve": ("approve?", "/approve or type a change"), "ended": ("run ended", "")}
+         "approve": ("approve?", "/approve or type a change"),
+         "reopen": ("reopen", "type an instruction to reopen this run ⏎"),
+         "ended": ("run ended", "cancelled runs are final · start a new run")}
+REOPENABLE = ("done", "failed")  # a message reopens these; a cancelled run is final
+OLD_CLOUD = "✗ this cloud can't reopen runs yet"
 
 
 class Detail:
@@ -48,6 +53,7 @@ class Detail:
         self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
         self.dropped = 0  # events evicted from the front (one feed item each), so a scrolled view keeps its place
         self.verbose = False  # one line per tool call instead of one summary line per run of them
+        self._failed_task = None  # the task row of a run that was already failed when opened
         self._answer = None  # (verb, text) the user just sent from here, shown on the next turn rule
         self._echoes = reply_echo.Echoes()  # a question or result repeating the shown reply renders short
 
@@ -60,7 +66,9 @@ class Detail:
             task = self.p.task(self.ref)
             self.state.seed(task)
             self._take_wait(task)
+            self._failed_task = task if self.run.get("status") == "failed" else None
         except cloud_client.CloudError:
+            self._failed_task = None
             self._boundary = None  # no snapshot to stand in for history: let the replay set the wait
         self.state.history_until = self._boundary or 0
         self._stop.clear()
@@ -83,7 +91,27 @@ class Detail:
     def _history_worker(self) -> None:
         try:
             self._load_history(self.p.events(self.ref))
+            if self._failed_task is not None and not self._stop.is_set():
+                self._why_failed(self._failed_task)  # under the history, where the run ended
         except cloud_client.PROVIDER_ERRORS:
+            pass
+        finally:
+            self._done.set()
+
+    def _follow(self) -> None:
+        """Follow the run's own stream again after a reopen: it closed when the run ended, and the workspace stream
+        carries only statuses, so without it the agent's replies never reach the feed. One follower at a time."""
+        with self._lock:
+            if not self._done.is_set() or self._stop.is_set():
+                return
+            self._done.clear()
+            after = max(self._ids, default=0)
+        threading.Thread(target=self._follow_worker, args=(after,), daemon=True).start()
+
+    def _follow_worker(self, after: int) -> None:
+        try:
+            self._load_history(self.p.events(self.ref, after=after))
+        except (cloud_client.PROVIDER_ERRORS, TypeError):  # TypeError: a provider whose events() takes no after
             pass
         finally:
             self._done.set()
@@ -155,10 +183,29 @@ class Detail:
         if stale:
             return  # the other stream's copy, or a question its waiting status beat: shown once, never re-applied
         if ev.get("kind") == "status" and d.get("to"):
+            if d["to"] in ("queued", "running") and self.run.get("status") in cloud_watch.TERMINAL:
+                self._follow()  # reopened (here or elsewhere): its replies come on the run's own stream
             self.run["status"] = d["to"]
             if d["to"] != "waiting":
                 self.run["waiting_on"] = None
+            if d["to"] == "failed":  # fetched off the UI lock the caller holds
+                threading.Thread(target=self._why_failed, daemon=True).start()
         self._act(self.state.observe(ev))
+
+    def _why_failed(self, task=None) -> None:
+        """Put the run's error on the feed: a failed status event carries no reason, the task row does."""
+        if task is None:
+            try:
+                task = self.p.task(self.ref)
+            except cloud_client.PROVIDER_ERRORS:
+                return
+        why = task.get("error") if isinstance(task, dict) else None
+        try:  # a sandbox error arrives as a JSON log line: its msg is the reason
+            why = json.loads(why).get("msg") or why
+        except (TypeError, ValueError, AttributeError):
+            pass
+        if why:
+            self._note(f"✗ {' '.join(clean(str(why)).split())}")
 
     def _act(self, actions) -> None:
         """Carry out observe()'s actions with the watch dispatcher: a failed answer keeps the wait for a retry,
@@ -214,14 +261,14 @@ class Detail:
         return on
 
     def mode(self) -> str:
-        """nudge, answer, approve or ended: what the input box is for."""
+        """nudge, answer, approve, reopen (done or failed) or ended (cancelled): what the input box is for."""
         if self.ended():
-            return "ended"
+            return "reopen" if self.run.get("status") in REOPENABLE else "ended"
         return {"question": "answer", "plan": "approve"}.get(self._wait(), "nudge")
 
     def prompt(self) -> str:
         if self.ended():
-            return "run ended"
+            return "reopen› " if self.mode() == "reopen" else "run ended"
         on = self._wait()
         return {"question": "answer› ", "plan": "approve?› "}.get(on, "nudge› ")
 
@@ -249,10 +296,29 @@ class Detail:
             return None, self._err(e)
         return res, " ".join(said)
 
+    def _reopen(self, text: str) -> str:
+        """Message a done or failed run: the server reopens it (202 "reopened") and the workspace stream carries its
+        events on. An older cloud refuses an ended run with 409 "has ended"; any other refusal is shown as given. A plain
+        2xx means the run was live again already, so the line went as a nudge."""
+        try:
+            st = self.p.nudge(self.ref, text)
+        except cloud_client.CloudError as e:
+            why = OLD_CLOUD if getattr(e, "status", None) == 409 and "has ended" in str(e) else self._err(e)
+            self._note(why)  # the flash fades; the feed keeps why nothing happened
+            return why
+        self.run["status"], self.run["waiting_on"] = "queued", None
+        self._follow()
+        if st != "reopened":  # 2xx without "reopened": the run was already live again (reopened elsewhere)
+            return "→ queued · delivers when the agent next reads input"
+        self._answer = ("reopened", text)
+        return "→ reopened"
+
     def submit(self, line: str) -> str:
-        if self.ended():
-            return "run ended"
         text = line.strip()
+        if self.ended():
+            if self.mode() != "reopen" or text == "/cancel":
+                return "run ended"
+            return self._reopen(text) if text else ""
         if not text:
             return ""
         if text == "/cancel":

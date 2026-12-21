@@ -196,3 +196,18 @@ def test_settled_marks_terminal_status_and_late_result():
     assert cs._settled("result", {}, st, lambda: 11.0, 5.0) is True and st["result"]
     emb = {"last": 0, "fails": 0, "ended": False, "result": False, "deadline": 0.0}
     assert cs._settled("status", {"to": "done", "result": "PR"}, emb, lambda: 0.0, 5.0) is True and emb["result"]
+
+
+def test_reopened_run_streams_past_its_old_end(fake):
+    """defect_dashboard_on: the history holds the old `failed`, then the reopen. The stream stopped at the first
+    result after it (the reply came, the question after it never did). A later live status undoes the old end;
+    the server closing after the replay is just a reconnect."""
+    calls, queue = fake
+    st = lambda i, to: frame(i, data='{"run": "login_fix", "to": "%s"}' % to)  # noqa: E731
+    queue.append(frame(1, kind="text", data='{"text": "first try"}') + st(2, "failed") + st(3, "queued")
+                 + st(4, "running") + frame(5, kind="result", data='{"text": "why it failed"}') + st(6, "waiting"))
+    queue.append(st(7, "queued") + frame(8, kind="question", data='{"text": "two inputs are missing"}')
+                 + frame(9, kind="result", data='{"text": "done now"}') + st(10, "done"))
+    out = run(clock=lambda: 0.0)
+    assert [e["id"] for e in out] == list(range(1, 11))
+    assert len(calls) == 2

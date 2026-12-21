@@ -94,3 +94,14 @@ def test_tools_counted_from_tagged_tool_events():
            {**t, "id": 3, "data": {**t["data"], "agent": "a"}}, tool(4, "Read", T0 + 2)]
     (a,) = s.agents(evs)
     assert a["tools"] == 2
+
+
+def test_agents_running_when_the_run_ended_are_gone_after_a_reopen():
+    """defect_dashboard_on: four implementers were running when the run failed; reopened, the strip showed them
+    running for 1h37m. A run end ends every agent still running in it."""
+    evs = [ag(1, "a", "start", 0, task="T1 seed"), ag(2, "b", "start", 1, task="T2 metrics"),
+           ag(3, "b", "done", 2), {"id": 4, "kind": "status", "data": {"to": "failed"}},
+           {"id": 5, "kind": "status", "data": {"to": "queued"}}, {"id": 6, "kind": "status", "data": {"to": "running"}}]
+    assert [a["id"] for a in s.agents(evs)] == ["b"]  # the finished one stays (briefly shown); "a" died with the run
+    evs.append(ag(7, "c", "start", 10, task="T9 new"))
+    assert [(a["id"], a["state"]) for a in s.agents(evs)] == [("b", "done"), ("c", "running")]

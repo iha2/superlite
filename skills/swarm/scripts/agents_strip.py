@@ -14,6 +14,7 @@ TASK_CELLS = 60
 SPIN, ASPIN = "◐◓◑◒", "-\\|/"
 _MARK = {"done": ("✓", "+", "32"), "failed": ("✗", "x", "31")}
 _TURN_END = {"waiting", "done", "failed", "cancelled", "error"}
+_RUN_END = {"done", "failed", "cancelled", "error"}  # an agent still running at one of these died with the run
 
 
 def _when(ev):
@@ -47,6 +48,9 @@ def agents(events, ended: bool = False) -> list:
     """The run's agents in start order. With the run ended, an agent with no end event is dropped."""
     found: dict = {}
     for ev in events:
+        if isinstance(ev, dict) and ev.get("kind") == "status" and _data(ev).get("to") in _RUN_END:
+            found = {i: a for i, a in found.items() if a["state"] != "running"}  # they ended with the run
+            continue
         if not isinstance(ev, dict) or ev.get("kind") != "agent":
             continue
         d = _data(ev)
@@ -83,10 +87,15 @@ def _from_tools(events) -> list:
         if kind == "tool" and d.get("tool") in ("Agent", "Task"):
             out.append(_new(ev.get("id"), _when(ev), clean(d.get("target") or "") or "agent"))
         elif kind == "result" or (kind == "status" and (d.get("to") or d.get("status")) in _TURN_END):
-            for a in out:
-                if a["state"] == "running":
-                    a["state"], a["end"] = "done", _when(ev)
+            _finish_running(out, _when(ev))
     return out
+
+
+def _finish_running(agents: list, at) -> None:
+    """A turn ended: every agent still running finished at `at`."""
+    for a in agents:
+        if a["state"] == "running":
+            a["state"], a["end"] = "done", at
 
 
 def _dur(s, short=False) -> str:

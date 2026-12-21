@@ -569,11 +569,12 @@ def test_title_and_placeholder_per_mode(fake, tmp_path, clock, name, title, hold
         assert f"\x1b[1;33m{title}" in scr
 
 
-def test_ended_run_box_is_dim_and_has_no_cursor(fake, tmp_path, clock):
+def test_cancelled_run_box_is_dim_and_has_no_cursor(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint")
-    a.detail.run["status"] = "done"
+    a.detail.run["status"] = "cancelled"
     rows, _ = box(a.screen())
     assert rows[0].startswith("╭─ run ended ─") and "type a" not in rows[1]
+    assert "cancelled runs are final · start a new run" in rows[1]
     assert a.cursor() is None
     a.color = True
     assert "\x1b[1;36m" not in "\n".join(a.screen()) and "\x1b[2m╭" in "\n".join(a.screen())
@@ -1216,3 +1217,47 @@ def test_agents_strip_yields_to_the_picker(fake, tmp_path, clock):
     scr = a.screen()
     assert len(scr) == 12 and "T0 build" not in "\n".join(scr)
     assert box(scr)[0][0].startswith("╭─ answer")
+
+
+def test_failed_run_box_offers_reopen_with_a_cursor(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "cache-warmup")
+    assert a.detail.mode() == "reopen"
+    rows, top = box(a.screen())
+    assert rows[0].startswith("╭─ reopen ─") and "type an instruction to reopen this run ⏎" in rows[1]
+    assert a.cursor() is not None
+    a.color = True
+    assert "\x1b[1;36m" in "\n".join(a.screen())
+
+
+def test_typing_into_a_done_run_reopens_it(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "docs-tools-table")
+    for ch in "add a row":
+        a.key(ch)
+    a.key("enter")
+    assert ("nudge", a.detail.ref, "add a row") in fake.calls
+    assert a._flash[0] == "→ reopened"
+    assert a.detail.mode() == "nudge" and a.detail.run["status"] == "queued"
+    assert a.model._runs[a.detail.ref]["status"] == "queued"  # the list shows it queued at once
+
+
+def test_reopen_on_an_older_cloud_flashes_why(fake, tmp_path, clock):
+    fake.reopens = False
+    a = opened(fake, tmp_path, clock, "cache-warmup")
+    for ch in "again":
+        a.key(ch)
+    a.key("enter")
+    assert a._flash[0] == "✗ this cloud can't reopen runs yet"
+    assert a.detail.mode() == "reopen"
+
+
+
+@pytest.mark.parametrize("name,status,foot", [
+    ("cache-warmup", None, "⏎ send · ← back"),
+    ("swarm-lint", "cancelled", "← back"),
+])
+def test_ended_box_footer_drops_approve_and_cancel(fake, tmp_path, clock, name, status, foot):
+    a = opened(fake, tmp_path, clock, name)
+    if status:
+        a.detail.run["status"] = status
+    rows, _ = box(a.screen())
+    assert foot in rows[-1] and "/approve" not in rows[-1] and "/cancel" not in rows[-1]

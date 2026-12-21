@@ -76,6 +76,9 @@ def _settled(kind: str, data, st: dict, clock, grace: float) -> bool:
     if kind == "result" and st["ended"]:
         st["result"] = True
         return True
+    if kind == "status" and isinstance(data, dict) and data.get("to") == "queued":
+        st["ended"] = False  # a reopen goes to queued: a past terminal status no longer ends the stream
+        return False
     if kind == "status" and isinstance(data, dict) and data.get("to") in TERMINAL:
         st["ended"] = True  # the server closes after this; wait only `grace` for a trailing result
         st["deadline"] = clock() + grace

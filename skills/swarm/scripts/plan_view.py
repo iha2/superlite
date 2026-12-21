@@ -60,7 +60,21 @@ def fetch(provider, ref):
         docs = docs.get("plans")
     if not isinstance(docs, (list, tuple)):
         docs = []
-    return [d for d in docs if isinstance(d, dict)], None
+    docs = [d for d in docs if isinstance(d, dict)]
+    return docs or _plan_message(provider, ref), None
+
+
+def _plan_message(provider, ref) -> list:
+    """The run's plan message (the task row's `plan`) as one doc, for a plan gate that adds no plan file: the
+    files it builds on were in the base before the run, so the cloud lists none."""
+    try:
+        task = provider.task(ref)
+    except PROVIDER_ERRORS:
+        return []
+    text = task.get("plan") if isinstance(task, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return []
+    return [{"path": "plan message", "markdown": text, "kind": "plan"}]
 
 
 def _safe(name, fallback):
