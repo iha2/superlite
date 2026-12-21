@@ -1,9 +1,11 @@
 import io
+import threading
 import sys
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
+import agent_panel  # noqa: E402
 import cloud_watch  # noqa: E402
 import pytest  # noqa: E402
 
@@ -312,11 +314,9 @@ def test_result_shown(capsys):
     rc, out = _run([
         {"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "running"}},
         {"id": 2, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}},
-        {"id": 3, "kind": "nudge", "data": {"by": "x", "text": "never shown"}},
     ], capsys)
-    assert rc == 0
+    assert rc == 0  # the watch ends when the stream does: cloud_stream decides when a run is over
     assert "\u2713 login_fix done: PR opened" in out
-    assert "never shown" not in out
     assert "tok" not in out
 
 
@@ -355,10 +355,9 @@ def test_result_then_done_exits_after_done(capsys):
 
 
 def test_done_then_result_printed_then_exits(capsys):
-    rc, out = _run([_ev(1, "status", run="login_fix", to="done"), _ev(2, "result", text="late"),
-                    _ev(3, "nudge", text="never shown")], capsys)
+    rc, out = _run([_ev(1, "status", run="login_fix", to="done"), _ev(2, "result", text="late")], capsys)
     assert rc == 0
-    assert "result: late" in out and "never shown" not in out
+    assert "result: late" in out
 
 
 _EVENTS = [{"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}}]
@@ -722,10 +721,29 @@ def test_non_waiting_refresh_during_a_failed_answer_blocks_the_restore(capsys, s
     assert s.route("more") == "nudge"
 
 
-def test_a_reopen_undoes_a_seen_end():
-    """failed → queued → running → result: the new result is not the end; the watch keeps reading."""
-    t = False
-    for ev, want in ((_status("failed"), True), (_status("queued"), False), (_status("running"), False)):
-        t = cloud_watch._seen_end(ev, t)
-        assert t is want
-    assert not cloud_watch._finished({"kind": "result", "data": {"result": "again"}}, t)
+_OLD_END_REPLAYS = [
+    [{"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "done"}},
+     {"id": 2, "kind": "result", "data": {"text": "first attempt"}}],
+    [{"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "first attempt"}}],
+]
+_REOPENED = [{"id": 3, "kind": "status", "data": {"run": "login_fix", "to": "queued"}},
+             {"id": 4, "kind": "text", "data": {"text": "second attempt"}}]
+
+
+@pytest.mark.parametrize("old", _OLD_END_REPLAYS)
+def test_plain_watch_reads_past_an_old_end_in_the_replay(capsys, old):
+    rc, out = _run(old + _REOPENED, capsys)
+    assert rc == 0 and "second attempt" in out
+
+
+@pytest.mark.parametrize("old", _OLD_END_REPLAYS)
+def test_panel_pump_reads_past_an_old_end_in_the_replay(old):
+    import argparse
+    screen = mock.Mock()
+    screen.cols = 80
+    with mock.patch.object(cloud_watch.cloud_stream, "events", return_value=iter(old + _REOPENED)):
+        cloud_watch._pump({"url": "http://x", "token": "tok"}, argparse.Namespace(ref="login_fix", after=0),
+                          agent_panel.PanelModel("login_fix"), threading.Lock(), screen, False)
+    assert any("second attempt" in str(c) for c in screen.feed.call_args_list)
+
+

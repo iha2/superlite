@@ -239,23 +239,6 @@ def _is_terminal(ev) -> bool:
     return isinstance(d, dict) and ev.get("kind") == "status" and d.get("to") in TERMINAL
 
 
-def _seen_end(ev, terminal_seen: bool) -> bool:
-    """Whether the run has ended as of `ev`: a terminal status ends it, and a reopen (queued) undoes that end."""
-    d = ev.get("data") if isinstance(ev, dict) else None
-    if isinstance(d, dict) and ev.get("kind") == "status" and d.get("to") == "queued":
-        return False
-    return terminal_seen or _is_terminal(ev)
-
-
-def _finished(ev, terminal_seen: bool) -> bool:
-    """True when nothing more is worth waiting for: a terminal status that embeds its result, or a result after one.
-
-    A bare terminal status is not final: the stream (bounded by its grace period) may still deliver the result."""
-    if _is_terminal(ev):
-        return bool(ev["data"].get("result"))
-    return terminal_seen and isinstance(ev, dict) and ev.get("kind") == "result"
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="cloud watch")
     p.add_argument("ref")
@@ -291,7 +274,7 @@ def _watch_plain(client, cfg, a) -> int:
     model = agent_panel.PanelModel(a.ref)
     mlock = threading.Lock()
     color = use_color()
-    terminal, flow = False, feed_layout.Flow()
+    flow = feed_layout.Flow()  # the stream decides when the run is over (cloud_stream drains past an old end)
     offset = time.monotonic() - time.time()
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -299,16 +282,12 @@ def _watch_plain(client, cfg, a) -> int:
             if a.after > 0 and ev.get("id", 0) <= a.after:
                 _replay(ev, model, mlock, color, offset)
                 _send(client, a.ref, held, state)
-                terminal = _seen_end(ev, terminal)
                 continue
             flat = agent_panel.flatten(ev)
             line = model.apply(flat, time.monotonic(), color) if flat is not None else flow.render(ev, color)
             if line:
                 print(line, flush=True)
             _send(client, a.ref, held, state)
-            if _finished(ev, terminal):
-                return 0
-            terminal = _seen_end(ev, terminal)
     except cloud_client.CloudError as e:
         print(_mask(e, cfg["token"]), file=sys.stderr)
         return 1
@@ -385,7 +364,7 @@ def _replay(ev, model, mlock, color, offset=None):
 
 
 def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=None) -> None:
-    terminal, echoes = False, feed_layout.Flow()
+    echoes = feed_layout.Flow()
     offset = time.monotonic() - time.time()
     replaying = a.after > 0
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -400,9 +379,6 @@ def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=Non
             screen.redraw(time.monotonic())
             replaying = False
         _feed_event(ev, model, mlock, screen, color, offset, echoes)
-        if _finished(ev, terminal):
-            break
-        terminal = _seen_end(ev, terminal)
     if replaying and (stop is None or not stop.is_set()):
         screen.redraw(time.monotonic())
 
