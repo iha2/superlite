@@ -86,7 +86,7 @@ def test_feed_preview_is_escape_safe_and_http_only():
 
 # The server's detection pattern (superlite-cloud src/slcloud/previews.py); the documented invocation must match it.
 SERVER_PATTERN = re.compile(
-    r"(?:^|[\s;&|/])superlite-cli[\"']?\s+preview\s+([1-9]\d{0,4})(?:\s+(.*?))?\s*(?:$|[;&|<>])", re.M)
+    r"(?:^|[\s;&|/])superlite-cli[\"']?\s+preview\s+([1-9]\d{0,4})(?:\s+(.*?))??\s*(?:$|[;&|]|\d*[<>])", re.M)
 
 
 def test_documented_invocations_are_detected_by_the_server():
