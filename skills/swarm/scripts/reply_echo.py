@@ -2,6 +2,7 @@
 a `question` event (the message minus its questions block) and a `result` event. Echoes remembers the last message
 a `text` event showed and marks a `question` or `result` that repeats it, so the feed shows a short marker instead."""
 import sys
+import re
 from pathlib import Path
 
 _HERE = str(Path(__file__).resolve().parent)
@@ -10,6 +11,8 @@ if _HERE not in sys.path:
 
 from cloud_questions import _BLOCK  # noqa: E402
 from terminal_text import clean  # noqa: E402
+
+ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off ack, never a main-agent message
 
 
 def norm(text) -> str:
@@ -20,6 +23,13 @@ def norm(text) -> str:
 def _text(ev: dict) -> str:
     d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
     return norm(d.get("result") or d.get("text")) if ev.get("kind") == "result" else norm(d.get("text"))
+
+
+def _child(ev: dict) -> bool:
+    """A subagent's text: tagged with its Agent call, or (untagged, from an older server) a bare one-word ack."""
+    d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    tagged = isinstance(d.get("agent"), str) and bool(d["agent"])
+    return tagged or bool(ACK.fullmatch(str(d.get("text") or "").strip()))
 
 
 class Echoes:
@@ -33,7 +43,7 @@ class Echoes:
         kind = ev.get("kind")
         if kind == "text":
             t = _text(ev)
-            if t:
+            if t and not _child(ev):  # a subagent's message is not the main reply its turn end repeats
                 self._last = t
         elif kind in ("question", "result") and self._last and _text(ev) == self._last:
             return {**ev, "echo": True}

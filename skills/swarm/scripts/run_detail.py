@@ -123,7 +123,7 @@ class Detail:
     def _follow_worker(self, after: int) -> None:
         try:
             self._load_history(self.p.events(self.ref, after=after))
-        except (cloud_client.PROVIDER_ERRORS, TypeError):  # TypeError: a provider whose events() takes no after
+        except cloud_client.PROVIDER_ERRORS:  # includes TypeError: a provider whose events() takes no after
             pass
         finally:
             self._replay_ended()
@@ -184,13 +184,13 @@ class Detail:
         if ev.get("kind") == "status" and d.get("to"):
             ev = {**ev, "data": {**d, "to": runs_model.canon_status(d["to"])}}
             d = ev["data"]
-            if self._answer and d["to"] in ("queued", "running"):
-                ev, self._answer = {**ev, "answer": self._answer}, None
         eid = ev.get("id")
         with self._lock:
             stale = isinstance(eid, int) and eid <= self._applied
             if isinstance(eid, int) and not stale:
                 self._applied = eid
+            if self._answer and not stale and d.get("to") in ("queued", "running") and ev.get("kind") == "status":
+                ev, self._answer = {**ev, "answer": self._answer}, None  # only a fresh status opens the labelled turn
         self._add(ev)
         if stale:
             return  # the other stream's copy, or a question its waiting status beat: shown once, never re-applied
@@ -320,18 +320,25 @@ class Detail:
         """Message a done or failed run: the server reopens it (202 "reopened") and the workspace stream carries its
         events on. An older cloud refuses an ended run with 409 "has ended"; any other refusal is shown as given. A plain
         2xx means the run was live again already, so the line went as a nudge."""
+        self._label(("reopened", text))  # before the request: its queued status can arrive before the reply
         try:
             st = self.p.nudge(self.ref, text)
         except cloud_client.CloudError as e:
+            self._label(None)
             why = OLD_CLOUD if getattr(e, "status", None) == 409 and "has ended" in str(e) else self._err(e)
             self._note(why)  # the flash fades; the feed keeps why nothing happened
             return why
         self.run["status"], self.run["waiting_on"] = "queued", None
         self._follow()
         if st != "reopened":  # 2xx without "reopened": the run was already live again (reopened elsewhere)
+            self._label(None)
             return "→ queued · delivers when the agent next reads input"
-        self._answer = ("reopened", text)
         return "→ reopened"
+
+    def _label(self, answer) -> None:
+        """What the next fresh queued/running status shows on its turn rule; None takes back one not yet shown."""
+        with self._lock:
+            self._answer = answer
 
     def submit(self, line: str) -> str:
         text = line.strip()
@@ -346,13 +353,16 @@ class Detail:
             return (f"⊘ cancel {clean(self.run.get('name', self.ref))}? "
                     "this stops the run for everyone · y cancel · N keep")
         on = self.state.get()
+        guess = ("approved", "") if text == "/approve" and on == "plan" else (
+            "asked for a change" if on == "plan" else "answered", text)
+        self._label(guess if on in cloud_watch.ANSWERED else None)  # set before the request, as in _reopen
         res, said = self._send(text)
+        if res not in ("respond", "approve"):
+            self._label(None)
         if res is None:
             return said
         if res in ("respond", "approve"):
             self.run["status"], self.run["waiting_on"] = "queued", None
-            self._answer = ("approved", "") if res == "approve" else ("asked for a change" if on == "plan"
-                                                                        else "answered", text)
         if res == "approve":
             return "→ approved"
         if res == "respond":

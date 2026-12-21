@@ -728,3 +728,90 @@ def test_reopen_before_history_finishes_follows_once_it_does():
     p.gate.set()
     assert _wait_for(d, "after the slow history")
     assert p.follows[0] == 0 and len(p.follows) == 2
+
+
+class _BrokenFollow(_Reopenable):
+    def events(self, ref, after=0):
+        if after:
+            self.follows.append(after)
+            raise OSError("connection reset")
+        return super().events(ref, after)
+
+
+def test_a_follow_that_fails_ends_cleanly(monkeypatch):
+    crashes = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: crashes.append(args.exc_type))
+    p = _BrokenFollow(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    d.on_event({"id": 3, "kind": "status", "data": {"to": "queued"}})
+    for _ in range(200):
+        if len(p.follows) == 2 and d._done.is_set():
+            break
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert p.follows == [0, 3] and d._done.is_set()
+    assert crashes == []  # the provider's OSError was caught, not a TypeError from the except clause
+
+
+class _EchoingProv(Prov):
+    """The server's queued status reaches the detail before the request returns, as a fast follower can deliver it."""
+    def __init__(self, d_box, **kw):
+        super().__init__(**kw)
+        self.d_box = d_box
+
+    def nudge(self, ref, text):
+        st = super().nudge(ref, text)
+        self.d_box[0].on_event({"id": 60, "kind": "status", "data": {"to": "queued"}})
+        return st
+
+    def respond(self, ref, text):
+        super().respond(ref, text)
+        self.d_box[0].on_event({"id": 60, "kind": "status", "data": {"to": "queued"}})
+
+
+def _labelled(d, text):
+    return any(text in str(i) for i in d.feed_lines())
+
+
+def test_reopen_label_survives_a_status_that_beats_the_reply():
+    box = []
+    p = _EchoingProv(box, task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 40, "kind": "status", "data": {"to": "failed"}})
+    assert d.submit("look again") == "→ reopened"
+    assert _labelled(d, "you reopened: look again") and d._answer is None
+
+
+def test_answer_label_survives_a_status_that_beats_the_reply():
+    box = []
+    p = _EchoingProv(box, task={"status": "waiting", "waiting_on": "question"})
+    d = Detail(p, mkrun("waiting", "question"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    assert d.submit("btree") == "→ answered"
+    assert _labelled(d, "you answered: btree") and d._answer is None
+
+
+def test_a_refused_send_leaves_no_label_for_a_later_turn():
+    d, p = det("failed")
+    d.on_event({"id": 40, "kind": "status", "data": {"to": "failed"}})
+    p.fail = err(409, "r1 was cancelled; cancelled runs are final")
+    d.submit("again")
+    assert d._answer is None
+
+
+def test_a_stale_status_copy_keeps_the_label_for_the_real_one():
+    d, _ = det("waiting", "question")
+    d.on_event({"id": 49, "kind": "status", "data": {"to": "running"}})
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    d._answer = ("answered", "btree")
+    d.on_event({"id": 49, "kind": "status", "data": {"to": "running"}})  # a late copy of an event already shown
+    assert d._answer == ("answered", "btree")
+    d.on_event({"id": 51, "kind": "status", "data": {"to": "queued"}})
+    assert _labelled(d, "you answered: btree")

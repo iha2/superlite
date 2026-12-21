@@ -720,3 +720,12 @@ def test_non_waiting_refresh_during_a_failed_answer_blocks_the_restore(capsys, s
     c.respond.side_effect = respond
     cloud_watch.handle_input(c, "login_fix", "add a cache", s)
     assert s.route("more") == "nudge"
+
+
+def test_a_reopen_undoes_a_seen_end():
+    """failed → queued → running → result: the new result is not the end; the watch keeps reading."""
+    t = False
+    for ev, want in ((_status("failed"), True), (_status("queued"), False), (_status("running"), False)):
+        t = cloud_watch._seen_end(ev, t)
+        assert t is want
+    assert not cloud_watch._finished({"kind": "result", "data": {"result": "again"}}, t)

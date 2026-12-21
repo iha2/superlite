@@ -105,3 +105,10 @@ def test_agents_running_when_the_run_ended_are_gone_after_a_reopen():
     assert [a["id"] for a in s.agents(evs)] == ["b"]  # the finished one stays (briefly shown); "a" died with the run
     evs.append(ag(7, "c", "start", 10, task="T9 new"))
     assert [(a["id"], a["state"]) for a in s.agents(evs)] == [("b", "done"), ("c", "running")]
+
+
+def test_a_start_that_arrives_after_the_runs_end_still_ended_with_it():
+    """Two streams: the workspace copy of failed #10 can land before the per-run stream's agent start #9."""
+    evs = [{"id": 10, "kind": "status", "data": {"to": "failed"}}, ag(9, "a", "start", 1),
+           {"id": 11, "kind": "status", "data": {"to": "queued"}}]
+    assert s.agents(evs) == []

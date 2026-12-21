@@ -57,11 +57,9 @@ class App:
         self._asked_innomd = self._confirm = False
         self._toast = self._flash = ("", 0.0)
         self._plan_from = self._back = "list"
-        self.detail = self.reader = None
-        self.editor = line_editor.LineEditor()
+        self.detail, self.reader, self.editor = None, None, line_editor.LineEditor()
         self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
-        self.picker = None  # question_picker.Picker while a question wait with structured questions is open
-        self._dismissed = None  # the questions esc (or a sent answer) set aside: no picker again for them
+        self.picker = self._dismissed = None  # the open question picker; the questions esc set aside for this wait
         self._feed_base = 0  # absolute feed line count when following stopped: lines from it on are new
         self._ask = self._doc_name = ""
         self.docs, self._sel, self._plan_run = [], 0, {}
@@ -161,6 +159,8 @@ class App:
             self.model.apply(upd, now)
         if self.detail is not None and ref == self.detail.ref:
             self.detail.on_event(ev)
+            if kind == "status" and d.get("to") != "waiting":
+                self._dismissed = None  # that wait ended: the same questions in a later wait get the picker again
             cur = next((r for r in self.model.visible() if r["ref"] == ref), None)
             if cur is not None:
                 self.detail.run.update(status=cur["status"], waiting_on=cur.get("waiting_on"))

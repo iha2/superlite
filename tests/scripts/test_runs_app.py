@@ -1262,3 +1262,14 @@ def test_ended_box_footer_drops_approve_and_cancel(fake, tmp_path, clock, name, 
         a.detail.run["status"] = status
     rows, _ = box(a.screen())
     assert foot in rows[-1] and "/approve" not in rows[-1] and "/cancel" not in rows[-1]
+
+
+def test_a_later_wait_with_the_same_questions_gets_the_picker_again(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("esc")  # this wait: the plain box
+    assert box(a.screen())[0][0].startswith("╭─ answer ─")
+    ref = a.detail.ref
+    a.event({"id": 950, "kind": "status", "data": {"ref": ref, "to": "running"}})
+    a.event({"id": 951, "kind": "question", "data": {"ref": ref, "text": "again", "questions": PICK_QS}})
+    a.event({"id": 952, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
+    assert box(a.screen())[0][0].startswith("╭─ answer · 1/2 ─")

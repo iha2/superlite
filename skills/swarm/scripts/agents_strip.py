@@ -44,10 +44,20 @@ def _int(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else 0
 
 
+def _by_id(events) -> list:
+    """Events in server order: two streams can deliver them out of order. Unnumbered ones keep their place."""
+    last, keys = 0, []
+    for n, e in enumerate(events):
+        i = e.get("id") if isinstance(e, dict) else None
+        last = i if isinstance(i, int) else last
+        keys.append((last, n))
+    return [e for _, e in sorted(zip(keys, events), key=lambda p: p[0])]
+
+
 def agents(events, ended: bool = False) -> list:
     """The run's agents in start order. With the run ended, an agent with no end event is dropped."""
     found: dict = {}
-    for ev in events:
+    for ev in _by_id(events):
         if isinstance(ev, dict) and ev.get("kind") == "status" and _data(ev).get("to") in _RUN_END:
             found = {i: a for i, a in found.items() if a["state"] != "running"}  # they ended with the run
             continue

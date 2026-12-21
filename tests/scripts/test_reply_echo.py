@@ -6,6 +6,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 import cloud_watch  # noqa: E402
 import feed_scroll  # noqa: E402
+import pytest  # noqa: E402
 import reply_echo  # noqa: E402
 from run_detail import Detail  # noqa: E402
 
@@ -127,3 +128,15 @@ def test_watch_plain_prints_the_reply_once(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.count("Two things before I start") == 1
     assert "? 2 questions \u2014 answer below" in out
+
+
+@pytest.mark.parametrize("child", [
+    {"kind": "text", "data": {"text": "READY", "agent": "toolu_1"}},
+    {"kind": "text", "data": {"text": "I read the files and found two callers.", "agent": "toolu_1"}},
+    {"kind": "text", "data": {"text": "READY"}},  # an older server: an untagged one-word ack
+])
+def test_a_subagent_message_does_not_replace_the_main_reply(child):
+    e = reply_echo.Echoes()
+    e.mark({"kind": "text", "data": {"text": "Plan ready. Reply approve to start"}})
+    e.mark(child)
+    assert e.mark({"kind": "result", "data": {"result": "Plan ready. Reply approve to start"}}).get("echo") is True

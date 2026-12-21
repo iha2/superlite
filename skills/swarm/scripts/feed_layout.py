@@ -35,7 +35,7 @@ ACCENT = "1;36"
 TERMINAL = event_render.TERMINAL
 PARKED = ("waiting", *TERMINAL)  # leaving one of these for queued or running is a new turn
 AGENT_TOOLS = ("Agent", "Task")
-_ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off ack, never a main-agent message
+_ACK = reply_echo.ACK  # READY, DONE.: a prime or hand-off ack, never a main-agent message
 
 
 def _paint(s: str, code: str, color: bool) -> str:
