@@ -48,6 +48,7 @@ class Detail:
         self._confirming = False
         self._stop = threading.Event()
         self._done = threading.Event()
+        self._follow_owed = False  # a reopen came while a replay still ran: follow once it ends
         self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
         self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
@@ -96,13 +97,24 @@ class Detail:
         except cloud_client.PROVIDER_ERRORS:
             pass
         finally:
+            self._replay_ended()
+
+    def _replay_ended(self) -> None:
+        """A replay finished: follow the run now if a reopen arrived while it ran and the run is still live."""
+        with self._lock:
+            owed, self._follow_owed = self._follow_owed, False
             self._done.set()
+        if owed and self.run.get("status") not in cloud_watch.TERMINAL:
+            self._follow()
 
     def _follow(self) -> None:
         """Follow the run's own stream again after a reopen: it closed when the run ended, and the workspace stream
         carries only statuses, so without it the agent's replies never reach the feed. One follower at a time."""
         with self._lock:
-            if not self._done.is_set() or self._stop.is_set():
+            if self._stop.is_set():
+                return
+            if not self._done.is_set():
+                self._follow_owed = True  # the running replay may end before the reopen's events
                 return
             self._done.clear()
             after = max(self._ids, default=0)
@@ -114,7 +126,7 @@ class Detail:
         except (cloud_client.PROVIDER_ERRORS, TypeError):  # TypeError: a provider whose events() takes no after
             pass
         finally:
-            self._done.set()
+            self._replay_ended()
 
     def _load_history(self, evs) -> None:
         """Add the history of `evs` (ids up to the boundary), then the live events through on_event.
@@ -223,7 +235,10 @@ class Detail:
         """Take status and waiting_on from a polled or reloaded run row and settle the wait state to match."""
         if not isinstance(run, dict):
             return
+        ended = self.run.get("status") in cloud_watch.TERMINAL
         self._take_wait(run)
+        if ended and self.run.get("status") in ("queued", "running"):
+            self._follow()  # reopened while this pane missed the queued event (a reload or a poll)
         if self.run.get("status") == "waiting":
             if run.get("waiting_on") in ("question", "plan"):
                 self.state.seed(run)

@@ -1,4 +1,5 @@
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -687,3 +688,43 @@ def test_reopen_elsewhere_follows_the_run_stream_on_its_status():
     d.on_event({"id": 5, "kind": "status", "data": {"to": "running"}})  # not from an ended status: no new follow
     time.sleep(0.05)
     assert p.follows == [0, 3]
+
+
+def test_reopen_seen_only_in_a_reloaded_row_follows_the_run_stream():
+    """A reopen picked up by a snapshot reload (stream drop or poll) moves the status without the queued event."""
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "back from a reload"}}]
+    d.sync({"status": "queued", "waiting_on": None})
+    assert _wait_for(d, "back from a reload")
+    assert p.follows == [0, 2]
+
+
+class _SlowHistory(_Reopenable):
+    """The first replay blocks until released, like a long history still streaming in."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+
+    def events(self, ref, after=0):
+        it = super().events(ref, after)
+        if after == 0:
+            self.gate.wait(5)
+        return it
+
+
+def test_reopen_before_history_finishes_follows_once_it_does():
+    p = _SlowHistory(task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    d.start()  # returns after HISTORY_WAIT_S with the replay still blocked
+    assert not d._done.is_set()
+    assert d.submit("try again") == "→ reopened"
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "after the slow history"}}]
+    p.gate.set()
+    assert _wait_for(d, "after the slow history")
+    assert p.follows[0] == 0 and len(p.follows) == 2
