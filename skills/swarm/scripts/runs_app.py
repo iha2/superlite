@@ -5,10 +5,10 @@ Key names passed to key(k): "up" "down" "left" "right" "enter" "esc" "f1" "backs
 key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd), "install"
 (runtime runs plan_view.install_cmd()), or None.
 Views: welcome, list, detail, help, plan_pick, plan_read, install.
-List: up/down/j/k move, enter open, p plan, t window, l live, w needs-you, c compact, r refresh,
+List: up/down/j/k move, enter open, p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
 ? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
-f1 help, ? help and v tool view only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
-the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
+f1 help, ? help, v tool view and o preview only when the input is empty, up/down/pgup/pgdn scroll the feed, home top,
+end back to following the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
 the keys except pgup/pgdn/home/end/f1 (and [ ] ? p while choosing); esc drops to the plain box for that wait. Plan: enter read, d download all, esc back.
 """
 import json
@@ -27,6 +27,7 @@ import feed_scroll  # noqa: E402
 import line_editor  # noqa: E402
 import plan_view  # noqa: E402
 import question_picker  # noqa: E402
+import run_previews  # noqa: E402
 import run_detail  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
@@ -37,8 +38,8 @@ TOAST_S = 4.0
 FLASH_S = 3.0
 BOX_ROWS = 3
 BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
-DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"), ("/approve", ""), ("/cancel", ""),
-                ("p/→", "plan"), ("v", "tools"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
+DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"),
+                ("p/→", "plan"), ("o", "preview"), ("v", "tools"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
@@ -49,35 +50,21 @@ PICKER_FOOT = "esc  type instead"
 
 class App:
     def __init__(self, provider, root, clock, size):
-        self.p = provider
-        self.root = Path(root)
-        self.clock = clock
-        self.size = size
-        self.color = False
-        self.ascii = bool(os.environ.get("SUPERLITE_ASCII"))
-        self.which = shutil.which
-        self.conn = "live"
-        self.model = runs_model.RunsModel(clock())
-        self.compact = False
+        self.p, self.root, self.clock, self.size = provider, Path(root), clock, size
+        self.color, self.ascii = False, bool(os.environ.get("SUPERLITE_ASCII"))
+        self.which, self.conn, self.model = shutil.which, "live", runs_model.RunsModel(clock())
         self.verbose = False  # the run feed's tool view, kept across runs
-        self._asked_innomd = False
-        self._toast = ("", 0.0)
-        self._plan_from = "list"
-        self._plan_run: dict = {}
-        self.detail = None
+        self._asked_innomd = self._confirm = False
+        self._toast = self._flash = ("", 0.0)
+        self._plan_from = self._back = "list"
+        self.detail = self.reader = None
         self.editor = line_editor.LineEditor()
         self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
         self.picker = None  # question_picker.Picker while a question wait with structured questions is open
         self._dismissed = None  # the questions esc (or a sent answer) set aside: no picker again for them
         self._feed_base = 0  # absolute feed line count when following stopped: lines from it on are new
-        self._confirm = False
-        self._flash = ("", 0.0)
-        self._ask = ""
-        self._back = "list"
-        self.docs: list = []
-        self._sel = 0
-        self.reader = None
-        self._doc_name = ""
+        self._ask = self._doc_name = ""
+        self.docs, self._sel, self._plan_run = [], 0, {}
         st = self._load_state()
         self.compact = bool(st.get("compact"))
         f = st.get("filters")
@@ -200,6 +187,8 @@ class App:
             self._open_detail()
         elif k == "p":
             self._open_plan("list")
+        elif k == "o":
+            return self._preview_list()
         elif k == "t":
             m.cycle_window()
             self._save()
@@ -221,6 +210,13 @@ class App:
             self._back, self.view = "list", "help"
         elif k == "q":
             return "quit"
+
+    def _preview_list(self):
+        run = self.model.selected()
+        url = run_previews.fetch_url(self.p, run["ref"]) if run else ""
+        if url:
+            return f"browser:{url}"
+        self._set_toast(run_previews.NONE)
 
     def _open_detail(self):
         run = self.model.selected()
@@ -271,6 +267,11 @@ class App:
         elif k == "v" and not self.editor.buf:  # one line per tool call, or one summary per run of them
             self.verbose = d.verbose = not d.verbose
             self._feed_top = feed_scroll.settle(self._feed_top, self._feed(self.size()[0]))
+        elif k == "o" and not self.editor.buf:
+            url = run_previews.latest_url(d.events() + run_previews.fetch_events(self.p, d.ref))  # feed may be partial
+            if url:
+                return f"browser:{url}"
+            self._set_flash(run_previews.NONE)
         elif k in ("up", "down"):
             self._scroll_feed(1 if k == "down" else -1)
         elif k in ("pgup", "pgdn"):

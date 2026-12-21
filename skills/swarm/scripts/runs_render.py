@@ -357,9 +357,9 @@ def _filter_bar(model, cols, opts):
 
 
 def _footer(cols, opts):
-    items = ["↑↓/j k move", "⏎/→ open", "p plan", "t time", "s status", "l live", "w needs-you", "c compact", "r refresh",
-             "? help", "q quit"]
-    drop = ["r refresh", "c compact", "w needs-you", "l live", "s status", "t time", "p plan", "⏎/→ open", "↑↓/j k move",
+    items = ["↑↓/j k move", "⏎/→ open", "p plan", "o preview", "t time", "s status", "l live", "w needs-you", "c compact",
+             "r refresh", "? help", "q quit"]
+    drop = ["o preview", "r refresh", "c compact", "w needs-you", "l live", "s status", "t time", "p plan", "⏎/→ open", "↑↓/j k move",
             "q quit"]
     while True:
         f = _ascii("  ".join(items)) if opts.get("ascii") else "  ".join(items)

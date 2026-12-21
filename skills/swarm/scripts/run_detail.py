@@ -238,6 +238,11 @@ class Detail:
     def ended(self) -> bool:
         return self.run.get("status") in cloud_watch.TERMINAL
 
+    def events(self) -> list:
+        """A copy of the run's events on the feed, oldest first."""
+        with self._lock:
+            return list(self._events)
+
     def feed(self, color: bool = False) -> tuple:
         """(dropped, items): one feed item per event (feed_layout) and how many were evicted before the first."""
         with self._lock:

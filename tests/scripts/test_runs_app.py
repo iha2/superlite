@@ -223,7 +223,8 @@ def test_expired(fake, tmp_path, clock):
 def test_plan_footers_use_key_map_and_fit(fake, tmp_path, clock):
     a = make(fake, tmp_path, clock)
     open_run(a, "cost-report-rework")
-    assert "/approve" in a.screen()[-1] and "p/→ plan" in a.screen()[-1]
+    assert "p/→ plan" in a.screen()[-1] and "/approve" not in a.screen()[-1]  # the box footer lists it
+    assert "/approve" in "\n".join(box(a.screen())[0])
     a.key("esc")
     a.key("p")
     assert "o browser" in a.screen()[-1]

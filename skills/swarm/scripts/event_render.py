@@ -28,7 +28,7 @@ def use_color(stream=None) -> bool:
     return tty and not os.environ.get("NO_COLOR")
 
 
-_STYLES = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "dim_italic": "2;3"}
+_STYLES = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "cyan": "36", "dim_italic": "2;3"}
 
 
 def _sty(text: str, style: str, color: bool) -> str:
@@ -122,6 +122,12 @@ def _other(event: dict, kind, d: dict, color: bool) -> str | None:
         if to in TERMINAL:
             return _sty(f"\u2717 {line}", "red", color)
         return _sty(f"\u00b7 {line}", "dim", color)
+    if kind == "preview":
+        url = clean(d.get("url"))
+        if not url.startswith(("https://", "http://")) or " " in url:
+            return None
+        name = clean(d.get("label")) or clean(d.get("port"))
+        return _sty(f"\u2197 preview {name} \u2192 {url}", "cyan", color)
     if kind == "result":
         txt = clean(strip_question_block(str(d.get("result") or d.get("text") or ""))).strip()
         return _sty(f"\u2713 result: {txt}", "green", color) if txt and not event.get("echo") else None

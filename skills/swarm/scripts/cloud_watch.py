@@ -54,11 +54,13 @@ class WatchState:
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
-        """Start from the run's current state, so a cursor past the question still answers it."""
-        if not isinstance(task, dict) or task.get("status") != "waiting":
+        """Start from the run's current state, so a cursor past the question still answers it. Any snapshot is the
+        server's word on the wait, so it also stops a failed in-flight answer from restoring the wait it used up."""
+        if not isinstance(task, dict):
             return
-        on = task.get("waiting_on")
+        on = task.get("waiting_on") if task.get("status") == "waiting" else None
         with self.locked:
+            self.gen += 1
             if on in ("question", "plan"):
                 qs = parse_questions(task.get("questions")) if on == "question" else []
                 if qs or self.waiting_on != on:  # a row without questions keeps the ones the event gave
@@ -73,8 +75,9 @@ class WatchState:
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
-            if kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or "")):
-                self.gen += 1
+            refresh_only = kind == "status" and d.get("to") == "waiting" and self.waiting_on is None
+            if not refresh_only and (kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""))):
+                self.gen += 1  # a late `waiting` with nothing open changes nothing: the refresh it asks for may fail
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
                 self.questions = parse_questions(d.get("questions"))

@@ -672,3 +672,51 @@ def test_failed_answer_after_the_run_moved_on_does_not_reopen_the_wait(capsys):
     c.respond.side_effect = respond
     cloud_watch.handle_input(c, "login_fix", "web", s)
     assert s.route("more") == "nudge"
+
+
+def test_late_waiting_status_with_failed_refresh_keeps_the_restore(capsys):
+    # a late `waiting` arrives while the plan change is out; its refresh fails, then the change fails too
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+
+    calls = []
+
+    def respond(ref, text):
+        calls.append(text)
+        if len(calls) == 1:
+            assert s.observe(_status("waiting")) == [("refresh", "")]  # the lookup it asks for fails: no new state
+            raise _err("login_fix: HTTP 502", 502)
+
+    c.respond.side_effect = respond
+    assert cloud_watch.handle_input(c, "login_fix", "add a cache", s) == "failed"
+    assert cloud_watch.handle_input(c, "login_fix", "add a cache", s) == "respond"  # the retry is still an answer
+    assert not c.nudge.called
+
+
+def test_refresh_during_a_failed_answer_wins_over_the_restore(capsys):
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+
+    def respond(ref, text):
+        s.observe(_status("waiting"))
+        s.seed({"status": "waiting", "waiting_on": "question"})  # the refresh says the run now asks a question
+        raise _err("login_fix: HTTP 502", 502)
+
+    c.respond.side_effect = respond
+    cloud_watch.handle_input(c, "login_fix", "add a cache", s)
+    assert s.get() == "question"
+
+
+@pytest.mark.parametrize("snapshot", ["running", "done", "failed"])
+def test_non_waiting_refresh_during_a_failed_answer_blocks_the_restore(capsys, snapshot):
+    c, s = mock.Mock(), cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "plan"})
+
+    def respond(ref, text):
+        s.observe(_status("waiting"))
+        s.seed({"status": snapshot})  # the refresh succeeds: the run is no longer parked
+        raise _err("login_fix: HTTP 502", 502)
+
+    c.respond.side_effect = respond
+    cloud_watch.handle_input(c, "login_fix", "add a cache", s)
+    assert s.route("more") == "nudge"
