@@ -145,6 +145,50 @@ def test_fetch_url_on_a_live_stream_without_preview_returns_empty_quickly():
     p.gate.set()
 
 
+class _StreamingClient(run_previews.cloud_client.Client):
+    """Like CloudFactory: events() is an endless stream; the base Client.events is one JSON GET."""
+    opened = 0
+
+    def events(self, ref, after=0):
+        type(self).opened += 1
+        while True:
+            yield {"kind": "text", "data": {}}
+            time.sleep(0.01)
+
+    def _call(self, method, path, body, ref=None):
+        assert method == "GET" and path.endswith("/events")
+        return [{"kind": "preview", "data": {"url": URL}}]
+
+
+def test_fetch_url_on_a_cloud_client_reads_history_without_opening_a_stream():
+    c = _StreamingClient("http://x", "tok")
+    t0 = time.monotonic()
+    for _ in range(3):
+        assert run_previews.fetch_url(c, "r") == URL
+    assert _StreamingClient.opened == 0
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_fetch_url_stops_reading_a_stream_after_the_wait():
+    closed = []
+
+    class Endless:
+        def events(self, ref, after=0):
+            try:
+                while True:
+                    yield {"kind": "text", "data": {}}
+                    time.sleep(0.01)
+            finally:
+                closed.append(ref)
+
+    assert run_previews.fetch_url(Endless(), "r", wait=0.2) == ""
+    for _ in range(100):
+        if closed:
+            break
+        time.sleep(0.02)
+    assert closed == ["r"]
+
+
 def test_fetch_url_swallows_provider_errors():
     class Down:
         def events(self, ref):
