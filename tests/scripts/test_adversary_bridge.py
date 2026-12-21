@@ -58,3 +58,20 @@ def test_all_modes_pass_through():
 def test_status_and_stop_pass_through_before_source_lookup():
     t = read("skills/adversary/SKILL.md")
     assert t.index("`--status` or `--stop`") < t.index("**Contract.**")
+
+
+def test_saved_contract_needs_the_pr_number_not_just_the_branch():
+    t = read("skills/adversary/SKILL.md")
+    assert "number or branch" not in t and "a branch name is not enough" in t
+
+
+def test_archived_plan_resolves_into_the_archive():
+    t = read("skills/adversary/SKILL.md")
+    assert "read the same file name in the archive folder" in t
+    assert "`<archive>/plan.md` for an archived one" in t
+
+
+def test_archive_found_by_session_slug_after_shipping_and_ambiguity_asks():
+    t = read("skills/adversary/SKILL.md")
+    assert "whose `slug` matches the PR's head branch (`superlite/sessions/<slug>`" in t
+    assert "several runs that fit equally: ask which run" in t
