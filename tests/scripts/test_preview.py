@@ -89,7 +89,7 @@ def test_feed_preview_is_escape_safe_and_http_only():
 SERVER_PATTERN = re.compile(
     r"^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|exec|command|nohup|then|do|else|elif|if|while|until|!)\s+)*"
     r"(?:(?:\S*/)?(?:bash|sh|zsh)\s+)?[\"']?(?:[^\s\"';&|]*/)?superlite-cli[\"']?"
-    r"\s+preview\s+([1-9][0-9]{0,4})(?![0-9])(?:\s+(.*?))??\s*(?=$|[<>]|\s[0-9]+[<>])",
+    r"\s+preview\s+([1-9][0-9]{0,4})(?![0-9])(?:\s+([^<>]*))?(?=$|[<>])",
     re.S,
 )
 
