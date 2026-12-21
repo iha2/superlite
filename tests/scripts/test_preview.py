@@ -32,7 +32,7 @@ def cli(*args, template=None):
     if template is not None:
         env["SLCLOUD_PREVIEW_URL"] = template
     return subprocess.run([BASH, str(SCRIPTS / "superlite-cli"), "preview", *args],
-                          capture_output=True, text=True, env=env)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
 
 
 # --- CLI -------------------------------------------------------------------
