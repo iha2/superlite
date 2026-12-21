@@ -266,7 +266,7 @@ class App:
         elif k == "p" and not self.editor.buf:
             self._open_plan("detail")
         elif k == "o" and not self.editor.buf:
-            url = run_previews.latest_url(d.events()) or run_previews.fetch_url(self.p, d.ref)
+            url = run_previews.latest_url(d.events() + run_previews.fetch_events(self.p, d.ref))  # feed may be partial
             if url:
                 return f"browser:{url}"
             self._set_flash(run_previews.NONE)

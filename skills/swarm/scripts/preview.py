@@ -10,6 +10,7 @@ URL is http://localhost:<port>/. The server must listen on 0.0.0.0. Bad port: ex
 """
 import argparse
 import os
+import re
 import sys
 import unicodedata
 
@@ -34,7 +35,7 @@ def preview_url(port: int, template: str | None = None) -> str:
 
 
 def _port(text: str) -> int:
-    if not text.isdigit() or text.startswith("0") or not 1 <= int(text) <= 65535:
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", text) or int(text) > 65535:  # ASCII only, as the server matches
         raise argparse.ArgumentTypeError(f"port must be 1-65535, got {text!r}")
     return int(text)
 

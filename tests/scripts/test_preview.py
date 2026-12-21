@@ -53,7 +53,7 @@ def test_label_of_several_words():
     assert cli("8000", "api", "server", template=TPL).stdout.strip().startswith("preview: api server https://")
 
 
-@pytest.mark.parametrize("bad", ["0", "abc", "65536", "-1", "080"])
+@pytest.mark.parametrize("bad", ["0", "abc", "65536", "-1", "080", "\u00b2", "\uff13\uff10\uff10\uff10", "3\u0663"])
 def test_bad_port_exits_2(bad):
     r = cli(bad)
     assert r.returncode == 2
@@ -86,7 +86,7 @@ def test_feed_preview_is_escape_safe_and_http_only():
 
 # The server's detection pattern (superlite-cloud src/slcloud/previews.py); the documented invocation must match it.
 SERVER_PATTERN = re.compile(
-    r"(?:^|[\s;&|/])superlite-cli[\"']?\s+preview\s+([1-9]\d{0,4})(?:\s+(.*?))??\s*(?=$|[;&|<>]|\s\d+[<>])", re.M)
+    r"(?:^|[\s;&|/])superlite-cli[\"']?\s+preview\s+([1-9][0-9]{0,4})(?![0-9])(?:\s+(.*?))??\s*(?=$|[;&|<>]|\s[0-9]+[<>])", re.M)
 
 
 def test_documented_invocations_are_detected_by_the_server():
@@ -268,3 +268,14 @@ def test_o_in_list_with_no_run_selected_does_not_crash(app):
     a.model.selected = lambda: None
     assert a.key("o") is None
     assert run_previews.NONE in "\n".join(a.screen())
+
+
+def test_o_in_detail_prefers_newer_history_over_a_partial_feed(app, monkeypatch):
+    a, fake = app
+    _announce(fake, a)
+    a.key("enter")
+    newer = "https://abc123def456-4000.preview.example.com/"
+    monkeypatch.setattr(a.detail, "events", lambda: [{"id": 1, "kind": "preview", "data": {"url": URL}}])
+    monkeypatch.setattr(run_previews, "fetch_events",
+                        lambda p, ref, wait=run_previews.HISTORY_S: [{"id": 7, "kind": "preview", "data": {"url": newer}}])
+    assert a.key("o") == f"browser:{newer}"

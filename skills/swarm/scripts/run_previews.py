@@ -67,7 +67,12 @@ def _history(provider, ref: str):
 
 
 def fetch_url(provider, ref: str, wait: float = HISTORY_S) -> str:
-    """The newest preview URL of run `ref` from its event history; "" when none or the call fails.
+    """The newest preview URL of run `ref` from its event history; "" when none or the call fails."""
+    return latest_url(fetch_events(provider, ref, wait))
+
+
+def fetch_events(provider, ref: str, wait: float = HISTORY_S) -> list:
+    """Run `ref`'s event history as far as it arrived within `wait` seconds; [] when the call fails.
 
     Read in a daemon worker so a slow or streaming provider never blocks the key handler; the caller
     takes what arrived within `wait` seconds, then the worker stops at its next event and closes the stream."""
@@ -93,4 +98,4 @@ def fetch_url(provider, ref: str, wait: float = HISTORY_S) -> str:
     threading.Thread(target=read, daemon=True).start()
     done.wait(wait)
     stop.set()
-    return latest_url(list(seen))
+    return list(seen)
