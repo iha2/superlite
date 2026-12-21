@@ -85,8 +85,13 @@ def test_feed_preview_is_escape_safe_and_http_only():
 
 
 # The server's detection pattern (superlite-cloud src/slcloud/previews.py); the documented invocation must match it.
+# It needs the CLI first in a simple command (the server splits a call at separators first).
 SERVER_PATTERN = re.compile(
-    r"(?:^|[\s;&|/])superlite-cli[\"']?\s+preview\s+([1-9][0-9]{0,4})(?![0-9])(?:\s+(.*?))??\s*(?=$|[;&|<>]|\s[0-9]+[<>])", re.M)
+    r"^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|exec|command|nohup|then|do|else|elif|if|while|until|!)\s+)*"
+    r"(?:(?:\S*/)?(?:bash|sh|zsh)\s+)?[\"']?(?:[^\s\"';&|]*/)?superlite-cli[\"']?"
+    r"\s+preview\s+([1-9][0-9]{0,4})(?![0-9])(?:\s+(.*?))??\s*(?=$|[<>]|\s[0-9]+[<>])",
+    re.S,
+)
 
 
 def test_documented_invocations_are_detected_by_the_server():
@@ -95,7 +100,7 @@ def test_documented_invocations_are_detected_by_the_server():
     assert examples, "implementing.md shows how to announce a preview"
     for ex in examples:
         cmd = ex.replace("<port>", "3000").replace(" [label]", " dashboard")
-        assert SERVER_PATTERN.search(cmd), ex
+        assert SERVER_PATTERN.match(cmd), ex
 
 
 def test_label_follows_server_rules():
