@@ -5,9 +5,9 @@ Key names passed to key(k): "up" "down" "left" "right" "enter" "esc" "f1" "backs
 key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd), "install"
 (runtime runs plan_view.install_cmd()), or None.
 Views: welcome, list, detail, help, plan_pick, plan_read, install.
-List: up/down/j/k move, enter open, p plan, t window, l live, w needs-you, c compact, r refresh,
+List: up/down/j/k move, enter open, p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
 ? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
-f1 help, ? help only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
+f1 help, ? help and o preview only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
 the newest lines. Plan: enter read, d download all, esc back.
 """
 import bisect
@@ -25,6 +25,7 @@ if _HERE not in sys.path:
 import cloud_client  # noqa: E402
 import line_editor  # noqa: E402
 import plan_view  # noqa: E402
+import run_previews  # noqa: E402
 import run_detail  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
@@ -36,7 +37,7 @@ FLASH_S = 3.0
 BOX_ROWS = 3
 BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
 DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"), ("/approve", ""), ("/cancel", ""),
-                ("p/→", "plan"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
+                ("p/→", "plan"), ("o", "preview"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
@@ -200,6 +201,8 @@ class App:
             self._open_detail()
         elif k == "p":
             self._open_plan("list")
+        elif k == "o":
+            return self._preview_list()
         elif k == "t":
             m.cycle_window()
             self._save()
@@ -221,6 +224,14 @@ class App:
             self._back, self.view = "list", "help"
         elif k == "q":
             return "quit"
+
+    def _preview_list(self):
+        run = self.model.selected()
+        url = run_previews.fetch_url(self.p, run["ref"]) if run else ""
+        if url:
+            return f"browser:{url}"
+        self._set_toast(run_previews.NONE)
+        return None
 
     def _open_detail(self):
         run = self.model.selected()
@@ -254,6 +265,11 @@ class App:
             self._step(1 if k == "]" else -1)
         elif k == "p" and not self.editor.buf:
             self._open_plan("detail")
+        elif k == "o" and not self.editor.buf:
+            url = run_previews.latest_url(d.events() + run_previews.fetch_events(self.p, d.ref))  # feed may be partial
+            if url:
+                return f"browser:{url}"
+            self._set_flash(run_previews.NONE)
         elif k in ("up", "down"):
             self._scroll_feed(1 if k == "down" else -1)
         elif k in ("pgup", "pgdn"):
