@@ -687,7 +687,7 @@ def test_reopen_elsewhere_follows_the_run_stream_on_its_status():
     d._done.wait(2)
     d.on_event({"id": 5, "kind": "status", "data": {"to": "running"}})  # not from an ended status: no new follow
     time.sleep(0.05)
-    assert p.follows == [0, 3]
+    assert p.follows == [0, 2]  # from the run stream's own cursor; the workspace copy of #3 is dropped by id
 
 
 def test_reopen_seen_only_in_a_reloaded_row_follows_the_run_stream():
@@ -751,7 +751,7 @@ def test_a_follow_that_fails_ends_cleanly(monkeypatch):
             break
         time.sleep(0.01)
     time.sleep(0.05)
-    assert p.follows == [0, 3] and d._done.is_set()
+    assert p.follows == [0, 2] and d._done.is_set()
     assert crashes == []  # the provider's OSError was caught, not a TypeError from the except clause
 
 
