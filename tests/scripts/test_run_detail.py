@@ -845,3 +845,44 @@ def test_a_reload_that_finds_the_reopened_run_already_waiting_follows_it():
               {"id": 5, "kind": "status", "data": {"to": "waiting"}}]
     d.sync({"status": "waiting", "waiting_on": "question"})
     assert _wait_for(d, "which repo?")
+
+
+class _FastRunProv(Prov):
+    """The whole attempt streams in while the request is still in flight."""
+    def __init__(self, d_box, **kw):
+        super().__init__(**kw)
+        self.d_box = d_box
+
+    def nudge(self, ref, text):
+        st = super().nudge(ref, text)
+        for i, to in ((60, "queued"), (61, "running"), (62, "done")):
+            self.d_box[0].on_event({"id": i, "kind": "status", "data": {"to": to}})
+        return st
+
+    def respond(self, ref, text):
+        super().respond(ref, text)
+        for i, to in ((60, "queued"), (61, "running"), (62, "done")):
+            self.d_box[0].on_event({"id": i, "kind": "status", "data": {"to": to}})
+
+
+def test_a_reopen_does_not_overwrite_a_newer_status_that_came_first():
+    box = []
+    p = _FastRunProv(box, task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 40, "kind": "status", "data": {"to": "failed"}})
+    assert d.submit("again") == "→ reopened"
+    assert d.run["status"] == "done"
+
+
+def test_an_answer_does_not_overwrite_a_newer_status_that_came_first():
+    box = []
+    p = _FastRunProv(box, task={"status": "waiting", "waiting_on": "question"})
+    d = Detail(p, mkrun("waiting", "question"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    assert d.submit("btree") == "→ answered"
+    assert d.run["status"] == "done"

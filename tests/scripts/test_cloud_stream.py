@@ -149,9 +149,12 @@ def test_result_then_done_ends_after_done(fake):
     assert len(calls) == 1
 
 
-def test_embedded_result_ends_immediately(fake):
-    fake[1].append(frame(1, data='{"to": "done", "result": "PR"}') + frame(2, kind="result", data='{"text": "x"}'))
-    assert [e["id"] for e in run()] == [1]
+def test_embedded_result_ends_without_reconnecting(fake):
+    calls, q = fake
+    q.append(frame(1, data='{"to": "done", "result": "PR"}') + frame(2, kind="result", data='{"text": "x"}'))
+    clock = iter([0, 0, 99])  # the burst drains; a frame after DRAIN_S would not be read
+    assert [e["id"] for e in run(clock=lambda: next(clock, 99))] == [1]
+    assert len(calls) == 1
 
 
 def test_done_then_result_within_grace(fake):
@@ -211,3 +214,19 @@ def test_reopened_run_streams_past_its_old_end(fake):
     out = run(clock=lambda: 0.0)
     assert [e["id"] for e in out] == list(range(1, 11))
     assert len(calls) == 2
+
+
+def test_an_old_end_with_its_result_in_the_replay_does_not_stop_the_stream(fake):
+    """Opening a run reopened earlier: done → its result → queued arrive in one replay burst."""
+    calls, q = fake
+    st = lambda i, to: frame(i, data='{"run": "login_fix", "to": "%s"}' % to)  # noqa: E731
+    q.append(st(1, "done") + frame(2, kind="result", data='{"text": "first"}') + st(3, "queued")
+             + frame(4, kind="text", data='{"text": "second attempt"}') + st(5, "done"))
+    assert [e["id"] for e in run(clock=lambda: 0.0)] == [1, 2, 3, 4, 5]
+
+
+def test_an_old_end_with_an_embedded_result_does_not_stop_the_stream(fake):
+    calls, q = fake
+    q.append(frame(1, data='{"to": "done", "result": "PR"}') + frame(2, data='{"to": "queued"}')
+             + frame(3, kind="text", data='{"text": "again"}') + frame(4, data='{"to": "failed"}'))
+    assert [e["id"] for e in run(clock=lambda: 0.0)] == [1, 2, 3, 4]

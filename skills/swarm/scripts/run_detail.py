@@ -324,6 +324,7 @@ class Detail:
         events on. An older cloud refuses an ended run with 409 "has ended"; any other refusal is shown as given. A plain
         2xx means the run was live again already, so the line went as a nudge."""
         self._label(("reopened", text))  # before the request: its queued status can arrive before the reply
+        seen = self._applied
         try:
             st = self.p.nudge(self.ref, text)
         except cloud_client.CloudError as e:
@@ -331,12 +332,18 @@ class Detail:
             why = OLD_CLOUD if getattr(e, "status", None) == 409 and "has ended" in str(e) else self._err(e)
             self._note(why)  # the flash fades; the feed keeps why nothing happened
             return why
-        self.run["status"], self.run["waiting_on"] = "queued", None
+        self._queued_unless_moved(seen)
         self._follow()
         if st != "reopened":  # 2xx without "reopened": the run was already live again (reopened elsewhere)
             self._label(None)
             return "→ queued · delivers when the agent next reads input"
         return "→ reopened"
+
+    def _queued_unless_moved(self, seen: int) -> None:
+        """Show the run queued after a send, unless a newer status already arrived while the request was out."""
+        with self._lock:
+            if self._applied == seen:
+                self.run["status"], self.run["waiting_on"] = "queued", None
 
     def _label(self, answer) -> None:
         """What the next fresh queued/running status shows on its turn rule; None takes back one not yet shown."""
@@ -359,13 +366,14 @@ class Detail:
         guess = ("approved", "") if text == "/approve" and on == "plan" else (
             "asked for a change" if on == "plan" else "answered", text)
         self._label(guess if on in cloud_watch.ANSWERED else None)  # set before the request, as in _reopen
+        seen = self._applied
         res, said = self._send(text)
         if res not in ("respond", "approve"):
             self._label(None)
         if res is None:
             return said
         if res in ("respond", "approve"):
-            self.run["status"], self.run["waiting_on"] = "queued", None
+            self._queued_unless_moved(seen)
         if res == "approve":
             return "→ approved"
         if res == "respond":
