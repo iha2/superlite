@@ -169,6 +169,24 @@ def test_fetch_url_on_a_cloud_client_reads_history_without_opening_a_stream():
     assert time.monotonic() - t0 < 1.0
 
 
+def test_fetch_url_unwraps_the_tuis_polling_provider():
+    """runs_tui wraps the cloud client in _Polling; the wrapped client must still use the history GET."""
+    import runs_tui
+    c = runs_tui._Polling(_StreamingClient("http://x", "tok"))
+    before = _StreamingClient.opened
+    t0 = time.monotonic()
+    assert run_previews.fetch_url(c, "r") == URL
+    assert _StreamingClient.opened == before
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_latest_url_picks_highest_event_id_not_arrival_order():
+    old = {"id": 5, "kind": "preview", "data": {"url": "https://old/"}}
+    new = {"id": 9, "kind": "preview", "data": {"url": URL}}
+    assert run_previews.latest_url([new, old]) == URL
+    assert run_previews.latest_url([old, new]) == URL
+
+
 def test_fetch_url_stops_reading_a_stream_after_the_wait():
     closed = []
 

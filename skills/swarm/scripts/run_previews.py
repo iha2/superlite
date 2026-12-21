@@ -18,23 +18,51 @@ NONE = "no preview for this run"
 HISTORY_S = 1.5  # how long `o` reads a run's stream: history arrives first, the live tail never ends
 
 
-def latest_url(events) -> str:
-    """The URL of the newest preview event with an http(s) URL, else ""."""
-    for e in reversed(list(events or [])):
-        if not isinstance(e, dict) or e.get("kind") != "preview":
-            continue
-        d = e.get("data")
-        url = d.get("url") if isinstance(d, dict) else None
-        if isinstance(url, str) and url.startswith(("https://", "http://")) and not any(c.isspace() or not c.isprintable() for c in url):
-            return url
+def _url(e) -> str:
+    """The preview URL of one event: http(s) with no space or control character, else ""."""
+    if not isinstance(e, dict) or e.get("kind") != "preview":
+        return ""
+    d = e.get("data")
+    url = d.get("url") if isinstance(d, dict) else None
+    if isinstance(url, str) and url.startswith(("https://", "http://")) and all(c.isprintable() and not c.isspace()
+                                                                                for c in url):
+        return url
     return ""
+
+
+def latest_url(events) -> str:
+    """The URL of the newest preview event, else "". Newest is the highest server event id, since a feed
+    can hold history appended after live events; events without an int id count by position."""
+    best, best_key = "", None
+    for i, e in enumerate(list(events or [])):
+        url = _url(e)
+        if not url:
+            continue
+        eid = e.get("id")
+        key = (eid, i) if isinstance(eid, int) and not isinstance(eid, bool) else (-1, i)
+        if best_key is None or key > best_key:
+            best, best_key = url, key
+    return best
+
+
+def _client(provider):
+    """The cloud client behind a provider, through wrappers such as runs_tui._Polling (its `_inner`)."""
+    for _ in range(4):
+        if isinstance(provider, cloud_client.Client):
+            return provider
+        inner = vars(provider).get("_inner") if hasattr(provider, "__dict__") else None
+        if inner is None:
+            return None
+        provider = inner
+    return None
 
 
 def _history(provider, ref: str):
     """The run's events so far. A cloud client's events() may be a live SSE stream (CloudFactory);
     the base Client.events is one JSON GET of the history, so use that and never open a stream."""
-    if isinstance(provider, cloud_client.Client):
-        return cloud_client.Client.events(provider, ref)
+    client = _client(provider)
+    if client is not None:
+        return cloud_client.Client.events(client, ref)
     return provider.events(ref)
 
 
