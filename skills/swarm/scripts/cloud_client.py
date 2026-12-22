@@ -75,8 +75,11 @@ class Client:
     def runs(self, all: bool = False) -> list[dict]:
         return self._call("GET", "/api/tasks?all=1" if all else "/api/tasks")
 
-    def nudge(self, ref: str, text: str) -> None:
-        self._call("POST", self._task(ref, "/nudge", "runs"), {"text": text}, ref, expect=(202,))
+    def nudge(self, ref: str, text: str) -> str | None:
+        """Send a nudge; the server's word on it ("queued" until the worker hands it to the agent), or None."""
+        res = self._call("POST", self._task(ref, "/nudge", "runs"), {"text": text}, ref, expect=(202,))
+        st = res.get("status") if isinstance(res, dict) else None
+        return st if isinstance(st, str) else None
 
     def give(self, ref: str, email: str) -> dict:
         return self._call("POST", self._task(ref, "/give", "runs"), {"email": email}, ref)

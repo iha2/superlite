@@ -1,11 +1,16 @@
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 
 import cloud_client  # noqa: E402
 import cloud_watch  # noqa: E402
+import feed_scroll  # noqa: E402
+import run_detail  # noqa: E402
 from run_detail import Detail  # noqa: E402
+import pytest  # noqa: E402
 
 
 def err(status, msg="boom"):
@@ -34,6 +39,7 @@ class Prov:
 
     def nudge(self, ref, text):
         self._do("nudge", ref, text)
+        return getattr(self, "nudge_status", None)
 
     def respond(self, ref, text):
         self._do("respond", ref, text)
@@ -61,13 +67,23 @@ def test_prompt_kinds():
     assert det("waiting", "question")[0].prompt() == "answer› "
     assert det("waiting", "plan")[0].prompt() == "approve?› "
     assert det("running")[0].prompt() == "nudge› "
-    assert det("done")[0].prompt() == "run ended"
+    assert det("done")[0].prompt() == "reopen› "
+    assert det("failed")[0].prompt() == "reopen› "
+    assert det("cancelled")[0].prompt() == "run ended"
 
 
 def test_nudge():
     d, p = det()
-    assert d.submit("hurry up") == "→ sent"
+    assert d.submit("hurry up") == "→ queued · delivers when the agent next reads input"
     assert p.calls == [("nudge", "r1", "hurry up")]
+
+
+def test_nudge_status_from_the_server():
+    d, p = det()
+    p.nudge_status = "delivered"
+    assert d.submit("hurry up") == "→ delivered"
+    p.nudge_status = "unsupported"
+    assert d.submit("again") == "✗ not delivered: this agent takes no nudges"
 
 
 def test_answer():
@@ -118,8 +134,31 @@ def test_eviction_counts_the_dropped_feed_lines(monkeypatch):
     d, _ = det()
     for i in range(5):
         d.on_event({"id": 100 + i, "kind": "text", "data": {"text": f"m{i}\nsecond"}})
+    dropped, lines = d.feed()  # a markdown message is one feed line, wrapped to rows by feed_scroll
+    assert dropped == 2 and str(lines[0]) == "⏺ m2\n  second" and len(lines) == 3
+    assert feed_scroll.build(dropped, lines, 80)[0][:2] == ["⏺ m2", "  second"]
+
+
+def test_feed_is_one_item_per_event_and_eviction_counts_events(monkeypatch):
+    import run_detail
+    monkeypatch.setattr(run_detail, "MAX_EVENTS", 4)
+    d, _ = det()
+    for i in range(6):
+        d.on_event({"id": 100 + i, "kind": "tool", "data": {"tool": "Bash", "target": str(i)}})
     dropped, lines = d.feed()
-    assert dropped == 4 and lines[0] == "⏺ m2" and len(lines) == 6
+    assert dropped == 2 and len(lines) == 4
+    assert feed_scroll.build(dropped, lines, 80)[0] == ["  ⎿ 4 tool calls (Bash ×4)"]
+    d.verbose = True
+    assert feed_scroll.build(*d.feed(), 80)[0] == [f"  ⎿ Bash  {i}" for i in range(2, 6)]
+
+
+def test_an_answer_sent_here_shows_on_the_turn_rule():
+    d, _ = det("waiting", "question")
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    assert d.submit("btree") == "→ answered"
+    d.on_event({"id": 51, "kind": "status", "data": {"to": "queued"}})
+    rows = feed_scroll.build(*d.feed(), 60)[0]
+    assert any(r.startswith("──── you answered: btree · ") for r in rows)
 
 
 def test_cancel_asks():
@@ -163,7 +202,7 @@ def test_handle_input_is_the_router(monkeypatch):
 
     monkeypatch.setattr(cloud_watch, "handle_input", spy)
     d, p = det()
-    assert d.submit("hello") == "→ sent"
+    assert d.submit("hello").startswith("→ queued")
     assert seen[0][:3] == (p, "r1", "hello")
     assert isinstance(seen[0][3], cloud_watch.WatchState)
     assert p.calls == []  # the spy replaced the sending
@@ -172,18 +211,71 @@ def test_handle_input_is_the_router(monkeypatch):
     assert seen[-1][2] == "/cancel"
 
 
-def test_ended_rejects_input():
-    d, p = det("done")
-    assert d.ended()
+def test_cancelled_rejects_input():
+    d, p = det("cancelled")
+    assert d.ended() and d.mode() == "ended"
     assert d.submit("hello") == "run ended"
     assert d.submit("/cancel") == "run ended"
     assert p.calls == []
 
 
+@pytest.mark.parametrize("status", ["done", "failed"])
+def test_reopen_a_done_or_failed_run(status):
+    d, p = det(status)
+    d.on_event({"id": 40, "kind": "status", "data": {"run": "x", "to": status}})  # how the run ended, in its feed
+    assert d.ended() and d.mode() == "reopen"
+    p.nudge_status = "reopened"
+    assert d.submit("  fix the flaky test  ") == "→ reopened"
+    assert p.calls == [("nudge", "r1", "fix the flaky test")]
+    assert d.run["status"] == "queued" and not d.ended() and d.mode() == "nudge"
+    # the server's queued status opens a new turn, labelled with what was sent
+    d.on_event({"id": 50, "kind": "status", "data": {"run": "x", "to": "queued"}})
+    assert any("you reopened: fix the flaky test" in str(i) for i in d.feed_lines())
+
+
+def test_reopen_rejects_cancel_and_blank():
+    d, p = det("done")
+    assert d.submit("/cancel") == "run ended"
+    assert d.submit("   ") == ""
+    assert p.calls == [] and d.run["status"] == "done"
+
+
+def test_reopen_on_an_older_cloud():
+    d, p = det("failed")
+    p.fail = err(409, "migrate-db-index has ended")
+    assert d.submit("again") == "✗ this cloud can't reopen runs yet"
+    assert d.run["status"] == "failed" and d.mode() == "reopen"
+
+
+def test_reopen_of_a_run_already_live_again_is_a_delivered_nudge():
+    """Review: a 2xx other than "reopened" means another client reopened it first; the line was delivered."""
+    d, p = det("done")
+    p.nudge_status = "queued"
+    assert d.submit("again") == "→ queued · delivers when the agent next reads input"
+    assert d.run["status"] == "queued" and d.mode() == "nudge"
+
+
+@pytest.mark.parametrize("msg", ["name in use", "migrate-db-index was cancelled; cancelled runs are final"])
+def test_reopen_refusal_shown_as_given(msg):
+    d, p = det("done")
+    p.fail = err(409, msg)
+    assert d.submit("again") == f"✗ {msg}"
+    assert d.run["status"] == "done"
+
+
+def test_reopen_login_expired():
+    d, p = det("done")
+    p.fail = err(401)
+    assert d.submit("again") == run_detail.LOGIN_EXPIRED
+
+
 def test_ended_by_event():
     d, p = det()
-    d.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "done"}})
+    d.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "cancelled"}})
     assert d.ended() and d.submit("x") == "run ended"
+    d2, _ = det()
+    d2.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": "done"}})
+    assert d2.ended() and d2.mode() == "reopen"
 
 
 def test_held_answer_sent_on_waiting():
@@ -204,8 +296,8 @@ def test_feed_render():
     d.start()
     d.on_event({"id": 3, "kind": "nudge", "data": {"text": "go"}})
     lines = d.feed_lines()
-    assert lines[0] == "⏺ hello" and lines[1] == "  world"
-    assert "⏺ Read(a.py)" in lines
+    assert feed_scroll.build(0, lines, 80)[0][:2] == ["⏺ hello", "  world"]
+    assert "  ⎿ Read  a.py" in feed_scroll.build(0, lines, 80)[0]
     assert lines[-1] == "» nudge: go"
     assert not any("\x1b" in ln for ln in lines)
     assert any("\x1b" in ln for ln in d.feed_lines(color=True))
@@ -309,7 +401,8 @@ def test_live_events_keep_flowing_without_a_workspace_stream(monkeypatch):
     d.close()
 
 
-def test_live_events_left_to_the_workspace_stream(monkeypatch):
+def test_live_events_keep_flowing_beside_a_workspace_stream(monkeypatch):
+    """The workspace stream carries only status events: the per-run stream still feeds the detail live."""
     import time
     gate = __import__("threading").Event()
     P = _gapped(monkeypatch, gate)
@@ -319,7 +412,10 @@ def test_live_events_left_to_the_workspace_stream(monkeypatch):
     time.sleep(0.3)
     gate.set()
     d._done.wait(2)
-    assert [e["id"] for e in d._events] == [3]  # on_event delivers live ones: no duplicates
+    assert [e["id"] for e in d._events] == [3, 8, 9]
+    d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})  # the workspace copy
+    assert [e["id"] for e in d._events] == [3, 8, 9] and d.mode() == "answer"
+    d.close()
 
 
 def test_sync_settles_the_wait_state_from_a_polled_row():
@@ -350,16 +446,16 @@ def _raced(workspace):
 
 
 def test_events_after_the_boundary_are_live_with_a_workspace_stream():
-    """Regression (Copilot 4923320570): the workspace copies of a racing question still open the wait."""
+    """Regression (Copilot 4923320570): a racing question opens the wait; its workspace copies change nothing."""
     p = _raced(workspace=True)
     d = Detail(p, mkrun())
     d.start()
     d._done.wait(2)
     assert d.state.history_until == 7
     d.on_event({"id": 8, "kind": "question", "data": {"text": "which db?"}})
-    assert d.mode() == "answer"
-    assert "held" in d.submit("btree")
     d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})
+    assert d.mode() == "answer"
+    assert d.submit("btree") == "→ answered"
     assert p.calls == [("respond", "r1", "btree")]
     assert [e["id"] for e in d._events] == [3, 7, 8, 9]
 
@@ -438,11 +534,381 @@ import pytest  # noqa: E402
 @pytest.mark.parametrize("alias", ["succeeded", "completed", "success", "error", "canceled"])
 def test_list_terminal_aliases_end_detail(alias):
     d, p = det(alias)
-    assert d.ended() and d.submit("x") == "run ended"
-    assert p.calls == []
+    assert d.ended()
+    assert d.mode() == ("ended" if alias == "canceled" else "reopen")
     d2, _ = det()
     d2.on_event({"id": 9, "kind": "status", "data": {"run": "x", "to": alias}})
-    assert d2.ended()
+    assert d2.ended() and d2.mode() == ("ended" if alias == "canceled" else "reopen")
     d3, _ = det()
     d3.sync(mkrun(alias))
     assert d3.ended()
+
+
+def test_reply_after_an_answer_reaches_the_feed_beside_a_status_only_workspace_stream():
+    """Regression: /api/events carries only status events, so a resumed run's new reply (text, question, result)
+    must come from the per-run stream. Ids are the live defect_dashboard_on sequence after a POST /respond."""
+    reply = "Here are the four questions again, shorter"
+
+    class P(Prov):
+        workspace_events = lambda self, after=0: iter(())  # noqa: E731
+
+        def last_event_id(self):
+            return 229
+
+        def events(self, ref, after=0):
+            yield {"id": 217, "kind": "text", "data": {"text": "old reply"}}
+            yield {"id": 230, "kind": "status", "data": {"to": "queued"}}
+            yield {"id": 231, "kind": "status", "data": {"to": "running"}}
+            yield {"id": 232, "kind": "text", "data": {"text": reply}}
+            yield {"id": 233, "kind": "question", "data": {"text": reply, "questions": None}}
+            yield {"id": 234, "kind": "result", "data": {"text": reply}}
+            yield {"id": 235, "kind": "status", "data": {"to": "waiting"}}
+
+    p = P(task={"status": "waiting", "waiting_on": "question"})
+    d = Detail(p, mkrun("waiting", "question"))
+    d.start()
+    d._done.wait(2)
+    for i, to in ((230, "queued"), (231, "running"), (235, "waiting")):  # the workspace copies: status only
+        d.on_event({"id": i, "kind": "status", "data": {"to": to}})
+    lines = d.feed_lines()
+    assert any(reply in ln and ln.startswith("\u23fa") for ln in lines)
+    assert sum(reply in ln for ln in lines) == 1  # the question and result repeat it: shown once (reply_echo)
+    assert "? waiting on your answer" in lines
+    assert [e["id"] for e in d._events] == [217, 230, 231, 232, 233, 234, 235]
+    assert d.mode() == "answer" and d.submit("btree") == "→ answered"
+    assert p.calls == [("respond", "r1", "btree")]
+
+
+def test_a_question_older_than_an_applied_waiting_status_is_shown_but_not_reopened():
+    """The workspace copy of `waiting` can beat the per-run question: the late question must not reset the wait."""
+    d, p = det()
+    d.on_event({"id": 9, "kind": "status", "data": {"to": "waiting"}})
+    d.state.seed({"status": "waiting", "waiting_on": "question"})
+    d.on_event({"id": 8, "kind": "question", "data": {"text": "which db?"}})
+    assert any("which db?" in ln for ln in d.feed_lines())
+    assert d.submit("btree") == "→ answered"
+
+
+SANDBOX_ERR = '{"msg":"exec container process `/usr/bin/claude`: Exec format error","level":"error"}'
+
+
+def _notes(d):
+    return [i for i in d.feed_lines() if "Exec format error" in str(i) or "can't reopen" in str(i)]
+
+
+def test_failed_status_puts_the_error_on_the_feed():
+    d, p = det("queued")
+    p._task = {"status": "failed", "error": SANDBOX_ERR}
+    d.on_event({"id": 60, "kind": "status", "data": {"run": "x", "to": "failed"}})
+    for _ in range(100):
+        if any("Exec format" in str(i) for i in d.feed_lines()):
+            break
+        time.sleep(0.01)
+    lines = [str(i) for i in d.feed_lines()]
+    assert any("✗ exec container process `/usr/bin/claude`: Exec format error" in ln for ln in lines)
+    assert not any('"level"' in ln for ln in lines)  # the JSON wrapper is dropped
+
+
+def test_opening_a_failed_run_shows_its_error_under_the_history():
+    run = mkrun("failed")
+    p = Prov(task={"status": "failed", "error": "boom: out of disk"},
+             events=[{"id": 1, "kind": "text", "data": {"text": "working"}}])
+    p.last_event_id = lambda: 5
+    d = Detail(p, run)
+    d.start()
+    d._done.wait(2)
+    lines = [str(i) for i in d.feed_lines()]
+    at = next(k for k, ln in enumerate(lines) if "boom: out of disk" in ln)
+    assert any("working" in ln for ln in lines[:at])
+
+
+def test_failed_status_without_an_error_adds_nothing():
+    d, p = det("queued")
+    n = len(d.feed_lines())
+    p._task = {"status": "failed"}
+    d.on_event({"id": 60, "kind": "status", "data": {"run": "x", "to": "failed"}})
+    time.sleep(0.1)
+    assert not any("✗ " in str(i) and "failed" not in str(i) for i in d.feed_lines()[n:])
+
+
+def test_refused_reopen_stays_on_the_feed():
+    d, p = det("failed")
+    p.fail = err(409, "migrate-db-index has ended")
+    d.submit("again")
+    assert any("this cloud can't reopen runs yet" in str(i) for i in d.feed_lines())
+
+
+class _Reopenable(Prov):
+    """A per-run stream that, like the cloud's, ends at a terminal status; after a reopen it carries the reply."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.follows = []
+        self.log = [{"id": 1, "kind": "text", "data": {"text": "first try"}},
+                    {"id": 2, "kind": "status", "data": {"to": "failed"}}]
+
+    def last_event_id(self):
+        return 2
+
+    def events(self, ref, after=0):
+        self.follows.append(after)
+        return iter([e for e in self.log if e["id"] > after])
+
+
+def _wait_for(d, text):
+    for _ in range(200):
+        if any(text in str(i) for i in d.feed_lines()):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_reopen_here_follows_the_run_stream_again():
+    p = _Reopenable(task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "the build broke on T2"}}]
+    assert d.submit("why did it fail?") == "→ reopened"
+    assert _wait_for(d, "the build broke on T2")
+    assert p.follows == [0, 2]  # history, then from the newest id shown
+
+
+def test_reopen_elsewhere_follows_the_run_stream_on_its_status():
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "picked it back up"}}]
+    d.on_event({"id": 3, "kind": "status", "data": {"to": "queued"}})  # the workspace copy
+    assert _wait_for(d, "picked it back up")
+    d._done.wait(2)
+    d.on_event({"id": 5, "kind": "status", "data": {"to": "running"}})  # not from an ended status: no new follow
+    time.sleep(0.05)
+    assert p.follows == [0, 2]  # from the run stream's own cursor; the workspace copy of #3 is dropped by id
+
+
+def test_reopen_seen_only_in_a_reloaded_row_follows_the_run_stream():
+    """A reopen picked up by a snapshot reload (stream drop or poll) moves the status without the queued event."""
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "back from a reload"}}]
+    d.sync({"status": "queued", "waiting_on": None})
+    assert _wait_for(d, "back from a reload")
+    assert p.follows == [0, 2]
+
+
+class _SlowHistory(_Reopenable):
+    """The first replay blocks until released, like a long history still streaming in."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+
+    def events(self, ref, after=0):
+        it = super().events(ref, after)
+        if after == 0:
+            self.gate.wait(5)
+        return it
+
+
+def test_reopen_before_history_finishes_follows_once_it_does():
+    p = _SlowHistory(task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    d.start()  # returns after HISTORY_WAIT_S with the replay still blocked
+    assert not d._done.is_set()
+    assert d.submit("try again") == "→ reopened"
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "after the slow history"}}]
+    p.gate.set()
+    assert _wait_for(d, "after the slow history")
+    assert p.follows[0] == 0 and len(p.follows) == 2
+
+
+class _BrokenFollow(_Reopenable):
+    def events(self, ref, after=0):
+        if after:
+            self.follows.append(after)
+            raise OSError("connection reset")
+        return super().events(ref, after)
+
+
+def test_a_follow_that_fails_ends_cleanly(monkeypatch):
+    crashes = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: crashes.append(args.exc_type))
+    p = _BrokenFollow(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    d.on_event({"id": 3, "kind": "status", "data": {"to": "queued"}})
+    for _ in range(200):
+        if len(p.follows) == 2 and d._done.is_set():
+            break
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert p.follows == [0, 2] and d._done.is_set()
+    assert crashes == []  # the provider's OSError was caught, not a TypeError from the except clause
+
+
+class _EchoingProv(Prov):
+    """The server's queued status reaches the detail before the request returns, as a fast follower can deliver it."""
+    def __init__(self, d_box, **kw):
+        super().__init__(**kw)
+        self.d_box = d_box
+
+    def nudge(self, ref, text):
+        st = super().nudge(ref, text)
+        self.d_box[0].on_event({"id": 60, "kind": "status", "data": {"to": "queued"}})
+        return st
+
+    def respond(self, ref, text):
+        super().respond(ref, text)
+        self.d_box[0].on_event({"id": 60, "kind": "status", "data": {"to": "queued"}})
+
+
+def _labelled(d, text):
+    return any(text in str(i) for i in d.feed_lines())
+
+
+def test_reopen_label_survives_a_status_that_beats_the_reply():
+    box = []
+    p = _EchoingProv(box, task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 40, "kind": "status", "data": {"to": "failed"}})
+    assert d.submit("look again") == "→ reopened"
+    assert _labelled(d, "you reopened: look again") and d._answer is None
+
+
+def test_answer_label_survives_a_status_that_beats_the_reply():
+    box = []
+    p = _EchoingProv(box, task={"status": "waiting", "waiting_on": "question"})
+    d = Detail(p, mkrun("waiting", "question"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    assert d.submit("btree") == "→ answered"
+    assert _labelled(d, "you answered: btree") and d._answer is None
+
+
+def test_a_refused_send_leaves_no_label_for_a_later_turn():
+    d, p = det("failed")
+    d.on_event({"id": 40, "kind": "status", "data": {"to": "failed"}})
+    p.fail = err(409, "r1 was cancelled; cancelled runs are final")
+    d.submit("again")
+    assert d._answer is None
+
+
+def test_a_stale_status_copy_keeps_the_label_for_the_real_one():
+    d, _ = det("waiting", "question")
+    d.on_event({"id": 49, "kind": "status", "data": {"to": "running"}})
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    d._answer = ("answered", "btree")
+    d.on_event({"id": 49, "kind": "status", "data": {"to": "running"}})  # a late copy of an event already shown
+    assert d._answer == ("answered", "btree")
+    d.on_event({"id": 51, "kind": "status", "data": {"to": "queued"}})
+    assert _labelled(d, "you answered: btree")
+
+
+def test_a_follow_resumes_from_the_run_streams_own_cursor():
+    """The workspace's waiting #5 can land before the follow starts: the follow must still read text #4."""
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "text", "data": {"text": "the reply between"}},
+              {"id": 5, "kind": "status", "data": {"to": "waiting"}}]
+    with d._lock:
+        d._done.clear()  # a replay still running: the reopen's follow is owed
+    d.on_event({"id": 3, "kind": "status", "data": {"to": "queued"}})
+    d.on_event({"id": 5, "kind": "status", "data": {"to": "waiting"}})  # workspace copy, before the follow
+    d._replay_ended()
+    assert _wait_for(d, "the reply between")
+    assert p.follows == [0, 2]
+
+
+def test_a_reload_that_finds_the_reopened_run_already_waiting_follows_it():
+    p = _Reopenable(task={"status": "failed"})
+    d = Detail(p, mkrun("failed"))
+    d.start()
+    d._done.wait(2)
+    p.log += [{"id": 3, "kind": "status", "data": {"to": "queued"}},
+              {"id": 4, "kind": "question", "data": {"text": "which repo?"}},
+              {"id": 5, "kind": "status", "data": {"to": "waiting"}}]
+    d.sync({"status": "waiting", "waiting_on": "question"})
+    assert _wait_for(d, "which repo?")
+
+
+class _FastRunProv(Prov):
+    """The whole attempt streams in while the request is still in flight."""
+    def __init__(self, d_box, **kw):
+        super().__init__(**kw)
+        self.d_box = d_box
+
+    def nudge(self, ref, text):
+        st = super().nudge(ref, text)
+        for i, to in ((60, "queued"), (61, "running"), (62, "done")):
+            self.d_box[0].on_event({"id": i, "kind": "status", "data": {"to": to}})
+        return st
+
+    def respond(self, ref, text):
+        super().respond(ref, text)
+        for i, to in ((60, "queued"), (61, "running"), (62, "done")):
+            self.d_box[0].on_event({"id": i, "kind": "status", "data": {"to": to}})
+
+
+def test_a_reopen_does_not_overwrite_a_newer_status_that_came_first():
+    box = []
+    p = _FastRunProv(box, task={"status": "failed"})
+    p.nudge_status = "reopened"
+    d = Detail(p, mkrun("failed"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 40, "kind": "status", "data": {"to": "failed"}})
+    assert d.submit("again") == "→ reopened"
+    assert d.run["status"] == "done"
+
+
+def test_an_answer_does_not_overwrite_a_newer_status_that_came_first():
+    box = []
+    p = _FastRunProv(box, task={"status": "waiting", "waiting_on": "question"})
+    d = Detail(p, mkrun("waiting", "question"))
+    box.append(d)
+    d.start()
+    d.on_event({"id": 50, "kind": "status", "data": {"to": "waiting"}})
+    assert d.submit("btree") == "→ answered"
+    assert d.run["status"] == "done"
+
+
+def test_an_older_event_applied_late_never_overwrites_a_newer_one(monkeypatch):
+    """The workspace stream and the run's own stream call on_event from two threads: accepting an event and applying
+    it are one step, so the older event cannot land after the newer one it lost the race to."""
+    d, _ = det()
+    inside, release = threading.Event(), threading.Event()
+    add = d._add
+
+    def slow_add(ev):
+        if ev.get("id") == 10:
+            inside.set()
+            release.wait(2)
+        return add(ev)
+
+    monkeypatch.setattr(d, "_add", slow_add)
+    a = threading.Thread(target=d.on_event, args=({"id": 10, "kind": "status", "data": {"to": "queued"}},))
+    a.start()
+    assert inside.wait(2)
+    b = threading.Thread(target=d.on_event, args=({"id": 11, "kind": "status", "data": {"to": "done"}},))
+    b.start()
+    time.sleep(0.1)
+    release.set()
+    a.join(2)
+    b.join(2)
+    assert d.run["status"] == "done"

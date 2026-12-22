@@ -82,7 +82,7 @@ def test_acceptance_flow(fake, tmp_path, clock):
         a.key(ch)
     a.key("enter")
     assert ("nudge", "me/tick-run-1", "hello") in fake.calls
-    assert "→ sent" in text(a)
+    assert "→ queued" in text(a)
     a.key("esc")
     assert a.view == "list"
     assert a.model.selected()["ref"] == "me/tick-run-1"
@@ -223,7 +223,8 @@ def test_expired(fake, tmp_path, clock):
 def test_plan_footers_use_key_map_and_fit(fake, tmp_path, clock):
     a = make(fake, tmp_path, clock)
     open_run(a, "cost-report-rework")
-    assert "/approve" in a.screen()[-1] and "p/→ plan" in a.screen()[-1]
+    assert "p/→ plan" in a.screen()[-1] and "/approve" not in a.screen()[-1]  # the box footer lists it
+    assert "/approve" in "\n".join(box(a.screen())[0])
     a.key("esc")
     a.key("p")
     assert "o browser" in a.screen()[-1]
@@ -569,11 +570,12 @@ def test_title_and_placeholder_per_mode(fake, tmp_path, clock, name, title, hold
         assert f"\x1b[1;33m{title}" in scr
 
 
-def test_ended_run_box_is_dim_and_has_no_cursor(fake, tmp_path, clock):
+def test_cancelled_run_box_is_dim_and_has_no_cursor(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint")
-    a.detail.run["status"] = "done"
+    a.detail.run["status"] = "cancelled"
     rows, _ = box(a.screen())
     assert rows[0].startswith("╭─ run ended ─") and "type a" not in rows[1]
+    assert "cancelled runs are final · start a new run" in rows[1]
     assert a.cursor() is None
     a.color = True
     assert "\x1b[1;36m" not in "\n".join(a.screen()) and "\x1b[2m╭" in "\n".join(a.screen())
@@ -630,7 +632,7 @@ def test_send_flashes_green_and_errors_red_for_three_seconds(fake, tmp_path, clo
     for ch in "go":
         a.key(ch)
     a.key("enter")
-    assert "\x1b[32m→ sent" in "\n".join(a.screen())
+    assert "\x1b[32m→ queued" in "\n".join(a.screen())
     a.detail._send = lambda line: (None, "✗ server down")
     a.key("x")
     a.key("enter")
@@ -926,6 +928,168 @@ def test_scroll_and_new_count_use_wrapped_rows(fake, tmp_path, clock):
     assert body(a)[-3:] == ["x" * 40, "x" * 40, "x" * 20]
 
 
+# -- question picker ----------------------------------------------------------------------------------
+
+PICK_QS = [
+    {"header": "Scope", "question": "Which repos should the dashboard cover?", "multi": False, "recommended": 0,
+     "options": [{"label": "All repos", "description": "every repo the team touched"}, {"label": "CEDT only"}]},
+    {"header": "Charts", "question": "Which charts?", "multi": True,
+     "options": [{"label": "Trend"}, {"label": "Severity"}]},
+]
+MIGRATE = "me/migrate-db-index"
+
+
+def asking(fake, tmp_path, clock, cols=100, rows=30):
+    fake._runs[MIGRATE]["questions"] = PICK_QS
+    return opened(fake, tmp_path, clock, "migrate-db-index", cols, rows)
+
+
+def responds(fake):
+    return [c for c in fake.calls if c[0] in ("respond", "nudge")]
+
+
+def test_picker_replaces_the_box_when_the_run_has_questions(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ answer · 1/2 ─")
+    t = "\n".join(rows)
+    assert "Scope" in t and "Which repos should the dashboard cover?" in t and "All repos (recommended)" in t
+    assert "Other…" in t
+    assert "move" in a.screen()[-1] and "type instead" in a.screen()[-1]
+    assert a.cursor() is None
+
+
+def test_picker_sends_the_exact_answer(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    for k in ("enter", " ", "down", " ", "enter"):
+        a.key(k)
+    assert "1. Scope: All repos" in "\n".join(box(a.screen())[0])
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "1. Scope: All repos\n2. Charts: Trend, Severity")]
+    rows, _ = box(a.screen())
+    assert "→ answered" in rows[-1] and "1/2" not in rows[0]  # picker gone
+
+
+def test_picker_other_answer(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    for k in ("down", "down", "enter", *"web", "enter", "enter", "enter"):
+        a.key(k)
+    assert responds(fake) == [("respond", MIGRATE, "1. Scope: web\n2. Charts: Trend")]
+
+
+def test_esc_drops_to_the_plain_box_for_this_wait(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("down")
+    a.key("esc")
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ answer ─") and "type your answer" in rows[1]
+    for ch in "my own words":
+        a.key(ch)
+    assert a.editor.buf == "my own words"
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "my own words")]
+    assert a.view == "detail"
+
+
+def test_esc_twice_leaves_the_detail(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("esc")
+    a.key("esc")
+    assert a.view == "list" and responds(fake) == []
+
+
+def test_wait_ending_mid_picker_closes_it_and_sends_nothing(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("enter")  # one question answered in the picker
+    a.event({"kind": "status", "data": {"ref": MIGRATE, "to": "running"}})
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ nudge ─")
+    a.key("enter")
+    assert responds(fake) == []
+
+
+def test_picker_from_a_live_question_event(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    ref = a.detail.ref
+    a.event({"id": 900, "kind": "question", "data": {"ref": ref, "text": "two things", "questions": PICK_QS}})
+    a.event({"id": 901, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
+    assert box(a.screen())[0][0].startswith("╭─ answer · 1/2 ─")
+    assert any("1a  All repos" in ln for ln in a.screen())  # the feed lists the options too
+
+
+def test_picker_tabs_flip_between_questions(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    rows, _ = box(a.screen())
+    assert "Scope" in rows[1] and "Charts" in rows[1] and "Submit" in rows[1]
+    a.key("tab")
+    assert "Which charts?" in "\n".join(box(a.screen())[0])
+    a.key("right")
+    t = "\n".join(box(a.screen())[0])
+    assert "(unanswered)" in t and a.picker.stage == "submit"
+    a.key("enter")  # blocked: nothing answered
+    assert responds(fake) == [] and "answer Scope, Charts first" in "\n".join(box(a.screen())[0])
+    for k in ("shift-tab", " ", "left", "enter"):
+        a.key(k)
+    assert a.picker.stage == "submit"
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "1. Scope: All repos\n2. Charts: Trend")]
+
+
+def test_open_picker_feed_hides_the_raw_questions_block(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    ref = a.detail.ref
+    block = "```superlite-questions\n" + json.dumps(PICK_QS) + "\n```"
+    a.event({"id": 899, "kind": "text", "data": {"ref": ref, "text": "Two things first.\n" + block}})
+    a.event({"id": 900, "kind": "question", "data": {"ref": ref, "text": "Two things first.", "questions": PICK_QS}})
+    a.event({"id": 901, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
+    scr = "\n".join(a.screen())
+    assert "superlite-questions" not in scr and '"header"' not in scr
+    assert "(2 questions — answer below)" in scr
+
+
+def test_no_questions_keeps_the_plain_answer_box(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    rows, _ = box(a.screen())
+    assert rows[0].startswith("╭─ answer ─")
+    for ch in "btree":
+        a.key(ch)
+    a.key("enter")
+    assert responds(fake) == [("respond", MIGRATE, "btree")]
+
+
+def test_picker_keeps_page_keys_for_the_feed(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    feed = [f"line {i}" for i in range(100)]
+    a.detail.feed = lambda color=False: (0, list(feed))
+    a.key("down")
+    assert a._feed_top is None and a.picker.cur == 1  # ↑↓ belong to the picker
+    a.key("pgup")
+    assert a._feed_top is not None
+    a.key("end")
+    assert a._feed_top is None
+
+
+@pytest.mark.parametrize("cols", [30, 52])
+def test_picker_fits_narrow_panes(fake, tmp_path, clock, cols):
+    a = asking(fake, tmp_path, clock, cols, 30)
+    for stage in ((), ("down", "down", "enter", *"a long free text answer that wraps"), ("esc",)):
+        for k in stage:
+            a.key(k)
+        scr = a.screen()
+        assert len(scr) <= 30 and all(tw(ln) <= cols for ln in scr)
+
+
+def test_picker_shows_on_a_short_terminal(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock, 40, 12)
+    scr = a.screen()
+    assert len(scr) <= 12 and any("▸" in ln for ln in scr)
+
+
+def test_help_mentions_the_picker():
+    t = "\n".join(plan_view.help_lines(100, {}))
+    assert "space" in t and "Other" in t and "Tab" in t and "Submit" in t
+
+
 def test_evicted_lines_keep_the_scrolled_view_and_the_new_count(fake, tmp_path, clock):
     # at the event cap each arrival evicts the oldest line: the view must not slide and N must still grow
     a = opened(fake, tmp_path, clock, "swarm-lint")
@@ -974,3 +1138,138 @@ def test_redraw_does_not_rewrap_seen_lines(fake, tmp_path, clock, monkeypatch):
     feed.append("fresh")
     a.screen()
     assert [c[0] for c in calls] == ["fresh"]
+
+
+# -- feed tool view (v) -------------------------------------------------------------------------------
+
+def tooled(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    d = a.detail
+    with d._lock:
+        d._events.clear()
+    for i in range(60):
+        d.on_event({"id": 1000 + 3 * i, "kind": "text", "data": {"text": f"msg {i}"}})
+        d.on_event({"id": 1001 + 3 * i, "kind": "tool", "data": {"tool": "Bash", "target": f"a{i}"}})
+        d.on_event({"id": 1002 + 3 * i, "kind": "tool", "data": {"tool": "Read", "target": f"b{i}"}})
+    return a
+
+
+def test_v_toggles_one_line_per_tool_and_keeps_the_view(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    assert "  ⎿ 2 tool calls (Bash ×1, Read ×1)" in body(a)
+    for _ in range(40):
+        a.key("up")
+    top = body(a)[0]
+    a.key("v")
+    assert a.editor.buf == "" and a.detail.verbose and a.verbose
+    assert "  ⎿ Bash  a59" not in body(a)  # still scrolled: the view did not jump to the bottom
+    assert body(a)[0] == top or body(a)[0].startswith("  ⎿") or body(a)[0].startswith("⏺")
+    a.key("end")
+    assert body(a)[-2:] == ["  ⎿ Bash  a59", "  ⎿ Read  b59"]
+    feed = a._feed(100)
+    a._feed_top = runs_app.feed_scroll.anchor_at(feed[0].index("  ⎿ Read  b30"), feed)
+    a.key("v")  # anchored on a tool line that collapses: the view lands on its summary, not past it
+    assert not a.detail.verbose and body(a)[:2] == ["  ⎿ 2 tool calls (Bash ×1, Read ×1)", "⏺ msg 31"]
+
+
+def test_v_is_text_while_typing_and_listed_in_hints_and_help(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    a.key("h")
+    a.key("v")
+    assert a.editor.buf == "hv" and not a.detail.verbose
+    assert "v tools" in a.screen()[-1] or "v tools" in text(a)
+    assert "v  tool calls" in "\n".join(plan_view.help_lines(100, {}))
+
+
+def test_tool_view_carries_to_the_next_run(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    a.key("v")
+    a.key("esc")
+    a.key("enter")
+    assert a.detail.verbose
+
+
+# -- background agents strip ------------------------------------------------------------------------
+
+def _agent_ev(eid, i, state, task):
+    import datetime
+    when = datetime.datetime.fromtimestamp(T0, datetime.timezone.utc).isoformat()
+    return {"id": eid, "kind": "agent", "at": when,
+            "data": {"id": i, "state": state, "task": task, "type": "implementer", "tokens": 0}}
+
+
+def test_agents_strip_sits_under_the_box(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    before = a._feed_rows()
+    for n in range(2):
+        a.detail.on_event(_agent_ev(9000 + n, f"a{n}", "start", f"T{n} build"))
+    clock[1][0] = T0 + 75
+    scr = a.screen()
+    rows, top = box(scr)
+    under = scr[top + len(rows):top + len(rows) + 2]
+    assert "T0 build · implementer · 1m15s" in under[0] and "T1 build" in under[1]
+    assert len(scr) == 30 and a._feed_rows() == before - 2
+    assert scr[-1] == a.screen()[-1] and "T1 build" not in scr[-1]
+
+
+def test_agents_strip_yields_to_the_picker(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock, rows=12)
+    a.detail.on_event(_agent_ev(9000, "a0", "start", "T0 build"))
+    scr = a.screen()
+    assert len(scr) == 12 and "T0 build" not in "\n".join(scr)
+    assert box(scr)[0][0].startswith("╭─ answer")
+
+
+def test_failed_run_box_offers_reopen_with_a_cursor(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "cache-warmup")
+    assert a.detail.mode() == "reopen"
+    rows, top = box(a.screen())
+    assert rows[0].startswith("╭─ reopen ─") and "type an instruction to reopen this run ⏎" in rows[1]
+    assert a.cursor() is not None
+    a.color = True
+    assert "\x1b[1;36m" in "\n".join(a.screen())
+
+
+def test_typing_into_a_done_run_reopens_it(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "docs-tools-table")
+    for ch in "add a row":
+        a.key(ch)
+    a.key("enter")
+    assert ("nudge", a.detail.ref, "add a row") in fake.calls
+    assert a._flash[0] == "→ reopened"
+    assert a.detail.mode() == "nudge" and a.detail.run["status"] == "queued"
+    assert a.model._runs[a.detail.ref]["status"] == "queued"  # the list shows it queued at once
+
+
+def test_reopen_on_an_older_cloud_flashes_why(fake, tmp_path, clock):
+    fake.reopens = False
+    a = opened(fake, tmp_path, clock, "cache-warmup")
+    for ch in "again":
+        a.key(ch)
+    a.key("enter")
+    assert a._flash[0] == "✗ this cloud can't reopen runs yet"
+    assert a.detail.mode() == "reopen"
+
+
+
+@pytest.mark.parametrize("name,status,foot", [
+    ("cache-warmup", None, "⏎ send · ← back"),
+    ("swarm-lint", "cancelled", "← back"),
+])
+def test_ended_box_footer_drops_approve_and_cancel(fake, tmp_path, clock, name, status, foot):
+    a = opened(fake, tmp_path, clock, name)
+    if status:
+        a.detail.run["status"] = status
+    rows, _ = box(a.screen())
+    assert foot in rows[-1] and "/approve" not in rows[-1] and "/cancel" not in rows[-1]
+
+
+def test_a_later_wait_with_the_same_questions_gets_the_picker_again(fake, tmp_path, clock):
+    a = asking(fake, tmp_path, clock)
+    a.key("esc")  # this wait: the plain box
+    assert box(a.screen())[0][0].startswith("╭─ answer ─")
+    ref = a.detail.ref
+    a.event({"id": 950, "kind": "status", "data": {"ref": ref, "to": "running"}})
+    a.event({"id": 951, "kind": "question", "data": {"ref": ref, "text": "again", "questions": PICK_QS}})
+    a.event({"id": 952, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
+    assert box(a.screen())[0][0].startswith("╭─ answer · 1/2 ─")

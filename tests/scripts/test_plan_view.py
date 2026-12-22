@@ -99,25 +99,33 @@ def test_innomd_missing():
     assert plan_view.innomd_path(which=lambda n: "/bin/" + n) == "/bin/innomd"
 
 
-MD = "\n".join(["# Title"] + [f"line {i}" for i in range(1, 49)] + ["```", "code", "```"])  # 52 lines
+MD = "\n".join(["# Title"] + [f"line {i}" for i in range(1, 49)] + ["```", "code", "```"])  # 53 rendered rows
 
 
 def test_reader_paging():
     r = plan_view.Reader(MD, 10)
-    assert r.lines(80, False)[0] == "# Title"
+    assert r.lines(80, False)[0] == "Title"  # rendered markdown: no # marks
     assert len(r.lines(80, False)) == 10
     assert r.percent() == 0
-    r.scroll(1)
+    r.scroll(2)
     assert r.lines(80, False)[0] == "line 1"
     r.page(1)
     assert r.lines(80, False)[0] == "line 10"
     r.end()
     assert r.percent() == 100
-    assert r.lines(80, False)[-1] == "```"
+    assert r.lines(80, False)[-1] == "  code"
     r.top()
-    assert r.lines(80, False)[0] == "# Title"
+    assert r.lines(80, False)[0] == "Title"
     r.page(-1)
     assert r.percent() == 0
+
+
+def test_reader_scrolls_rendered_rows_at_the_pane_width():
+    r = plan_view.Reader("word " * 40, 3)
+    assert len(r.lines(20, False)) == 3
+    assert r._n == 10 and all(len(l) <= 20 for l in r.lines(20, False))  # 40 words, four to a row
+    r.end()
+    assert r.percent() == 100 and r.off == 7
 
 
 def test_reader_bounds():
@@ -143,8 +151,8 @@ def test_reader_color():
     plain = "\n".join(r.lines(80, False))
     assert ESC not in plain
     col = r.lines(80, True)
-    assert col[0] == "\x1b[1m# Title\x1b[0m"
-    assert any(l.startswith("\x1b[2m") for l in col)
+    assert col[0] == "\x1b[1m\x1b[4mTitle\x1b[0m"  # h1 bold and underlined
+    assert any("\x1b[2mcode" in l for l in col)  # code block dim
     assert all(len(l) <= 80 for l in plan_view.Reader("x" * 200, 5).lines(80, False))
 
 
@@ -204,7 +212,7 @@ def test_help_and_welcome_use_the_one_key_map():
 
 def test_reader_and_picker_strip_escapes_keep_newlines():
     r = plan_view.Reader(f"# a{ESC}[2Jb\nline2", 5)
-    assert r.lines(80, False) == ["# a[2Jb", "line2"]
+    assert r.lines(80, False) == ["a[2Jb", "", "line2"]
     docs = [{"path": f"p{ESC}]0;x\x07.md", "kind": f"re{ESC}[2Jv", "markdown": "m"}]
     assert ESC not in "".join(plan_view.picker_lines(docs, 0, 80, {}))
 
@@ -241,3 +249,26 @@ def test_fetch_non_list_plans_give_empty(body):
 
 def test_fetch_accepts_a_tuple_of_docs():
     assert plan_view.fetch(P((DOCS[1],)), "r") == ([DOCS[1]], None)
+
+
+class _NoFiles:
+    """A plan gate that adds no plan file (the plan files were in the base): the cloud lists none."""
+    def __init__(self, plan):
+        self._plan = plan
+
+    def plan(self, ref):
+        return []
+
+    def task(self, ref):
+        return {"status": "waiting", "waiting_on": "plan", "plan": self._plan}
+
+
+def test_fetch_falls_back_to_the_plan_message():
+    docs, err = plan_view.fetch(_NoFiles("Yes, that's the plan. Six tasks..."), "r1")
+    assert err is None
+    assert docs == [{"path": "plan message", "markdown": "Yes, that's the plan. Six tasks...", "kind": "plan"}]
+
+
+def test_fetch_no_files_and_no_plan_message_is_empty():
+    assert plan_view.fetch(_NoFiles(None), "r1") == ([], None)
+    assert plan_view.fetch(_NoFiles("   "), "r1") == ([], None)

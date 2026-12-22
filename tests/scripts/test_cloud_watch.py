@@ -1,9 +1,11 @@
 import io
+import threading
 import sys
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
+import agent_panel  # noqa: E402
 import cloud_watch  # noqa: E402
 import pytest  # noqa: E402
 
@@ -71,7 +73,7 @@ def _status(to):
 
 def test_render_question():
     assert R(_q()) == "? " + Q
-    assert R({"kind": "question", "data": {"text": "a\nb"}}) == "? a b"
+    assert R({"kind": "question", "data": {"text": "a\nb"}}) == "? a\n  b"  # markdown keeps the message's lines
     assert R({"kind": "question", "data": {}}) is None
 
 
@@ -312,11 +314,9 @@ def test_result_shown(capsys):
     rc, out = _run([
         {"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "running"}},
         {"id": 2, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}},
-        {"id": 3, "kind": "nudge", "data": {"by": "x", "text": "never shown"}},
     ], capsys)
-    assert rc == 0
+    assert rc == 0  # the watch ends when the stream does: cloud_stream decides when a run is over
     assert "\u2713 login_fix done: PR opened" in out
-    assert "never shown" not in out
     assert "tok" not in out
 
 
@@ -355,10 +355,9 @@ def test_result_then_done_exits_after_done(capsys):
 
 
 def test_done_then_result_printed_then_exits(capsys):
-    rc, out = _run([_ev(1, "status", run="login_fix", to="done"), _ev(2, "result", text="late"),
-                    _ev(3, "nudge", text="never shown")], capsys)
+    rc, out = _run([_ev(1, "status", run="login_fix", to="done"), _ev(2, "result", text="late")], capsys)
     assert rc == 0
-    assert "result: late" in out and "never shown" not in out
+    assert "result: late" in out
 
 
 _EVENTS = [{"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "PR opened"}}]
@@ -428,8 +427,8 @@ def test_text_multiline_indented():
 
 def test_thinking_tool_file_plain():
     assert R({"kind": "thinking", "data": {"text": "a\nb"}}, color=False) == "\u273b Thinking\u2026\n  a\n  b"
-    assert R({"kind": "tool", "data": {"tool": "Bash", "target": "ls"}}, color=False) == "\u23fa Bash(ls)"
-    assert R({"kind": "tool", "data": {"tool": "Read"}}, color=False) == "\u23fa Read"
+    assert R({"kind": "tool", "data": {"tool": "Bash", "target": "ls\n  -la"}}, color=False) == "  \u23bf Bash  ls -la"
+    assert R({"kind": "tool", "data": {"tool": "Read"}}, color=False) == "  \u23bf Read"
     assert R({"kind": "file", "data": {"path": "a/b.py"}}, color=False) == "  \u23bf  a/b.py"
 
 
@@ -444,7 +443,7 @@ def test_color_on_and_off():
     plain = [R(_ev(1, k, text="x", tool="T", target="t", path="p", run="r", to="done"), color=False)
              for k in ("text", "thinking", "tool", "file", "status", "nudge", "result")]
     assert all(p and "\x1b" not in p for p in plain)
-    assert "\x1b[1mBash\x1b[0m" in R(_ev(1, "tool", tool="Bash", target="ls"), color=True)
+    assert R(_ev(1, "tool", tool="Bash", target="ls"), color=True) == "\x1b[2m  \u23bf Bash  ls\x1b[0m"  # dim: secondary
     assert "\x1b[32m" in R(_ev(1, "status", run="r", to="done"), color=True)
     assert "\x1b[31m" in R(_ev(1, "status", run="r", to="failed"), color=True)
     assert "\x1b[2;3m" in R(_ev(1, "thinking", text="hm"), color=True)
@@ -534,6 +533,117 @@ def test_failed_plan_answer_keeps_the_plan_wait():
     assert s.get() == "plan" and s.route("x") == "respond"
 
 
+# -- structured questions ------------------------------------------------------------------------------
+
+QS = [
+    {"header": "Scope", "question": "Which repos?", "multi": False, "recommended": 1,
+     "options": [{"label": "All repos", "description": "every repo"}, {"label": "CEDT only"}]},
+    {"header": "Charts", "question": "Which charts?", "multi": True,
+     "options": [{"label": "Trend"}, {"label": "Severity", "description": "by level"}, {"label": "Age"}]},
+]
+
+
+def test_parse_questions_accepts_the_contract():
+    qs = cloud_watch.parse_questions(QS)
+    assert [q["header"] for q in qs] == ["Scope", "Charts"]
+    assert qs[0]["recommended"] == 1 and qs[1]["recommended"] is None
+    assert qs[1]["multi"] is True and qs[0]["options"][1] == {"label": "CEDT only", "description": ""}
+
+
+@pytest.mark.parametrize("bad", [
+    None, "x", [], {"questions": QS}, [{"header": "H", "question": "q", "options": [{"label": "one"}]}],
+    [{"header": "H", "question": "q", "options": [{"label": str(i)} for i in range(5)]}],
+    [{"header": "H", "question": "q", "options": [{"label": "a"}, {"description": "no label"}]}],
+    [dict(QS[0])] * 5,
+])
+def test_parse_questions_rejects_malformed(bad):
+    assert cloud_watch.parse_questions(bad) == []
+
+
+def test_parse_questions_cleans_text_and_drops_a_bad_recommended():
+    qs = cloud_watch.parse_questions([{"header": "H\x1b[31m", "question": "q\x07?", "recommended": 7,
+                                       "options": [{"label": "a\x1b]0;x\x07"}, {"label": "b"}]}])
+    assert "\x1b" not in qs[0]["header"] + qs[0]["question"] + qs[0]["options"][0]["label"]
+    assert qs[0]["recommended"] is None
+
+
+def test_state_takes_questions_from_the_event_and_clears_them():
+    s = cloud_watch.WatchState()
+    s.observe({"id": 1, "kind": "question", "data": {"text": "pick", "questions": QS}})
+    assert [q["header"] for q in s.open_questions()] == ["Scope", "Charts"]
+    s.observe(_status("waiting"))
+    s.seed({"status": "waiting", "waiting_on": "question"})  # a run row without questions keeps them
+    assert len(s.open_questions()) == 2
+    assert s.route("1. Scope: All repos") == "respond"
+    assert s.open_questions() == []
+
+
+def test_state_seeds_questions_from_the_task_and_drops_them_when_the_wait_ends():
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question", "questions": QS})
+    assert len(s.open_questions()) == 2
+    s.observe(_status("running"))
+    assert s.open_questions() == []
+
+
+def test_failed_answer_brings_the_questions_back():
+    c = mock.Mock()
+    c.respond.side_effect = _err("server down", 500)
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question", "questions": QS})
+    assert cloud_watch.handle_input(c, "r", "1a", s, say=lambda m: None) == "failed"
+    assert len(s.open_questions()) == 2
+
+
+def test_answer_text_format():
+    qs = cloud_watch.parse_questions(QS)
+    assert cloud_watch.answer_text(qs, [["All repos"], ["Trend", "Age"]]) == \
+        "1. Scope: All repos\n2. Charts: Trend, Age"
+    assert cloud_watch.answer_text(qs, [["only the web repo"], ["Trend"]], "thanks") == \
+        "1. Scope: only the web repo\n2. Charts: Trend\n\nthanks"
+
+
+@pytest.mark.parametrize("line, want", [
+    ("1a 2cb", "1. Scope: All repos\n2. Charts: Severity, Age"),
+    ("2c, 1b", "1. Scope: CEDT only\n2. Charts: Age"),
+    ("1A", "1. Scope: All repos"),
+    ("1ab", None), ("1z", None), ("3a", None), ("1a 1b", None), ("use 1a", None), ("all repos", None), ("", None),
+])
+def test_shorthand(line, want):
+    assert cloud_watch.expand_shorthand(line, cloud_watch.parse_questions(QS)) == want
+
+
+def test_shorthand_is_expanded_when_answering():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question", "questions": QS})
+    assert cloud_watch.handle_input(c, "r", "1b 2a", s) == "respond"
+    c.respond.assert_called_once_with("r", "1. Scope: CEDT only\n2. Charts: Trend")
+
+
+def test_shorthand_without_questions_is_sent_as_typed():
+    c = mock.Mock()
+    s = cloud_watch.WatchState()
+    s.seed({"status": "waiting", "waiting_on": "question"})
+    cloud_watch.handle_input(c, "r", "1a", s)
+    c.respond.assert_called_once_with("r", "1a")
+
+
+def test_render_lists_questions_under_the_prose():
+    out = cloud_watch.render({"kind": "question", "data": {"text": "A few things", "questions": QS}}, color=False)
+    lines = out.split("\n")
+    assert lines[0] == "? A few things"
+    assert "  1. Scope: Which repos?" in lines
+    assert any(ln.strip().startswith("1b  CEDT only (recommended)") for ln in lines)
+    assert any(ln.strip().startswith("1a  All repos") and "every repo" in ln for ln in lines)
+    assert any("2. Charts: Which charts? (pick any)" in ln for ln in lines)
+    assert any("1a 2b" in ln for ln in lines)  # the shorthand hint
+
+
+def test_render_question_without_questions_is_unchanged():
+    assert cloud_watch.render({"kind": "question", "data": {"text": "which?"}}, color=False) == "? which?"
+
+
 def test_failed_answer_does_not_overwrite_a_newer_wait(capsys):
     # a plan change is in flight, the run asks a new question, then the change fails: the new question stands
     c, s = mock.Mock(), cloud_watch.WatchState()
@@ -609,3 +719,31 @@ def test_non_waiting_refresh_during_a_failed_answer_blocks_the_restore(capsys, s
     c.respond.side_effect = respond
     cloud_watch.handle_input(c, "login_fix", "add a cache", s)
     assert s.route("more") == "nudge"
+
+
+_OLD_END_REPLAYS = [
+    [{"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "done"}},
+     {"id": 2, "kind": "result", "data": {"text": "first attempt"}}],
+    [{"id": 1, "kind": "status", "data": {"run": "login_fix", "to": "done", "result": "first attempt"}}],
+]
+_REOPENED = [{"id": 3, "kind": "status", "data": {"run": "login_fix", "to": "queued"}},
+             {"id": 4, "kind": "text", "data": {"text": "second attempt"}}]
+
+
+@pytest.mark.parametrize("old", _OLD_END_REPLAYS)
+def test_plain_watch_reads_past_an_old_end_in_the_replay(capsys, old):
+    rc, out = _run(old + _REOPENED, capsys)
+    assert rc == 0 and "second attempt" in out
+
+
+@pytest.mark.parametrize("old", _OLD_END_REPLAYS)
+def test_panel_pump_reads_past_an_old_end_in_the_replay(old):
+    import argparse
+    screen = mock.Mock()
+    screen.cols = 80
+    with mock.patch.object(cloud_watch.cloud_stream, "events", return_value=iter(old + _REOPENED)):
+        cloud_watch._pump({"url": "http://x", "token": "tok"}, argparse.Namespace(ref="login_fix", after=0),
+                          agent_panel.PanelModel("login_fix"), threading.Lock(), screen, False)
+    assert any("second attempt" in str(c) for c in screen.feed.call_args_list)
+
+

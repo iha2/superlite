@@ -69,6 +69,7 @@ class FakeFactory:
     def __init__(self, clock=time.time, script=True):
         self.clock = clock
         self.script = script
+        self.reopens = True  # False: an older cloud that refuses every ended run
         self.calls = []
         self._runs = {}
         self._log = []  # every event, ids ascending
@@ -140,9 +141,19 @@ class FakeFactory:
         return iter([e for e in self._log if e["id"] > after])
 
     def nudge(self, ref, text):
+        """A done or failed run reopens (202 "reopened"); a cancelled one is final. With `reopens` off it answers
+        like an older cloud: 409 "has ended" for any ended run."""
         self._check(("nudge", ref, text))
-        if self._get(ref)["status"] in ENDED:
-            raise _err(409, "run has ended")
+        run = self._get(ref)
+        if run["status"] in ENDED:
+            if not self.reopens:
+                raise _err(409, f"{run['name']} has ended")
+            if run["status"] == "cancelled":
+                raise _err(409, f"{run['name']} was cancelled; cancelled runs are final")
+            run["status"], run["waiting_on"], run["updated"] = "queued", None, self.clock()
+            self._emit("status", run, to="queued")
+            return "reopened"
+        return "queued"
 
     def respond(self, ref, text):
         self._check(("respond", ref, text))
