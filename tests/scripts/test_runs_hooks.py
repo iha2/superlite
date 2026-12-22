@@ -85,22 +85,13 @@ def test_session_end_opt_out(plugin):
     assert not plugin.log.exists()
 
 
-def test_session_start_backgrounds_open(plugin):
+def test_session_start_never_opens_pane(plugin):
     (plugin.home / "cloud.json").write_text("{}")
-    r, took = run(plugin, "session-start", STUB_SLEEP="4", TMUX="/tmp/x,1,0")
-    assert r.returncode == 0
-    assert took < 3.5, took  # the 4 s stub is not waited for
-    out = wait_log(plugin)
-    assert "runs_tui open --if-auto --owner-pid" in out
-
-
-def test_session_start_silent_open_and_hint(plugin):
-    (plugin.home / "cloud.json").write_text("{}")
-    r, _ = run(plugin, "session-start", STUB_FAIL="1")
-    assert r.returncode == 0 and "noisy" not in r.stdout + r.stderr
-    assert "runs_tui" in r.stdout  # no multiplexer: one hint line
-    r2, _ = run(plugin, "session-start", TMUX="/tmp/x,1,0")
-    assert "runs pane" not in r2.stdout.lower()
+    for env in ({"TMUX": "/tmp/x,1,0"}, {"HERDR_ENV": "1"}, {}):
+        r, _ = run(plugin, "session-start", **env)
+        assert r.returncode == 0 and "runs_tui" not in r.stdout
+    time.sleep(0.3)
+    assert not plugin.log.exists()
 
 
 def test_session_start_not_logged_in(plugin):
@@ -183,3 +174,29 @@ def test_cmd_send_calls_open_after_print(monkeypatch, capsys):
     a = factory._parser().parse_args(["send", "hi"])
     assert factory.cmd_send(a) == 0
     assert order == ["r1 queued\n"]
+
+
+def test_cloud_attach_opens_pane(monkeypatch, tmp_path):
+    import cloud_hook
+    opened = []
+    monkeypatch.setattr(cloud_hook, "_open_runs_pane", lambda: opened.append(1))
+    monkeypatch.setattr(cloud_hook, "attach_path", lambda: tmp_path / "a" / "s.json")
+
+    class C:
+        def attach(self, ref): return {"run": ref, "id": "i1", "status": "running"}
+
+    res = cloud_hook._route(C(), "/superlite:attach r1", None)
+    assert res["reason"] == "attached r1" and opened == [1]
+
+
+def test_cloud_attach_ended_does_not_open_pane(monkeypatch, tmp_path):
+    import cloud_hook
+    opened = []
+    monkeypatch.setattr(cloud_hook, "_open_runs_pane", lambda: opened.append(1))
+    monkeypatch.setattr(cloud_hook, "attach_path", lambda: tmp_path / "a" / "s.json")
+
+    class C:
+        def attach(self, ref): return {"run": ref, "id": "i1", "status": "done"}
+
+    cloud_hook._route(C(), "/superlite:attach r1", None)
+    assert opened == []

@@ -141,21 +141,7 @@ if [ -f "$peers_file" ]; then
   fi
 fi
 
-# Runs pane: when a factory is logged in (its config file exists), open the side pane in the background
-# (never waited for, all output discarded). Without herdr/tmux, add one hint line instead. Opt out: SUPERLITE_NO_RUNS_PANE=1.
-if [ "${SUPERLITE_NO_RUNS_PANE:-}" != "1" ]; then
-  cfg_home="${SUPERLITE_HOME:-${HOME:-}/.superlite}"
-  if [ -f "${cfg_home}/cloud.json" ] || [ -f "${cfg_home}/factories.json" ]; then
-    if [ -n "${HERDR_ENV:-}${TMUX:-}" ]; then
-      if [ -f "${PLUGIN_ROOT}/skills/swarm/scripts/superlite-cli" ]; then
-        ( bash "${PLUGIN_ROOT}/skills/swarm/scripts/superlite-cli" runs_tui open --if-auto --owner-pid "$PPID" \
-            </dev/null >/dev/null 2>&1 & ) 2>/dev/null || true
-      fi
-    else
-      content="${content}"$'\n\n'"Factory runs pane: not opened (no herdr or tmux). To watch runs live, run: bash ${PLUGIN_ROOT}/skills/swarm/scripts/superlite-cli runs_tui"
-    fi
-  fi
-fi
+# Runs pane: never opened at session start. It opens when a run starts (factory send) or on attach.
 
 escaped=$(escape_for_json "$content")
 session_context="You have superlite. Its 'superlite:using-superlite' skill follows; load other skills with the Skill tool.\n\n${escaped}"
