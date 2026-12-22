@@ -359,6 +359,13 @@ def test_key_names():
     assert app.seen == ["enter", "esc", "backspace", "f1", "pgup", "pgdn", "left", " ", "[", "q"]
 
 
+def test_tab_key_names():
+    app = App(keys={"q": "quit"})
+    r = rt(app=app, chunks=[b"\t", b"\x1b[Z", b"q"])
+    r.run()
+    assert app.seen == ["tab", "shift-tab", "q"]
+
+
 def test_home_end_key_names():
     app = App(keys={"q": "quit"})
     raw = [b"\x1b[H", b"\x1b[1~", b"\x1bOH", b"\x1b[F", b"\x1b[4~", b"\x1bOF", b"q"]
@@ -1014,3 +1021,36 @@ def test_runtime_poll_and_reload_reach_the_open_detail(tmp_path):
     fake.visible_runs = lambda: [dict(row)]
     r._load()
     assert app.detail.mode() == "answer"
+
+
+def test_stream_picks_up_a_reopened_run_after_a_clean_end(tmp_path):
+    """A run reopened while the workspace stream is between connections: the next connection carries its queued
+    status to the open detail and the list, so the box leaves reopen mode."""
+    import runs_app
+    d = tmp_path / ".superlite" / "runs-tui"
+    d.mkdir(parents=True)
+    (d / "state.json").write_text(json.dumps({"welcomed": True}))
+    clock = Clock(T0)
+    fake = runs_fake.FakeFactory(clock=clock, script=False)
+    app = runs_app.App(fake, tmp_path, clock, lambda: (COLS, ROWS))
+    for _ in range(80):
+        if "cache-warmup" in app.model.selected()["ref"]:
+            break
+        app.key("down")
+    app.key("enter")
+    assert app.detail.mode() == "reopen"
+    r = runs_tui.Runtime(app, fake, out=io.StringIO(), raw_factory=lambda: None, clock=clock, root=tmp_path)
+    ends = []
+
+    def sleep(t):
+        ends.append(t)
+        if len(ends) == 1:
+            assert fake.nudge(app.detail.ref, "try again") == "reopened"  # reopened elsewhere (another client)
+        else:
+            r.stop.set()
+
+    r.sleep = sleep
+    r.stream_loop()
+    assert ends == [1.0, 1.0]  # two clean ends: the stream asked again after the first
+    assert app.detail.run["status"] == "queued" and app.detail.mode() == "nudge"
+    assert app.model._runs[app.detail.ref]["status"] == "queued"

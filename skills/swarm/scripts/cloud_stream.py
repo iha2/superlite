@@ -71,16 +71,23 @@ def _decode(fr: dict, last: int):
     return eid, data
 
 
+DRAIN_S = 0.5  # after an end and its result, read on this long: a replay's later reopen is in the same burst
+
+
 def _settled(kind: str, data, st: dict, clock, grace: float) -> bool:
-    """Update `st` for one yielded event; True when nothing more is worth waiting for."""
+    """Update `st` for one yielded event; True when the run has ended with its result. The reader still drains
+    for DRAIN_S (or until the server closes): a replay of a reopened run carries its old end, then the reopen."""
     if kind == "result" and st["ended"]:
-        st["result"] = True
+        st["result"], st["deadline"] = True, min(st["deadline"], clock() + DRAIN_S)
         return True
+    if kind == "status" and isinstance(data, dict) and data.get("to") == "queued":
+        st["ended"] = st["result"] = False  # a reopen goes to queued: a past end no longer ends the stream
+        return False
     if kind == "status" and isinstance(data, dict) and data.get("to") in TERMINAL:
         st["ended"] = True  # the server closes after this; wait only `grace` for a trailing result
         st["deadline"] = clock() + grace
         if data.get("result"):
-            st["result"] = True  # the result is embedded: nothing more to wait for
+            st["result"], st["deadline"] = True, clock() + DRAIN_S  # the result is embedded
             return True
     return False
 
@@ -102,8 +109,7 @@ def _read(url: str, token: str, ref: str, st: dict, clock=time.monotonic, grace:
             eid, data = got
             st["last"], st["fails"] = eid, 0
             yield {"id": eid, "kind": fr["event"], "data": data}
-            if _settled(fr["event"], data, st, clock, grace):
-                return
+            _settled(fr["event"], data, st, clock, grace)
 
 
 def _http_failure(e: urllib.error.HTTPError, ref: str, token: str) -> None:

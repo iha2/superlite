@@ -7,11 +7,10 @@ key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd
 Views: welcome, list, detail, help, plan_pick, plan_read, install.
 List: up/down/j/k move, enter open, p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
 ? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
-f1 help, ? help and o preview only when the input is empty, up/down/pgup/pgdn scroll the feed, home top, end back to following
-the newest lines. Plan: enter read, d download all, esc back.
+f1 help, ? help, v tool view and o preview only when the input is empty, up/down/pgup/pgdn scroll the feed, home top,
+end back to following the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
+the keys except pgup/pgdn/home/end/f1 (and [ ] ? p while choosing); esc drops to the plain box for that wait. Plan: enter read, d download all, esc back.
 """
-import bisect
-import functools
 import json
 import os
 import shutil
@@ -22,9 +21,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import agents_strip  # noqa: E402
 import cloud_client  # noqa: E402
+import feed_scroll  # noqa: E402
 import line_editor  # noqa: E402
 import plan_view  # noqa: E402
+import question_picker  # noqa: E402
 import run_previews  # noqa: E402
 import run_detail  # noqa: E402
 import runs_model  # noqa: E402
@@ -36,49 +38,31 @@ TOAST_S = 4.0
 FLASH_S = 3.0
 BOX_ROWS = 3
 BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
-DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"), ("/approve", ""), ("/cancel", ""),
-                ("p/→", "plan"), ("o", "preview"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
+DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"),
+                ("p/→", "plan"), ("o", "preview"), ("v", "tools"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
 EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f"}
-
-
-@functools.lru_cache(maxsize=8192)
-def _wrap_feed_line(ln: str, cols: int) -> tuple:
-    """One feed line wrapped to cols, cached: a redraw re-wraps only lines it has not seen at this width."""
-    lead = runs_render.strip(ln)[:2]
-    return tuple(runs_render.wrap(ln, cols, "  " if lead[:1] == "⏺" or lead == "  " else ""))
+SCROLL_KEYS = ("pgup", "pgdn", "home", "end")
+PICKER_FOOT = "esc  type instead"
 
 
 class App:
     def __init__(self, provider, root, clock, size):
-        self.p = provider
-        self.root = Path(root)
-        self.clock = clock
-        self.size = size
-        self.color = False
-        self.ascii = bool(os.environ.get("SUPERLITE_ASCII"))
-        self.which = shutil.which
-        self.conn = "live"
-        self.model = runs_model.RunsModel(clock())
-        self.compact = False
-        self._asked_innomd = False
-        self._toast = ("", 0.0)
-        self._plan_from = "list"
-        self._plan_run: dict = {}
-        self.detail = None
-        self.editor = line_editor.LineEditor()
+        self.p, self.root, self.clock, self.size = provider, Path(root), clock, size
+        self.color, self.ascii = False, bool(os.environ.get("SUPERLITE_ASCII"))
+        self.which, self.conn, self.model = shutil.which, "live", runs_model.RunsModel(clock())
+        self.verbose = False  # the run feed's tool view, kept across runs
+        self._asked_innomd = self._confirm = False
+        self._toast = self._flash = ("", 0.0)
+        self._plan_from = self._back = "list"
+        self.detail, self.reader, self.editor = None, None, line_editor.LineEditor()
         self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
+        self.picker = self._dismissed = None  # the open question picker; the questions esc set aside for this wait
         self._feed_base = 0  # absolute feed line count when following stopped: lines from it on are new
-        self._confirm = False
-        self._flash = ("", 0.0)
-        self._ask = ""
-        self._back = "list"
-        self.docs: list = []
-        self._sel = 0
-        self.reader = None
-        self._doc_name = ""
+        self._ask = self._doc_name = ""
+        self.docs, self._sel, self._plan_run = [], 0, {}
         st = self._load_state()
         self.compact = bool(st.get("compact"))
         f = st.get("filters")
@@ -175,6 +159,8 @@ class App:
             self.model.apply(upd, now)
         if self.detail is not None and ref == self.detail.ref:
             self.detail.on_event(ev)
+            if kind == "status" and d.get("to") != "waiting":
+                self._dismissed = None  # that wait ended: the same questions in a later wait get the picker again
             cur = next((r for r in self.model.visible() if r["ref"] == ref), None)
             if cur is not None:
                 self.detail.run.update(status=cur["status"], waiting_on=cur.get("waiting_on"))
@@ -231,7 +217,6 @@ class App:
         if url:
             return f"browser:{url}"
         self._set_toast(run_previews.NONE)
-        return None
 
     def _open_detail(self):
         run = self.model.selected()
@@ -241,9 +226,11 @@ class App:
         if self.detail is not None:
             self.detail.close()
         self.detail = run_detail.Detail(self.p, run)
+        self.detail.verbose = self.verbose
         self.detail.start()
         self.editor = line_editor.LineEditor()
         self._feed_top = None
+        self.picker, self._dismissed = None, None
         self._confirm, self._flash, self._ask = False, ("", 0.0), ""
         self.view = "detail"
 
@@ -253,6 +240,18 @@ class App:
             self._confirm = False
             self._ask = ""
             self._set_flash(d.confirm(k))
+            return
+        self._sync_picker()
+        pk = self.picker
+        if pk is not None and k not in SCROLL_KEYS and k != "f1" and not (
+                pk.stage == "pick" and k in ("[", "]", "?", "p")):
+            res = pk.key(k)
+            if res == ("cancel",):
+                self._dismissed, self.picker = pk.qs, None
+            elif res and res[0] == "send":
+                said = self._submit(res[1])
+                if not said.startswith(("✗", "⚿")):  # failed: keep the picker for a retry
+                    self._dismissed, self.picker = pk.qs, None
             return
         if k == "esc" or (k == "left" and not self.editor.buf):
             d.close()
@@ -265,6 +264,9 @@ class App:
             self._step(1 if k == "]" else -1)
         elif k == "p" and not self.editor.buf:
             self._open_plan("detail")
+        elif k == "v" and not self.editor.buf:  # one line per tool call, or one summary per run of them
+            self.verbose = d.verbose = not d.verbose
+            self._feed_top = feed_scroll.settle(self._feed_top, self._feed(self.size()[0]))
         elif k == "o" and not self.editor.buf:
             url = run_previews.latest_url(d.events() + run_previews.fetch_events(self.p, d.ref))  # feed may be partial
             if url:
@@ -280,16 +282,32 @@ class App:
             self._feed_top = None
         elif k == "enter":
             line, self.editor = self.editor.buf, line_editor.LineEditor()
-            res = d.submit(line)
-            self._confirm = d._confirming
-            if self._confirm:
-                self._ask = res
-            else:
-                self._set_flash(res)
+            self._submit(line)
         elif k in EDIT_KEYS:
             self.editor.feed(EDIT_KEYS[k])
         elif len(k) == 1 and k.isprintable():
             self.editor.feed(k.encode())
+
+    def _submit(self, line):
+        d = self.detail
+        was, res = d.mode(), d.submit(line)
+        if was == "reopen" and not d.ended():  # reopened: the list shows it queued at once
+            self.model.apply({"ref": d.ref, "status": d.run["status"], "waiting_on": None}, self.clock())
+        self._confirm = d._confirming
+        if self._confirm:
+            self._ask = res
+        else:
+            self._set_flash(res)
+        return res or ""
+
+    def _sync_picker(self):
+        """Open the picker for a question wait with structured questions; close it when that wait ends."""
+        d = self.detail
+        qs = d.state.open_questions() if d is not None and not self._confirm and d.mode() == "answer" else []
+        if not qs or qs == self._dismissed:
+            self.picker = None
+        elif self.picker is None or self.picker.qs != qs:
+            self.picker = question_picker.Picker(qs)
 
     def _feed_rows(self, cols=None, rows=None, box=None):
         """How many feed lines fit above the input box."""
@@ -297,56 +315,33 @@ class App:
             cols, rows = self.size()
         if box is None:
             box = self._input_box(self.detail, cols, self.clock(), self._opts(self.clock()))[0]
-        return max(rows - 3 - len(box), 1)
+        return max(rows - 3 - len(box) - len(self._strip(rows, box)), 1)
+
+    def _strip(self, rows, box):
+        """The background agents under the box (agents_strip); the box, picker included, gets the height first."""
+        return agents_strip.lines(self.detail.agents(), self.clock(), self._opts(self.clock()), rows - 4 - len(box))
 
     def _feed_view(self, feed, n):
-        """First feed row on screen. Following shows the newest n; scrolled up keeps its (line, row) anchor, clamped.
-        Reaching the bottom resumes following."""
-        rows, starts, dropped = feed
-        bottom = max(len(rows) - n, 0)
-        top = None
-        if self._feed_top is not None:
-            line, sub = self._feed_top
-            i = line - dropped
-            if i < 0:
-                top = 0  # the anchored line was evicted: stay at the oldest one left
-            elif i < len(starts):
-                end = starts[i + 1] if i + 1 < len(starts) else len(rows)
-                top = starts[i] + min(sub, max(end - starts[i] - 1, 0))
-        if top is None or top >= bottom:
-            self._feed_top = None
-            return bottom
+        """First feed row on screen (feed_scroll.view); reaching the bottom resumes following."""
+        top, self._feed_top = feed_scroll.view(self._feed_top, feed, n)
         return top
 
     def _feed(self, cols):
-        """(rows, starts, dropped): the feed as screen rows (long lines wrap to the pane, ⏺ blocks keep their
-        two-space indent), the first row of each feed line, and how many lines were evicted before the first.
-        Scroll anchors use absolute line numbers (dropped + index), so evictions and resizes keep the view's place."""
-        dropped, lines = self.detail.feed(self.color)
-        rows: list = []
-        starts = []
-        for ln in lines:
-            starts.append(len(rows))
-            rows += _wrap_feed_line(ln, cols)
-        return rows, starts, dropped
+        """(rows, starts, dropped) for the detail feed at cols (feed_scroll.build)."""
+        return feed_scroll.build(*self.detail.feed(self.color), cols)
 
     def _scroll_feed(self, delta):
         feed = self._feed(self.size()[0])
-        rows, starts, dropped = feed
         n = self._feed_rows()
         was = self._feed_top
-        top = max(self._feed_view(feed, n) + delta, 0)
-        i = max(bisect.bisect_right(starts, top) - 1, 0)
-        self._feed_top = (dropped + i, top - starts[i]) if starts else None
+        self._feed_top = feed_scroll.anchor_at(max(self._feed_view(feed, n) + delta, 0), feed)
         self._feed_view(feed, n)  # at or past the bottom: follow again
         if was is None and self._feed_top is not None:
-            self._feed_base = dropped + len(starts)
+            self._feed_base = feed[2] + len(feed[1])
 
     def _new_rows(self, feed):
         """Rows of the lines that arrived since scrolling started, at the current width."""
-        rows, starts, dropped = feed
-        i = max(self._feed_base - dropped, 0)
-        return len(rows) - starts[i] if i < len(starts) else 0
+        return feed_scroll.new_rows(feed, self._feed_base)
 
     def _step(self, delta):
         vis = self.model.visible()
@@ -523,6 +518,7 @@ class App:
         d = self.detail
         vis = [r["ref"] for r in self.model.visible()]
         pos = vis.index(d.ref) + 1 if d.ref in vis else 0
+        self._sync_picker()
         box, cur = self._input_box(d, cols, now, o)
         feed = self._feed(cols)
         n = self._feed_rows(cols, rows, box)
@@ -532,7 +528,8 @@ class App:
         out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, feed, o), cols),
                *[clip(s, cols) for s in body], *[""] * (n - len(body))]  # clip still guards a cell wider than cols
         top = len(out)
-        out += [clip(s, cols) for s in (*box, runs_render.hints(DETAIL_HINTS, o))]
+        hints = self.picker.hints() if self.picker is not None else DETAIL_HINTS
+        out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
     def _feed_rule(self, cols, feed, o):
@@ -551,12 +548,12 @@ class App:
         mode = d.mode()
         title, hold = run_detail.MODES[mode]
         w, cur = max(cols - 4, 1), None
+        if self.picker is not None and not self._confirm:
+            return self._picker_box(cols, w, now, o)
         border, tone = ("2", "") if mode == "ended" else ("1;36", "1;33" if mode in ("answer", "approve") else "")
         if self._confirm:
             rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
-        elif mode == "ended":
-            rows = [("", "")]
-        elif self.editor.buf:
+        elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint; cursor() hides the cursor
             r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
             rows, cur = [(t, "") for t in r], (cr, cc)
         else:
@@ -570,12 +567,30 @@ class App:
         if text and now < until:
             code = tint
         else:
-            text, code = BOX_FOOT, "2"
+            text, code = {"reopen": "⏎ send · ← back", "ended": "← back"}.get(mode, BOX_FOOT), "2"
         return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
+
+    def _picker_box(self, cols, w, now, o):
+        """The picker in the box, its rows windowed around the focus so the frame keeps a feed row."""
+        pk = self.picker
+        rows, cur = pk.rows(w, o)
+        cap = max(self.size()[1] - 6, 1)
+        start = 0
+        if len(rows) > cap:
+            start = min(max(pk.focus - cap // 2, 0), len(rows) - cap)
+            rows = rows[start:start + cap]
+        if cur is not None:
+            cur = (cur[0] - start, cur[1]) if 0 <= cur[0] - start < len(rows) else None
+        text, until = self._flash
+        if text and now < until:
+            foot, code = text, ("31" if text[0] in "✗⚿" else "32")
+        else:
+            foot, code = PICKER_FOOT, "2"
+        return runs_render.input_box(cols, o, pk.title(), rows, foot, tone="1;33", foot_code=code), cur
 
     def cursor(self):
         """Where the real cursor sits (1-based row, col), or None to hide it."""
-        if self.view != "detail" or self._confirm or self.detail is None or self.detail.ended():
+        if self.view != "detail" or self._confirm or self.detail is None or self.detail.mode() == "ended":
             return None
         cols, rows = self.size()
         return self._detail_screen(cols, rows, self._opts(self.clock()))[1]

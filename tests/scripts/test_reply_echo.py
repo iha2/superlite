@@ -1,0 +1,142 @@
+import sys
+import threading
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
+import cloud_watch  # noqa: E402
+import feed_scroll  # noqa: E402
+import pytest  # noqa: E402
+import reply_echo  # noqa: E402
+from run_detail import Detail  # noqa: E402
+
+MSG = "Two things before I start:\n\n- which repos\n- which charts"
+BLOCK = ('```superlite-questions\n{"questions": [{"header": "Scope", "question": "Which repos?", "options": '
+         '[{"label": "All"}, {"label": "CEDT"}]}, {"header": "Charts", "question": "Which charts?", "options": '
+         '[{"label": "Bar"}, {"label": "Line"}]}]}\n```')
+QS = [{"header": "Scope", "question": "Which repos?", "options": [{"label": "All"}, {"label": "CEDT"}]},
+      {"header": "Charts", "question": "Which charts?", "options": [{"label": "Bar"}, {"label": "Line"}]}]
+
+
+def turn_end(with_block=True, base=1):
+    full = MSG + ("\n\n" + BLOCK if with_block else "")
+    q = {"run": "r", "text": MSG}
+    if with_block:
+        q["questions"] = QS
+    return [{"id": base, "kind": "text", "data": {"step": 1, "text": full}},
+            {"id": base + 1, "kind": "question", "data": q},
+            {"id": base + 2, "kind": "result", "data": {"text": full}},
+            {"id": base + 3, "kind": "status", "data": {"run": "r", "to": "waiting"}}]
+
+
+def shown(evs):
+    e = reply_echo.Echoes()
+    out = []
+    for ev in evs:
+        s = cloud_watch.render(e.mark(ev), color=False)
+        out.extend(s.split("\n") if s else [])
+    return out
+
+
+def count_msg(lines):
+    return sum("Two things before I start" in ln for ln in lines)
+
+
+def test_turn_end_shows_the_message_once_with_a_question_marker():
+    lines = shown(turn_end())
+    assert count_msg(lines) == 1
+    assert "? 2 questions \u2014 answer below" in lines
+    assert not any("result" in ln for ln in lines)
+    assert not any("superlite-questions" in ln for ln in lines)
+
+
+def test_plain_question_without_structured_questions_shows_a_waiting_marker():
+    lines = shown(turn_end(with_block=False))
+    assert count_msg(lines) == 1
+    assert "? waiting on your answer" in lines
+
+
+def test_question_and_result_without_a_prior_text_show_the_full_text_once_each():
+    evs = turn_end(with_block=False)[1:]
+    lines = shown(evs)
+    assert lines[:4] == ["? Two things before I start:", "", "  - which repos", "  - which charts"]  # markdown
+    assert any(ln.startswith("\u2713 result: Two things") for ln in lines)
+
+
+def test_different_text_is_not_treated_as_an_echo():
+    evs = [{"kind": "text", "data": {"text": "working on it"}},
+           {"kind": "result", "data": {"text": "PR opened"}}]
+    assert shown(evs)[-1] == "\u2713 result: PR opened"
+
+
+def test_mark_leaves_the_original_event_alone():
+    e = reply_echo.Echoes()
+    evs = turn_end()
+    e.mark(evs[0])
+    marked = e.mark(evs[1])
+    assert marked.get("echo") is True and "echo" not in evs[1]
+
+
+class Prov:
+    def __init__(self, events):
+        self._events = events
+
+    def task(self, ref):
+        return {"status": "waiting", "waiting_on": "question"}
+
+    def events(self, ref, after=0):
+        return [e for e in self._events if e["id"] > after]
+
+
+def test_run_detail_feed_shows_the_reply_once():
+    d = Detail(Prov(turn_end()), {"name": "n", "ref": "r1", "status": "running"})
+    d.start()
+    d._done.wait(2)
+    lines = d.feed_lines()
+    assert count_msg(lines) == 1
+    assert "? 2 questions \u2014 answer below" in feed_scroll.build(0, lines, 80)[0]
+
+
+def test_run_detail_live_events_show_the_reply_once():
+    d = Detail(Prov([]), {"name": "n", "ref": "r1", "status": "running"})
+    d.start()
+    d._done.wait(2)
+    for ev in turn_end(base=10):
+        d.on_event(ev)
+    lines = d.feed_lines()
+    assert count_msg(lines) == 1
+    assert "? 2 questions \u2014 answer below" in feed_scroll.build(0, lines, 80)[0]
+
+
+def test_watch_pane_feed_shows_the_reply_once():
+    screen = mock.Mock()
+    model, lock, echoes = cloud_watch.agent_panel.PanelModel("r"), threading.Lock(), reply_echo.Echoes()
+    for ev in turn_end():
+        cloud_watch._feed_event(ev, model, lock, screen, False, echoes=echoes)
+    lines = [ln for c in screen.feed.call_args_list for ln in c.args[0].split("\n")]
+    assert count_msg(lines) == 1
+    assert "? 2 questions \u2014 answer below" in lines
+
+
+def test_watch_plain_prints_the_reply_once(monkeypatch, capsys):
+    monkeypatch.setenv("SUPERLITE_WATCH_INLINE", "1")
+    monkeypatch.setattr(cloud_watch.cloud_stream, "events", lambda *a, **k: iter(turn_end()))
+    monkeypatch.setattr(cloud_watch, "_start_state", lambda *a: None)
+    monkeypatch.setattr(cloud_watch, "_read_input", lambda *a: None)
+    a = mock.Mock(ref="r", after=0)
+    cloud_watch._watch_plain(mock.Mock(), {"url": "http://x", "token": "t"}, a)
+    out = capsys.readouterr().out
+    assert out.count("Two things before I start") == 1
+    assert "? 2 questions \u2014 answer below" in out
+
+
+@pytest.mark.parametrize("child", [
+    {"kind": "text", "data": {"text": "READY", "agent": "toolu_1"}},
+    {"kind": "text", "data": {"text": "I read the files and found two callers.", "agent": "toolu_1"}},
+    {"kind": "text", "data": {"text": "READY"}},  # an older server: an untagged one-word ack
+])
+def test_a_subagent_message_does_not_replace_the_main_reply(child):
+    e = reply_echo.Echoes()
+    e.mark({"kind": "text", "data": {"text": "Plan ready. Reply approve to start"}})
+    e.mark(child)
+    assert e.mark({"kind": "result", "data": {"result": "Plan ready. Reply approve to start"}}).get("echo") is True
