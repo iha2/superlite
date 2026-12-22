@@ -317,7 +317,7 @@ def cmd_use(a) -> int:
 
 
 def _open_runs_pane() -> None:
-    """Best-effort: open the runs pane after a send. Never raises, never waits, never prints."""
+    """Best-effort: open the runs pane after a send or an attach. Never raises, never waits, never prints."""
     if os.environ.get("SUPERLITE_NO_RUNS_PANE") == "1":
         return
     try:
@@ -417,6 +417,7 @@ def cmd_attach(a) -> int:
     path.write_text(
         json.dumps({"run": info.get("run") or ref, "id": info.get("id"), "factory": name}), encoding="utf-8")
     print(f"attached {info.get('run') or ref}")
+    _open_runs_pane()
     return 0
 
 

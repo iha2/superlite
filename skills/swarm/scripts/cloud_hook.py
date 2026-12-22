@@ -327,7 +327,17 @@ def _slash(client, verb: str, arg: str, factory: str | None = None) -> dict:
         return _block(f"{name} has ended")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"run": name, "id": info.get("id")}), encoding="utf-8")
+    _open_runs_pane()
     return _block(f"attached {name}")
+
+
+def _open_runs_pane() -> None:
+    """Attach is a run start for this session: open the runs pane (best-effort, in the background)."""
+    try:
+        import factory
+        factory._open_runs_pane()
+    except ImportError:  # factory._open_runs_pane never raises; only the import can fail
+        pass
 
 
 def route_main(prompt: str, current: str | None = None) -> dict | None:
