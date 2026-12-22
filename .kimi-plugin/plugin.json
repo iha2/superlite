@@ -1,6 +1,6 @@
 {
   "name": "superlite",
-  "version": "4.5.1",
+  "version": "4.5.2",
   "description": "Lightweight Claude Code skills for the build lifecycle: one approval gate, parallel waves, short reports",
   "author": {
     "name": "Iheatu Chris Wogu"

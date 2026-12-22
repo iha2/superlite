@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import math
-import os
 import queue
 import shutil
 import signal
@@ -24,102 +23,15 @@ import cloud_stream  # noqa: E402
 import agent_panel  # noqa: E402
 import agent_screen  # noqa: E402
 import line_editor  # noqa: E402
+import feed_layout  # noqa: E402
 import term_io  # noqa: E402
 from terminal_text import clean  # noqa: E402
+from cloud_questions import (LETTERS, answer_text, expand_shorthand, parse_questions,  # noqa: E402,F401
+                             question_lines, strip_question_block)
+from event_render import TERMINAL, render, render_feed, use_color  # noqa: E402,F401
 
 PLAN_MARKER = "Reply approve to start"
-TERMINAL = {"done", "failed", "cancelled"}
-
-
-def use_color(stream=None) -> bool:
-    stream = stream if stream is not None else sys.stdout
-    try:
-        tty = bool(stream.isatty())
-    except (AttributeError, ValueError):
-        tty = False
-    return tty and not os.environ.get("NO_COLOR")
-
-
-_STYLES = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "dim_italic": "2;3"}
-
-
-def _sty(text: str, style: str, color: bool) -> str:
-    """Wrap already-cleaned text in ANSI, per line so multi-line output stays styled."""
-    if not color or not text:
-        return text
-    code = _STYLES[style]
-    return "\n".join(f"\x1b[{code}m{ln}\x1b[0m" if ln else ln for ln in text.split("\n"))
-
-
-def _status_line(d: dict) -> str:
-    line = f"{clean(d.get('run', ''))} {clean(d.get('to', ''))}".strip()
-    if d.get("result"):
-        line += f": {clean(d['result'])}"
-    return line
-
-
-def _block(text: str) -> list[str]:
-    return text.split("\n")
-
-
-def render(event: dict, color: bool | None = None) -> str | None:
-    if not isinstance(event, dict):
-        return None
-    color = use_color() if color is None else color
-    d = event.get("data")
-    d = d if isinstance(d, dict) else {}
-    kind = event.get("kind")
-    if kind == "text":
-        text = clean(d.get("text"), keep_newlines=True).strip("\n")
-        if not text.strip():
-            return None
-        lines = _block(text)
-        return "\n".join([f"\u23fa {lines[0]}"] + [f"  {ln}" for ln in lines[1:]])
-    if kind == "thinking":
-        text = clean(d.get("text"), keep_newlines=True).strip("\n")
-        head = _sty("\u273b Thinking\u2026", "dim_italic", color)
-        if not text.strip():
-            return head
-        return head + "\n" + _sty("\n".join(f"  {ln}" for ln in _block(text)), "dim_italic", color)
-    if kind == "tool":
-        tool = clean(d.get("tool"))
-        if not tool:
-            return None
-        target = clean(d.get("target"))
-        tail = f"({target})" if target else ""
-        return "\u23fa " + _sty(tool, "bold", color) + tail
-    if kind == "file":
-        path = clean(d.get("path"))
-        return _sty(f"  \u23bf  {path}", "dim", color) if path else None
-    if kind == "nudge":
-        text = clean(d.get("text"))
-        if not text:
-            return None
-        by = clean(d.get("by")) if d.get("by") else ""
-        return _sty(f"\u00bb nudge from {by}: {text}" if by else f"\u00bb nudge: {text}", "yellow", color)
-    if kind == "rename":
-        return f"renamed {clean(d.get('from'))} to {clean(d.get('to'))}: {clean(d.get('why'))}"
-    if kind == "given":
-        line = f"{clean(d.get('name'))} given to {clean(d.get('to'))}"
-        email = d.get("to_email") or d.get("email")
-        if email:
-            line += f" ({clean(email)})"
-        return line
-    if kind == "status":
-        line = _status_line(d)
-        to = d.get("to")
-        if to == "done":
-            return _sty(f"\u2713 {line}", "green", color)
-        if to in TERMINAL:
-            return _sty(f"\u2717 {line}", "red", color)
-        return _sty(f"\u00b7 {line}", "dim", color)
-    if kind == "question":
-        txt = clean(d.get("text"))
-        return f"? {txt}" if txt else None
-    if kind == "result":
-        txt = d.get("result") or d.get("text")
-        return _sty(f"\u2713 result: {clean(txt)}", "green", color) if txt else None
-    return None
+ANSWERED = ("question", "plan")  # waits a typed line answers (respond) rather than nudges
 
 
 class WatchState:
@@ -133,15 +45,26 @@ class WatchState:
         self.waiting_on: str | None = None
         self.confirmed = False  # the run's status is `waiting` for what waiting_on names
         self.pending: list[str] = []
+        self.spent: str | None = None  # the wait the last answer used up, reopened if that answer fails
+        self.questions: list[dict] = []  # the question wait's structured questions (parse_questions), or []
+        self._spent_qs: list[dict] = []
+        self.nudge_status: str | None = None  # the server's word on the last nudge sent ("queued", ...)
+        self.gen = 0  # bumped by every live event that opens, confirms or closes a wait
+        self.spent_gen = 0  # self.gen when the last answer used its wait up
         self.history_until = 0  # events up to this id are history: shown, but they never open or close a wait
 
     def seed(self, task) -> None:
-        """Start from the run's current state, so a cursor past the question still answers it."""
-        if not isinstance(task, dict) or task.get("status") != "waiting":
+        """Start from the run's current state, so a cursor past the question still answers it. Any snapshot is the
+        server's word on the wait, so it also stops a failed in-flight answer from restoring the wait it used up."""
+        if not isinstance(task, dict):
             return
-        on = task.get("waiting_on")
+        on = task.get("waiting_on") if task.get("status") == "waiting" else None
         with self.locked:
+            self.gen += 1
             if on in ("question", "plan"):
+                qs = parse_questions(task.get("questions")) if on == "question" else []
+                if qs or self.waiting_on != on:  # a row without questions keeps the ones the event gave
+                    self.questions = qs
                 self.waiting_on, self.confirmed = on, True
 
     def observe(self, event) -> list[tuple[str, str]]:
@@ -152,18 +75,22 @@ class WatchState:
         d = d if isinstance(d, dict) else {}
         kind = event.get("kind")
         with self.locked:
+            refresh_only = kind == "status" and d.get("to") == "waiting" and self.waiting_on is None
+            if not refresh_only and (kind in ("question", "status") or (kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""))):
+                self.gen += 1  # a late `waiting` with nothing open changes nothing: the refresh it asks for may fail
             if kind == "question":
                 self.waiting_on, self.confirmed = "question", False
+                self.questions = parse_questions(d.get("questions"))
             elif kind == "result" and PLAN_MARKER in str(d.get("result") or d.get("text") or ""):
-                self.waiting_on, self.confirmed = "plan", False
+                self.waiting_on, self.confirmed, self.questions = "plan", False, []
             elif kind == "status" and d.get("to") == "waiting":
                 if self.waiting_on is None:
                     return [("refresh", "")]  # the cursor skipped what it waits on: ask the server
-                if self.waiting_on == "question" and self.pending:
+                if self.waiting_on in ANSWERED and self.pending:
                     return [("respond", self._take())]  # one answer per wait
                 self.confirmed = True
             elif kind == "status":
-                self.waiting_on, self.confirmed = None, False
+                self.waiting_on, self.confirmed, self.questions = None, False, []
                 return [("nudge", t) for t in self._drain()]  # the wait never came: keep the text as a nudge
         return []
 
@@ -172,26 +99,42 @@ class WatchState:
         return self.history_until > 0 and isinstance(eid, int) and eid <= self.history_until
 
     def restore(self) -> None:
-        """An answer failed in transit: the run may still wait, so keep the wait open for a retry."""
+        """An answer failed in transit: the run may still wait, so keep the wait open for a retry. Unless a newer
+        event arrived while the answer was out: that event says what the run waits on now."""
         with self.locked:
-            self.waiting_on, self.confirmed = "question", True
+            if self.gen != self.spent_gen:
+                return
+            self.waiting_on, self.confirmed = self.spent or "question", True
+            if self.waiting_on == "question":
+                self.questions = self._spent_qs
 
     def _drain(self) -> list[str]:
         out, self.pending = self.pending, []
         return out
 
     def _take(self) -> str:
-        """Consume the question wait with every held line as one answer (caller holds the lock)."""
-        self.waiting_on, self.confirmed = None, False
+        """Consume the wait with every held line as one answer (caller holds the lock)."""
+        self._spend()
         return "\n".join(self._drain())
 
-    def route(self, text: str) -> str:
-        """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line."""
+    def _spend(self) -> None:
+        """Use up the open wait (caller holds the lock); kept in spent so a failed answer can reopen it."""
+        self.spent, self._spent_qs, self.spent_gen = self.waiting_on, self.questions, self.gen
+        self.waiting_on, self.confirmed, self.questions = None, False, []
+
+    def open_questions(self) -> list[dict]:
+        """The structured questions of the open question wait, or []."""
         with self.locked:
-            if self.waiting_on != "question":
+            return list(self.questions) if self.waiting_on == "question" else []
+
+    def route(self, text: str) -> str:
+        """"respond" (and the wait is used up), "hold" (kept until the run waits) or "nudge" for a plain line.
+        At a plan gate a typed line is a change to the plan: an answer, since a parked run never reads a nudge."""
+        with self.locked:
+            if self.waiting_on not in ANSWERED:
                 return "nudge"
             if self.confirmed:
-                self.waiting_on, self.confirmed = None, False
+                self._spend()
                 return "respond"
             self.pending.append(text)
             return "hold"
@@ -238,11 +181,12 @@ def handle_input(client, ref: str, line: str, state: WatchState | None = None, s
     if state is None:
         client.nudge(ref, text)
         return "nudge"
+    text = expand_shorthand(text, state.open_questions()) or text
     action = state.route(text)
     if action == "respond":
         return _answer(client, ref, text, state, say)
     if action == "nudge":
-        client.nudge(ref, text)
+        state.nudge_status = client.nudge(ref, text)
     else:
         say("\u00b7 answer held until the run waits for it")
     return action
@@ -295,15 +239,6 @@ def _is_terminal(ev) -> bool:
     return isinstance(d, dict) and ev.get("kind") == "status" and d.get("to") in TERMINAL
 
 
-def _finished(ev, terminal_seen: bool) -> bool:
-    """True when nothing more is worth waiting for: a terminal status that embeds its result, or a result after one.
-
-    A bare terminal status is not final: the stream (bounded by its grace period) may still deliver the result."""
-    if _is_terminal(ev):
-        return bool(ev["data"].get("result"))
-    return terminal_seen and isinstance(ev, dict) and ev.get("kind") == "result"
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="cloud watch")
     p.add_argument("ref")
@@ -339,7 +274,7 @@ def _watch_plain(client, cfg, a) -> int:
     model = agent_panel.PanelModel(a.ref)
     mlock = threading.Lock()
     color = use_color()
-    terminal = False
+    flow = feed_layout.Flow()  # the stream decides when the run is over (cloud_stream drains past an old end)
     offset = time.monotonic() - time.time()
     try:
         for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -347,16 +282,12 @@ def _watch_plain(client, cfg, a) -> int:
             if a.after > 0 and ev.get("id", 0) <= a.after:
                 _replay(ev, model, mlock, color, offset)
                 _send(client, a.ref, held, state)
-                terminal = terminal or _is_terminal(ev)
                 continue
             flat = agent_panel.flatten(ev)
-            line = model.apply(flat, time.monotonic(), color) if flat is not None else render(ev)
+            line = model.apply(flat, time.monotonic(), color) if flat is not None else flow.render(ev, color)
             if line:
                 print(line, flush=True)
             _send(client, a.ref, held, state)
-            if _finished(ev, terminal):
-                return 0
-            terminal = terminal or _is_terminal(ev)
     except cloud_client.CloudError as e:
         print(_mask(e, cfg["token"]), file=sys.stderr)
         return 1
@@ -389,7 +320,7 @@ def _event_time(ev, offset=None):
         return None
 
 
-def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
+def _feed_event(ev, model, mlock, screen, color, offset=None, echoes=None) -> None:
     flat = agent_panel.flatten(ev)
     at = _event_time(ev, offset)
     with mlock:
@@ -399,7 +330,10 @@ def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
             at = _event_time(ev, offset)
             line = model.apply(flat, time.monotonic() if at is None else at, color)
     else:
-        line = render(ev, color)
+        if isinstance(echoes, feed_layout.Flow):  # the feed's layout: spacing, dim tool lines, turn rules
+            line = echoes.render(ev, color, _cols(screen))
+        else:
+            line = render(echoes.mark(ev) if echoes is not None else ev, color, _cols(screen))
     if line:
         screen.feed(line)
     if _is_terminal(ev):
@@ -407,6 +341,14 @@ def _feed_event(ev, model, mlock, screen, color, offset=None) -> None:
             at = _event_time(ev, offset)
             model.finish_all(time.monotonic() if at is None else at)
         screen.redraw(time.monotonic())
+
+
+def _cols(screen):
+    """The screen's width for laying out markdown, or None (the terminal's) when it cannot say."""
+    try:
+        return max(int(screen.size()[0]), 1)
+    except (AttributeError, TypeError, ValueError, IndexError):
+        return None
 
 
 def _replay(ev, model, mlock, color, offset=None):
@@ -422,7 +364,7 @@ def _replay(ev, model, mlock, color, offset=None):
 
 
 def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=None) -> None:
-    terminal = False
+    echoes = feed_layout.Flow()
     offset = time.monotonic() - time.time()
     replaying = a.after > 0
     for ev in cloud_stream.events(cfg["url"], cfg["token"], a.ref, after=0 if a.after > 0 else a.after):
@@ -436,10 +378,7 @@ def _pump(cfg, a, model, mlock, screen, color, stop=None, client=None, state=Non
         if replaying:
             screen.redraw(time.monotonic())
             replaying = False
-        _feed_event(ev, model, mlock, screen, color, offset)
-        if _finished(ev, terminal):
-            break
-        terminal = terminal or _is_terminal(ev)
+        _feed_event(ev, model, mlock, screen, color, offset, echoes)
     if replaying and (stop is None or not stop.is_set()):
         screen.redraw(time.monotonic())
 

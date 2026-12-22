@@ -19,7 +19,7 @@ _COLOR = {"running": "36", "done": "32", "waiting": "33", "approve": "1;33", "an
 _CONN_COLOR = {"live": "32", "polling": "33", "disconnected": "31", "expired": "31", "nologin": "31"}
 _TWINS = {"▸": ">", "⏎": "Enter", "★": "N", "↻": "~", "⇄": "<>", "⤳": "->", "▰": "#", "▱": "-",
           "●": "+", "◐": "~", "○": "o", "◌": "o", "⚿": "!", "◷": "~", "✘": "x", "✔": "+", "⏸": "|", "…": "~",
-          "·": "-", "—": "-", "⠋": "*", "→": "->", "←": "<-", "▤": "P", "↑": "^", "↓": "v"}
+          "·": "-", "—": "-", "⠋": "*", "→": "->", "←": "<-", "▤": "P", "↑": "^", "↓": "v", "☐": "[ ]", "☒": "[x]"}
 LABEL_W = 11
 RESET = "\x1b[0m"
 
@@ -73,6 +73,72 @@ def _walk(s, n, cw):
 def clip(s, n):
     """Cut to n terminal cells, ignoring escapes and closing any open style."""
     return _walk(s, max(n, 0), _tw)[0]
+
+
+def _breaks(vis, n, first):
+    """Row (start, end) ranges over the visible chars: break after the last space that fits, else mid-word.
+    Spaces at a break are dropped."""
+    out, i, L = [], 0, len(vis)
+    while i < L:
+        cap, j, w, sp = (first if not out else n), i, 0, None
+        while j < L and w + _tw(vis[j]) <= cap:
+            if vis[j] == " ":
+                sp = j
+            w += _tw(vis[j])
+            j += 1
+        if j >= L:
+            out.append((i, L))
+            break
+        end = j if vis[j] == " " or sp is None or sp == i else sp
+        if end == i:
+            end = j if j > i else i + 1  # a char wider than the row still moves on
+        k = end
+        while k > i and vis[k - 1] == " ":
+            k -= 1
+        out.append((i, k if k > i else end))
+        i = end
+        while i < L and vis[i] == " ":
+            i += 1
+    return out or [(0, 0)]
+
+
+def wrap(s, n, indent=""):
+    """Wrap to rows of at most n terminal cells; continuation rows start with indent. Escapes are kept: a row
+    that ends inside a style closes it and the next row reopens it."""
+    n = max(n, 1)
+    if sum(_tw(c) for c in strip(s)) <= n:
+        return [s]
+    iw = sum(_tw(c) for c in indent)
+    if iw >= n:
+        indent, iw = "", 0
+    toks, pos = [], 0  # (text, is escape)
+    for m in _ANSI.finditer(s):
+        toks += [(c, False) for c in s[pos:m.start()]]
+        toks.append((m.group(0), True))
+        pos = m.end()
+    toks += [(c, False) for c in s[pos:]]
+    vis = [t for t, e in toks if not e]
+    spans = _breaks(vis, n - iw, n)
+    row_of = {}
+    for r, (a, b) in enumerate(spans):
+        for k in range(a, b):
+            row_of[k] = r
+    rows, cur, style, k, r = [], [], [], 0, 0
+    for t, esc in toks:
+        if esc:
+            cur.append(t)
+            style = [] if t in (RESET, "\x1b[m") else style + [t]
+            continue
+        want = row_of.get(k)
+        k += 1
+        if want is None:
+            continue  # a space dropped at a break
+        if want != r:
+            rows.append("".join(cur) + (RESET if style else ""))
+            cur, r = [indent, *style], want
+        cur.append(t)
+    rows.append("".join(cur))
+    return rows
 
 
 def fit(s, n, ell="…"):
@@ -291,9 +357,9 @@ def _filter_bar(model, cols, opts):
 
 
 def _footer(cols, opts):
-    items = ["↑↓/j k move", "⏎/→ open", "p plan", "t time", "s status", "l live", "w needs-you", "c compact", "r refresh",
-             "? help", "q quit"]
-    drop = ["r refresh", "c compact", "w needs-you", "l live", "s status", "t time", "p plan", "⏎/→ open", "↑↓/j k move",
+    items = ["↑↓/j k move", "⏎/→ open", "p plan", "o preview", "t time", "s status", "l live", "w needs-you", "c compact",
+             "r refresh", "? help", "q quit"]
+    drop = ["o preview", "r refresh", "c compact", "w needs-you", "l live", "s status", "t time", "p plan", "⏎/→ open", "↑↓/j k move",
             "q quit"]
     while True:
         f = _ascii("  ".join(items)) if opts.get("ascii") else "  ".join(items)

@@ -9,6 +9,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import md_render  # noqa: E402
 import state  # noqa: E402
 from terminal_text import clean  # noqa: E402
 from cloud_client import PROVIDER_ERRORS, CloudError  # noqa: E402
@@ -59,7 +60,21 @@ def fetch(provider, ref):
         docs = docs.get("plans")
     if not isinstance(docs, (list, tuple)):
         docs = []
-    return [d for d in docs if isinstance(d, dict)], None
+    docs = [d for d in docs if isinstance(d, dict)]
+    return docs or _plan_message(provider, ref), None
+
+
+def _plan_message(provider, ref) -> list:
+    """The run's plan message (the task row's `plan`) as one doc, for a plan gate that adds no plan file: the
+    files it builds on were in the base before the run, so the cloud lists none."""
+    try:
+        task = provider.task(ref)
+    except PROVIDER_ERRORS:
+        return []
+    text = task.get("plan") if isinstance(task, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return []
+    return [{"path": "plan message", "markdown": text, "kind": "plan"}]
 
 
 def _safe(name, fallback):
@@ -104,13 +119,16 @@ def innomd_cmd(path):
 
 
 class Reader:
+    """Scrolls a plan rendered as markdown (md_render) at the pane width."""
+
     def __init__(self, markdown, rows):
-        self.src = clean(markdown or "", keep_newlines=True).split("\n") if markdown else []
+        self.src = clean(markdown or "", keep_newlines=True) if markdown else ""
         self.rows = max(int(rows), 0)
         self.off = 0
+        self._n = len(self.src.split("\n")) if self.src else 0  # rendered rows at the last width drawn
 
     def _max(self):
-        return max(len(self.src) - self.rows, 0)
+        return max(self._n - self.rows, 0)
 
     def _set(self, v):
         self.off = min(max(v, 0), self._max())
@@ -132,23 +150,10 @@ class Reader:
         return 100 if m == 0 else round(self.off * 100 / m)
 
     def lines(self, cols, color):
-        fence = False
-        for l in self.src[: self.off]:
-            if l.lstrip().startswith("```"):
-                fence = not fence
-        out = []
-        for l in self.src[self.off: self.off + self.rows]:
-            is_fence = l.lstrip().startswith("```")
-            dim = is_fence or fence
-            if is_fence:
-                fence = not fence
-            t = _fit(l, cols)
-            if color and dim:
-                t = DIM + t + OFF
-            elif color and not fence and l.startswith("#"):
-                t = BOLD + t + OFF
-            out.append(t)
-        return out
+        body = md_render.render(self.src, max(cols, 1), bool(color)) if self.src else ()
+        self._n = len(body)
+        self._set(self.off)
+        return list(body[self.off: self.off + self.rows])
 
 
 def _size(n):
@@ -187,10 +192,15 @@ def help_lines(cols, opts):
         "  ↑↓/j k  move     ⏎ →  open    p  plan     t  time window",
         "  s  filter by status           l  live     w  needs-you",
         "  p  read the run's plan        c  compact  r  refresh",
-        "  ? / F1  help     q  quit",
+        "  o  open the run's preview    ? / F1  help     q  quit",
         "RUN",
         "  type + ⏎  send   [ ]  prev/next   esc ←  back   → plan",
-        "  /approve  /cancel   p  plan (empty input)",
+        "  /approve  /cancel   p  plan   o  preview (empty input)",
+        "  ↑↓ PgUp PgDn  scroll feed   Home  top   End  follow",
+        "  v  tool calls: one line each, or one summary (empty input)",
+        "  questions: ←→ Tab  switch question/Submit   ↑↓ move",
+        "  space tick  ⏎ pick, next  Other… type  esc type instead",
+        "  Submit tab: ⏎ send (every question answered)  type a note",
         "PLAN",
         "  ↑↓ PgUp PgDn  scroll   g/G  top/end   ⏎ →  read",
         "  d  download      o  browser      esc ←  back",
