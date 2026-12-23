@@ -163,6 +163,20 @@ def layers(cwd: Path) -> list[tuple[str, Path, dict]]:
     return out
 
 
+def _check_orchestrate(vals: dict, src: dict) -> None:
+    """The orchestrate slot with agent main may not set model or effort; a subagent gets the subagent defaults."""
+    if vals["agent"] != "main":
+        for f, d in SUBAGENT_DEFAULTS.items():
+            if src[f] == "default":
+                vals[f] = d
+        return
+    bad = [f for f in ("model", "effort") if src[f] != "default"]
+    if bad:
+        raise RolesError(f"agent_roles: orchestrate.{bad[0]} = {vals[bad[0]]!r} with agent main: "
+                         "the main session uses your session model and effort. "
+                         "Set orchestrate.agent to a subagent type or unset it")
+
+
 def _merge(slot: str, cwd: Path, lays=None) -> tuple[dict, dict]:
     vals, src = dict(DEFAULTS[slot]), {f: "default" for f in FIELDS}
     for origin, _p, agents in (layers(cwd) if lays is None else lays):
@@ -170,16 +184,7 @@ def _merge(slot: str, cwd: Path, lays=None) -> tuple[dict, dict]:
             if src[f] == "default":  # highest layer first: first hit wins per field
                 vals[f], src[f] = v, origin
     if slot == "orchestrate":
-        if vals["agent"] == "main":
-            bad = [f for f in ("model", "effort") if src[f] != "default"]
-            if bad:
-                raise RolesError(f"agent_roles: orchestrate.{bad[0]} = {vals[bad[0]]!r} with agent main: "
-                                 "the main session uses your session model and effort. "
-                                 "Set orchestrate.agent to a subagent type or unset it")
-        else:
-            for f, d in SUBAGENT_DEFAULTS.items():
-                if src[f] == "default":
-                    vals[f] = d
+        _check_orchestrate(vals, src)
     return vals, src
 
 
@@ -206,10 +211,10 @@ def validate_agents(label: str, raw) -> dict:
     return _validate(label, raw)
 
 
-def resolve(slot: str, cwd: Path, harness: str = "claude-code", lays=None) -> dict:
+def resolve(slot: str, cwd: Path, harness: str = "claude-code", *, _lays=None) -> dict:
     slot = normalise_slot(slot)
     cwd = Path(cwd)
-    vals, src = _merge(slot, cwd, lays)
+    vals, src = _merge(slot, cwd, _lays)
     if vals["agent"] not in (DEFAULTS[slot]["agent"], "main"):
         import agent_tools  # lazy: agent_tools imports roles
         agent_tools.check(slot, vals["agent"], cwd)
@@ -223,7 +228,7 @@ def resolve_all(cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
 def resolve_all_with(lays, cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
     """resolve_all over the given layers [(origin, path, agents)] highest priority first, instead of the files
     on disk. Raises RolesError like resolve_all; touches no module state."""
-    return {s: resolve(s, cwd, harness, lays) for s in SLOTS}
+    return {s: resolve(s, cwd, harness, _lays=lays) for s in SLOTS}
 
 
 def layers_replacing(cwd: Path, origin: str, agents: dict) -> list[tuple[str, Path, dict]]:

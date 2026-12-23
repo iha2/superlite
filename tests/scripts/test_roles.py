@@ -260,3 +260,12 @@ def test_resolve_all_with_uses_given_layers_without_state(cwd):
         roles.resolve_all_with(bad, cwd)
     with pytest.raises(roles.RolesError):
         roles.validate_agents("t", {"review": {"model": "nope"}})
+
+
+def test_layers_override_is_private_and_keyword_only(cwd):
+    with pytest.raises(TypeError):
+        roles.resolve("review", cwd, "claude-code", [])
+    with pytest.raises(TypeError):
+        roles.resolve("review", cwd, lays=[])
+    r = roles.resolve("review", cwd, _lays=[("project", cwd, {"review": {"model": "opus"}})])
+    assert r["model"] == "opus"

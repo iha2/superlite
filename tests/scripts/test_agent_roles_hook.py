@@ -96,7 +96,7 @@ def test_real_snapshot_drives_hook(proj, monkeypatch, tmp_path):
     fake = types.ModuleType("agent_tools")
     fake.check = lambda slot, agent, cwd: None
     monkeypatch.setitem(sys.modules, "agent_tools", fake)
-    sys.modules.pop("roles", None)
+    monkeypatch.delitem(sys.modules, "roles", raising=False)  # fresh import; the original is restored at teardown
     import roles
     (proj / ".superlite" / "agents.json").write_text(json.dumps({"agents": {
         "implement.standard": {"agent": "my:coder", "instructions": 'say "types": {"x": "y"}\nnow'},
@@ -109,7 +109,6 @@ def test_real_snapshot_drives_hook(proj, monkeypatch, tmp_path):
     put(proj, "blocked.json", {"blocked": {"T2": {"tier": "opus"}}})
     assert agent(proj, "my:fixer", "Fix BLOCKED T2").returncode == 0
     assert agent(proj, "coder", "Build T1 now").returncode == 2  # short name mapped too
-    sys.modules.pop("roles", None)
 
 
 def test_prefix_type_not_confused(proj):

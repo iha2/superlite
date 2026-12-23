@@ -48,7 +48,7 @@ def _status(cwd: Path, harness: str) -> int:
     g = agent_specs.preferences_path()
     files.append(f"global {g} ({'present' if g.is_file() else 'absent'})")
     p = state.path(cwd, "agents.json")
-    files.append(f"project .superlite/agents.json ({'present' if p.is_file() else 'absent'})")
+    files.append(f"project {state.DIR_NAME}/agents.json ({'present' if p.is_file() else 'absent'})")
     print("files: " + " · ".join(files))
     for s in roles.SLOTS:
         for w in all_[s]["warnings"]:
@@ -85,7 +85,7 @@ def _target(cwd: Path, is_global: bool):
 def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
     """Validate the would-be layers by resolving every slot, then write; nothing is written on error."""
     kind, path = _target(cwd, is_global)
-    origin = f"global {path}" if is_global else "project .superlite/agents.json"
+    origin = f"global {path}" if is_global else f"project {state.DIR_NAME}/agents.json"
     new = roles.validate_agents(origin, agents)
     roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd)
     doc = base.read_json(path, {})

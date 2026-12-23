@@ -84,6 +84,23 @@ def _frontmatter(path: Path) -> list[str]:
     return out
 
 
+def _list_items(fm: list[str], start: int) -> list[str]:
+    """The `- item` lines of a YAML list after frontmatter line `start`; a comment or blank line is skipped."""
+    items: list[str] = []
+    for nxt in fm[start:]:
+        s = nxt.strip()
+        if s.startswith("- "):
+            items.append(s[2:].strip())
+        elif s and not s.startswith("#"):
+            break
+    return items
+
+
+def _inline_items(val: str) -> list[str]:
+    val = val.strip().strip("'\"").strip("[]")
+    return re.findall(r"[^,\s(]+(?:\([^)]*\))?", val)
+
+
 def _field(path: Path, key: str) -> list[str] | None:
     """Raw tool names of a frontmatter key, or None when the key is absent."""
     fm = _frontmatter(path)
@@ -92,18 +109,7 @@ def _field(path: Path, key: str) -> list[str] | None:
         m = pat.match(ln)
         if not m:
             continue
-        val = m.group(1)
-        items: list[str] = []
-        if val:
-            val = val.strip().strip("'\"").strip("[]")
-            items = re.findall(r"[^,\s(]+(?:\([^)]*\))?", val)
-        else:
-            for nxt in fm[i + 1:]:
-                s = nxt.strip()
-                if s.startswith("- "):
-                    items.append(s[2:].strip())
-                elif s and not s.startswith("#"):
-                    break
+        items = _inline_items(m.group(1)) if m.group(1) else _list_items(fm, i + 1)
         return [_norm(x) for x in items if _norm(x)]
     return None
 
