@@ -22,3 +22,17 @@ The coordinator reads every dispatch result and report, and usually runs on the 
 When the user asks for it, or says the session model is too expensive for coordination, dispatch ONE orchestrator subagent on a mid-tier model with the plan path and the instruction to use `superlite:swarm` end to end. It dispatches its own implementers, reviewers and fixers; the progress file lives on disk, so nothing is lost. Its final message must carry the `Ruling:` lines verbatim, and you relay them, not summarize them.
 
 Do this only for a whole plan. Nesting a single task's dispatch buys nothing and adds a seat.
+
+## Agent roles: overrides
+
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness claude-code`; use its agent, pass model and effort only when you set them (the defaults are not passed), and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+
+| Field | Applies on Claude Code? |
+|---|---|
+| model | yes |
+| effort | yes |
+| agent | yes: `superlite:*` types or a path to an agent `.md` |
+| instructions | yes: always pasted at the end of the brief |
+| orchestrate | yes: nested subagent, relay its `Ruling:` lines |
+
+A configured orchestrator: dispatch the resolved agent with the plan path after approval and relay its `Ruling:` lines verbatim.

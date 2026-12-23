@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Required-tools guard for agent roles: does a custom agent definition carry the tools its slot needs?
+
+    agent_tools.check(slot, agent, cwd)   raises roles.RolesError, or returns None when the agent is fit
+
+An agent definition is a Markdown file with `---` frontmatter. `tools:` is a comma list, an inline [list]
+or a YAML list; no `tools:` line means all tools minus `disallowedTools:`. `Task` counts as `Agent`.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+REPO_AGENTS = Path(__file__).resolve().parents[3] / "agents"
+ALL_HINT = "all tools"
+
+
+def _config_dir() -> Path:
+    env = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(env).expanduser() if env else Path.home() / ".claude"
+
+
+def _dirs(cwd: Path) -> list[Path]:
+    return [Path(cwd) / ".claude" / "agents", _config_dir() / "agents"]
+
+
+def _plugin_hits(root: Path, name: str, max_dirs: int = 20000, max_depth: int = 8) -> list[Path]:
+    """Sorted `**/agents/<name>.md` under root; symlinks are not followed and the walk is bounded."""
+    hits: list[Path] = []
+    seen = 0
+    base = len(root.parts)
+    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+        seen += 1
+        d = Path(dirpath)
+        if seen > max_dirs or len(d.parts) - base >= max_depth:
+            dirnames[:] = []
+        if d.name == "agents" and (d / f"{name}.md").is_file():
+            hits.append(d / f"{name}.md")
+        dirnames.sort()
+        if seen > max_dirs:
+            break
+    return sorted(hits)
+
+
+def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
+    """The definition file of `agent` and the places searched. A name ending .md is a path from cwd."""
+    cwd = Path(cwd)
+    if agent.endswith(".md"):
+        p = Path(agent).expanduser()
+        p = p if p.is_absolute() else cwd / p
+        return (p if p.is_file() else None), [p]
+    plugin, _, name = agent.rpartition(":")
+    searched: list[Path] = []
+    if plugin == "superlite":
+        searched.append(REPO_AGENTS)
+        if (REPO_AGENTS / f"{name}.md").is_file():
+            return REPO_AGENTS / f"{name}.md", searched
+    for d in _dirs(cwd):
+        searched.append(d)
+        if (d / f"{name}.md").is_file():
+            return d / f"{name}.md", searched
+    plugins = _config_dir() / "plugins"
+    searched.append(plugins)
+    if plugins.is_dir():
+        hits = _plugin_hits(plugins, name)
+        if plugin:
+            hits = [p for p in hits if plugin in p.parts] + [p for p in hits if plugin not in p.parts]
+        if hits:
+            return hits[0], searched
+    return None, searched
+
+
+def _frontmatter(path: Path) -> list[str]:
+    text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return []
+    out = []
+    for ln in lines[1:]:
+        if ln.strip() == "---":
+            break
+        out.append(ln)
+    return out
+
+
+def _field(path: Path, key: str) -> list[str] | None:
+    """Raw tool names of a frontmatter key, or None when the key is absent."""
+    fm = _frontmatter(path)
+    pat = re.compile(rf"^{re.escape(key)}\s*:\s*(.*?)\s*$", re.I)
+    for i, ln in enumerate(fm):
+        m = pat.match(ln)
+        if not m:
+            continue
+        val = m.group(1)
+        items: list[str] = []
+        if val:
+            val = val.strip().strip("'\"").strip("[]")
+            items = re.findall(r"[^,\s(]+(?:\([^)]*\))?", val)
+        else:
+            for nxt in fm[i + 1:]:
+                s = nxt.strip()
+                if s.startswith("- "):
+                    items.append(s[2:].strip())
+                elif s and not s.startswith("#"):
+                    break
+        return [_norm(x) for x in items if _norm(x)]
+    return None
+
+
+def _norm(tool: str) -> str:
+    tool = re.sub(r"\(.*$", "", tool.strip().strip("'\""))
+    return "Agent" if tool == "Task" else tool
+
+
+def parse_tools(path: Path) -> frozenset | None:
+    """The `tools:` of a definition as a frozenset (Task -> Agent), None when it has no tools line."""
+    t = _field(path, "tools")
+    return None if t is None else frozenset(t)
+
+
+def check(slot: str, agent: str, cwd: Path) -> None:
+    import roles  # lazy: roles imports this module
+
+    err = roles.RolesError
+    found, searched = find_definition(agent, cwd)
+    if found is None:
+        where = ", ".join(str(d) for d in searched)
+        raise err(f'agent_roles: cannot check the tools of "{agent}": no definition in {where}. '
+                  f"Create it there or run: superlite-cli agent_roles unset {slot} agent")
+    fix = f"superlite-cli agent_roles unset {slot} agent"
+    tools = parse_tools(found)
+    denied = frozenset(_field(found, "disallowedtools") or [])
+    shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"
+    if slot == "final_review":
+        ro = roles.ALLOWED_ONLY[slot]
+        if tools is None:
+            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it has no tools line, so it has '
+                      f"all tools (from {shown}). Add `tools: Read, Grep, Glob` or run: {fix}")
+        extra = sorted(tools - ro)
+        if extra:
+            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it allows {", ".join(extra)} '
+                      f"(from {shown}). Only {', '.join(sorted(ro))} are allowed. Edit that file or run: {fix}")
+        need = roles.REQUIRED_TOOLS[slot]
+        missing = sorted((need - tools) | (need & denied))
+    else:
+        need = roles.REQUIRED_TOOLS[slot]
+        missing = sorted((need & denied) if tools is None else (need - tools) | (need & denied))
+    if missing:
+        raise err(f'agent_roles: {slot}.agent "{agent}" lacks tools its role needs: {", ".join(missing)} '
+                  f"(from {shown}). Add them to that file or run: {fix}")

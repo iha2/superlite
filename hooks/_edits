@@ -172,8 +172,25 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
     elif [ "$coord" = 1 ]; then
       jstr prompt; pr="$REPLY"
       [ -n "$pr" ] || { jstr description; pr="$REPLY"; }
+      # Role class: the slot in $sd/agent-roles.resolved.json (types) beats the name patterns; no entry, no file: names.
+      role=""
+      if [ -n "$st" ] && [ -f "$sd/agent-roles.resolved.json" ]; then
+        IFS= read -r -d '' sj < "$sd/agent-roles.resolved.json" || true
+        sj="${sj#*\"types\"}"
+        re_role='^[[:space:]]*:[[:space:]]*"([a-z_.0-9]+)"'
+        while [[ $sj == *"\"$st\""* ]]; do
+          sj="${sj#*"\"$st\""}"
+          if [[ $sj =~ $re_role ]]; then role="${BASH_REMATCH[1]}"; break; fi
+        done
+      fi
+      cls=other
+      if [ -n "$role" ]; then
+        case "$role" in implement.*) cls=impl;; fix.*) cls=fix;; esac
+      else
+        case "$st" in *implementer*|Implementer*|generalPurpose|general-purpose) cls=impl;; *fixer*|*Fixer*) cls=fix;; "") cls=empty;; esac
+      fi
       if [ -f "$sd/dispatch.json" ]; then
-        case "$st" in *implementer*|Implementer*|generalPurpose|general-purpose|"")
+        case "$cls" in impl|empty)
           # Shared prime: list every stable task, then wait for READY. Not a batch assignment.
           prime_only=0
           case "$pr" in
@@ -237,7 +254,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
         while [[ $rest =~ $re_tid ]]; do
           tid="${BASH_REMATCH[0]}"; rest="${rest#*"$tid"}"
           case "$qj" in *"\"$tid\""*)
-            case "$st" in *fixer*|*Fixer*|*implementer*|Implementer*|generalPurpose|general-purpose)
+            case "$cls" in fix|impl)
               hit="question $tid"; qhit=1
               break
               ;;
@@ -248,7 +265,7 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
       fi
       # Tier guard: BLOCKED task must go to a fixer at least the required tier.
       if [ -z "$hit" ] && [ -f "$sd/blocked.json" ]; then
-        case "$st" in *fixer*|*Fixer*)
+        case "$cls" in fix)
           IFS= read -r -d '' bj < "$sd/blocked.json" || true
           re_tid='T[0-9]+'
           rest="$pr"
@@ -259,7 +276,11 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
               need="${BASH_REMATCH[1]}"
               rank() { case "$1" in haiku) echo 1;; sonnet) echo 2;; opus) echo 3;; *) echo 0;; esac; }
               got=haiku
-              case "$st" in *opus*|*Opus*) got=opus;; *high*|*High*|*-sonnet-high*) got=sonnet;; *sonnet*|*Sonnet*) got=sonnet;; esac
+              case "$role" in
+                fix.tier3) got=opus;;
+                fix.tier1|fix.tier2) got=sonnet;;
+                *) case "$st" in *opus*|*Opus*) got=opus;; *high*|*High*|*-sonnet-high*) got=sonnet;; *sonnet*|*Sonnet*) got=sonnet;; esac ;;
+              esac
               if [ "$(rank "$got")" -lt "$(rank "$need")" ]; then
                 hit="tier $tid need=$need got=$got"; thit=1
                 NEED_TIER="$need"

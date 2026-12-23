@@ -24,3 +24,5 @@ Agents (`agents/`):
 - `fixer-sonnet` (sonnet, medium): tier 1, cause known (including a fully specified change), fix confined to one module.
 - `fixer-sonnet-high` (sonnet, high): tier 2, cause known but the fix spans modules or a seam, or a known probe class.
 - `fixer-opus` (opus, high): tier 3, cause unknown (it diagnoses), or a lower tier failed twice.
+
+Each agent fills a role slot (`implement.mechanical`, `fix.tier3`, ...). Slots can be overridden globally or per project: see [agent-roles.md](agent-roles.md).

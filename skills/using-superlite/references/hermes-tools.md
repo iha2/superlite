@@ -54,3 +54,17 @@ Pick the tier from the `model` and `effort` named in the agent file (implementer
 ## Task tracking
 
 Use the `todo` tool for task tracking within a session. For multi-agent task boards, use the `hermes kanban` CLI if available.
+
+## Agent roles: overrides
+
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness hermes`; use its agent, pass model and effort only when you set them (the defaults are not passed), and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+
+| Field | Applies on Hermes Agent? |
+|---|---|
+| model | no |
+| effort | no |
+| agent | yes: path to an agent `.md` |
+| instructions | yes: always pasted at the end of the brief |
+| orchestrate | no: falls back to the main session |
+
+A configured orchestrator is not available here (no nested subagents): the main session keeps the role.

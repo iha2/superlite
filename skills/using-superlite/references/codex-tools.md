@@ -65,3 +65,17 @@ BRANCH=$(git branch --show-current)
 ## Codex App finishing
 
 When the sandbox blocks branch or push operations (detached HEAD in an externally managed worktree), commit all work and tell the user to use the App's native controls: **Create branch** (names the branch, then commit/push/PR via the App UI) or **Hand off to local** (moves the work to the local checkout). You can still run tests and output suggested branch names, commit messages and PR descriptions.
+
+## Agent roles: overrides
+
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness codex`; use its agent, pass model and effort only when you set them (the defaults are not passed), and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+
+| Field | Applies on Codex? |
+|---|---|
+| model | yes |
+| effort | yes (low, medium, high) |
+| agent | yes: path to an agent `.md` |
+| instructions | yes: always pasted at the end of the brief |
+| orchestrate | yes: nested subagent |
+
+A configured orchestrator: dispatch the resolved agent with the plan path after approval and relay its `Ruling:` lines verbatim.

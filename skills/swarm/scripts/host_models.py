@@ -134,6 +134,18 @@ def load_resolved(plan=None) -> dict | None:  # O(file)
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _slot_default_agent(agent: str) -> str | None:  # O(slots)
+    """The default agent of the slot a custom agent type fills, else None (also when roles is unavailable or invalid)."""
+    try:
+        import roles
+        slot = roles.slot_for_type(agent, Path.cwd())
+        d = roles.DEFAULTS.get(slot) if slot else None
+    except (NotImplementedError, ValueError, OSError, AttributeError, ImportError):
+        return None
+    a = d.get("agent") if d else None
+    return a if a and a != "main" else None
+
+
 def job_for(resolved: dict, *, tier=None, agent=None) -> str | None:
     if agent:
         m = resolved.get("agent_to_job") or {}
@@ -142,6 +154,10 @@ def job_for(resolved: dict, *, tier=None, agent=None) -> str | None:
         short = agent.split(":")[-1] if ":" in agent else agent
         if short in m:
             return m[short]
+        slot_agent = _slot_default_agent(agent)  # a custom type: its slot's default agent
+        job = (m.get(slot_agent) or m.get(slot_agent.split(":")[-1])) if slot_agent else None
+        if job:
+            return job  # else fall through to the tier
     if tier:
         return (resolved.get("tier_to_job") or {}).get(tier)
     return None

@@ -124,6 +124,32 @@ def agent_tiers(agents_dir) -> dict:  # O(files)
             continue
         if m:
             out[f.stem] = _family(m.group(1))
+    return _overlay_roles(out)
+
+
+def _overlay_roles(tiers: dict) -> dict:  # O(slots)
+    """Overlay each configured slot's resolved model (a slot whose agent or model is not "default") on the file
+    tiers, keyed by the agent's short name. A short name two slots
+    resolve to different models is dropped (unknown never mismatches). Roles unavailable or invalid: the file tiers."""
+    try:
+        import roles
+        cwd = Path.cwd()
+        seen: dict = {}
+        for slot in roles.SLOTS:
+            r = roles.resolve(slot, cwd)
+            agent, model = str(r.get("agent") or ""), r.get("model")
+            src = r.get("sources") or {}
+            if agent in ("", "main") or not model or all(src.get(f) == "default" for f in ("agent", "model")):
+                continue  # unconfigured slot: the agent file's own model stands
+            seen.setdefault(agent.rsplit(":", 1)[-1].removesuffix(".md").rsplit("/", 1)[-1], set()).add(_family(model))
+    except (NotImplementedError, ValueError, OSError, AttributeError, ImportError):  # RolesError is a ValueError
+        return tiers
+    out = dict(tiers)
+    for name, fams in seen.items():
+        if len(fams) == 1:
+            out[name] = next(iter(fams))
+        else:
+            out.pop(name, None)
     return out
 
 

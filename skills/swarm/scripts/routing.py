@@ -132,8 +132,23 @@ def _read_tiers(plan_path: str, cfg=None) -> dict:  # O(stable.json) or a comput
     return tiers if tiers else tiers_for_plan(plan_path, cfg)
 
 
+def tier_slot(tier: str) -> str:
+    """The roles slot a routing tier builds in: haiku is the mechanical slot, every other tier the standard one."""
+    return "implement.mechanical" if tier == "haiku" else "implement.standard"
+
+
 def tier_agent(cfg: dict, tier: str) -> str:
-    return (cfg.get("tiers", {}).get(tier) or cfg["tiers"][cfg.get("default_tier", "sonnet")])["agent"]
+    """The slot's resolved agent when a setting overrides it, else the routing.json agent. RolesError propagates."""
+    configured = (cfg.get("tiers", {}).get(tier) or cfg["tiers"][cfg.get("default_tier", "sonnet")])["agent"]
+    import roles
+    r = roles.resolve(tier_slot(tier), Path.cwd())
+    return r["agent"] if (r.get("sources") or {}).get("agent", "default") != "default" else configured
+
+
+def tier_suffix(tier: str) -> str:
+    """` model=M effort=E[ instructions=P]` for the tier's slot, "" with no settings. RolesError propagates."""
+    import roles
+    return roles.dispatch_suffix(tier_slot(tier), Path.cwd())
 
 
 def tier_limits(cfg: dict, tier: str) -> dict:

@@ -1,0 +1,287 @@
+"""Agent roles registry: slots, defaults, layered settings, validation, resolve, snapshot. Stdlib only.
+
+Layers per field, highest first: env SUPERLITE_AGENT_ROLES (json file) > project .superlite/agents.json >
+global preferences.json key `agents` > default.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_specs  # noqa: E402
+import base  # noqa: E402
+import state  # noqa: E402
+
+ENV = "SUPERLITE_AGENT_ROLES"
+SLOTS = ("orchestrate", "implement.mechanical", "implement.standard", "fix.tier1", "fix.tier2", "fix.tier3",
+         "review", "final_review", "research")
+FIELDS = ("agent", "model", "effort", "instructions")
+MODELS = ("haiku", "sonnet", "opus")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MAX_INSTRUCTIONS = 2000
+HARNESSES = ("claude-code", "codex", "cursor", "gemini", "hermes", "muse", "antigravity", "pi", "opencode", "kimi")
+SUBAGENT_DEFAULTS = {"model": "sonnet", "effort": "medium"}
+
+
+def _d(agent, model, effort):
+    return {"agent": agent, "model": model, "effort": effort, "instructions": ""}
+
+
+DEFAULTS = {
+    "orchestrate": _d("main", "", ""),
+    "implement.mechanical": _d("superlite:implementer-haiku", "haiku", "high"),
+    "implement.standard": _d("superlite:implementer", "sonnet", "medium"),
+    "fix.tier1": _d("superlite:fixer-sonnet", "sonnet", "medium"),
+    "fix.tier2": _d("superlite:fixer-sonnet-high", "sonnet", "high"),
+    "fix.tier3": _d("superlite:fixer-opus", "opus", "high"),
+    "review": _d("superlite:package-reviewer", "sonnet", "medium"),
+    "final_review": _d("superlite:final-reviewer", "opus", "high"),
+    "research": _d("superlite:researcher", "sonnet", "medium"),
+}
+_IMPL = frozenset({"Read", "Edit", "Write", "Bash"})
+REQUIRED_TOOLS = {
+    "orchestrate": frozenset({"Agent", "SendMessage", "Read", "Write", "Edit", "Bash"}),
+    "implement.mechanical": _IMPL, "implement.standard": _IMPL,
+    "fix.tier1": _IMPL, "fix.tier2": _IMPL, "fix.tier3": _IMPL, "review": _IMPL,
+    "research": frozenset({"Read", "Bash", "WebSearch", "WebFetch"}),
+    "final_review": frozenset({"Read"}),
+}
+ALLOWED_ONLY = {"final_review": frozenset({"Read", "Grep", "Glob"})}
+
+_ALIASES = {"orchestrator": "orchestrate"}
+for _s, _v in DEFAULTS.items():
+    if _v["agent"] != "main":
+        _ALIASES[_v["agent"].split(":")[-1]] = _s
+
+# harness -> (model, effort levels or None, agent types, nested subagents)
+_CAPS = {
+    "claude-code": (True, EFFORTS, True, True),
+    "codex": (True, ("low", "medium", "high"), False, True),
+    "cursor": (True, (), True, False),
+    "opencode": (True, (), False, False),
+    "pi": (True, ("low", "medium", "high"), False, False),
+}
+
+
+class RolesError(ValueError):
+    """Invalid agent-role setting. The message starts with `agent_roles: ` and names the origin, slot.field, bad value and allowed values."""
+
+
+def normalise_slot(name: str) -> str:
+    n = str(name).strip()
+    if n in SLOTS:
+        return n
+    if n in _ALIASES:
+        return _ALIASES[n]
+    raise RolesError(f"agent_roles: unknown slot \"{name}\". Slots: {', '.join(SLOTS)}. Aliases: {', '.join(sorted(_ALIASES))}")
+
+
+def _read(path: Path, label: str) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError) as e:
+        raise RolesError(f"agent_roles: {label} is not readable json ({e})") from None
+    if not isinstance(data, dict):
+        raise RolesError(f"agent_roles: {label} must be a json object")
+    return data
+
+
+def _validate(label: str, raw) -> dict:
+    """Normalised {slot: {field: value}} from one file's `agents` value, or RolesError."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RolesError(f"agent_roles: {label} key \"agents\" must be an object of slots")
+    out: dict = {}
+    for key, fields in raw.items():
+        try:
+            slot = normalise_slot(key)
+        except RolesError:
+            raise RolesError(f"agent_roles: {label} unknown slot \"{key}\". Allowed: {', '.join(SLOTS)}") from None
+        if not isinstance(fields, dict):
+            raise RolesError(f"agent_roles: {label} {slot} must be an object of fields ({', '.join(FIELDS)})")
+        for f, v in fields.items():
+            if f == "tools":
+                raise RolesError(f"agent_roles: {label} {slot}.tools: there is no tools setting; "
+                                 "the agent definition owns its tools")
+            if f not in FIELDS:
+                raise RolesError(f"agent_roles: {label} {slot}.{f} is not a setting. Allowed: {', '.join(FIELDS)}")
+            _check_value(label, slot, f, v)
+            out.setdefault(slot, {})[f] = v
+    return out
+
+
+def _check_value(label: str, slot: str, f: str, v) -> None:
+    where = f"agent_roles: {label} {slot}.{f}"
+    if f == "model" and v not in MODELS:
+        raise RolesError(f"{where} = {v!r} is not allowed. Allowed: {', '.join(MODELS)}")
+    if f == "effort" and v not in EFFORTS:
+        raise RolesError(f"{where} = {v!r} is not allowed. Allowed: {', '.join(EFFORTS)}")
+    if f == "agent":
+        if not isinstance(v, str) or not v.strip():
+            raise RolesError(f"{where} = {v!r} must be an agent type or a path ending .md")
+        if v == "main" and slot != "orchestrate":
+            raise RolesError(f"{where} = \"main\" is for orchestrate only")
+    if f == "instructions":
+        if not isinstance(v, str):
+            raise RolesError(f"{where} must be a string")
+        if len(v) > MAX_INSTRUCTIONS:
+            raise RolesError(f"{where} has {len(v)} chars; the maximum is {MAX_INSTRUCTIONS}")
+
+
+def layers(cwd: Path) -> list[tuple[str, Path, dict]]:
+    """[(origin, path, {slot: {field: value}})] highest priority first: env (only when set), project, global.
+    An absent file gives {}; a corrupt or invalid one raises RolesError. Origin is `env`, `project` or `global`."""
+    cwd = Path(cwd)
+    out = []
+    env = os.environ.get(ENV, "").strip()
+    if env:
+        p = Path(env)
+        label = f"env {p}"
+        try:
+            data = _read(p, label)
+        except FileNotFoundError:
+            raise RolesError(f"agent_roles: {label} does not exist") from None
+        out.append(("env", p, _validate(label, data.get("agents"))))
+    p = state.path(cwd, "agents.json")
+    label = f"project {state.DIR_NAME}/agents.json"
+    try:
+        out.append(("project", p, _validate(label, _read(p, label).get("agents"))))
+    except FileNotFoundError:
+        out.append(("project", p, {}))
+    p = agent_specs.preferences_path()
+    label = f"global {p}"
+    try:
+        out.append(("global", p, _validate(label, _read(p, label).get("agents"))))
+    except FileNotFoundError:
+        out.append(("global", p, {}))
+    return out
+
+
+def _merge(slot: str, cwd: Path, lays=None) -> tuple[dict, dict]:
+    vals, src = dict(DEFAULTS[slot]), {f: "default" for f in FIELDS}
+    for origin, _p, agents in (layers(cwd) if lays is None else lays):
+        for f, v in agents.get(slot, {}).items():
+            if src[f] == "default":  # highest layer first: first hit wins per field
+                vals[f], src[f] = v, origin
+    if slot == "orchestrate":
+        if vals["agent"] == "main":
+            bad = [f for f in ("model", "effort") if src[f] != "default"]
+            if bad:
+                raise RolesError(f"agent_roles: orchestrate.{bad[0]} = {vals[bad[0]]!r} with agent main: "
+                                 "the main session uses your session model and effort. "
+                                 "Set orchestrate.agent to a subagent type or unset it")
+        else:
+            for f, d in SUBAGENT_DEFAULTS.items():
+                if src[f] == "default":
+                    vals[f] = d
+    return vals, src
+
+
+def _warnings(slot: str, vals: dict, src: dict, harness: str) -> list[str]:
+    model_ok, efforts, types_ok, nested = _CAPS.get(harness, (False, (), False, False))
+    w = []
+    if src["model"] != "default" and not model_ok:
+        w.append(f"{slot}.model is ignored on {harness} (it cannot set a model per agent)")
+    if src["effort"] != "default":
+        if harness in ("codex", "pi") and vals["effort"] in ("xhigh", "max"):
+            w.append(f"{harness} maps {vals['effort']} to high ({slot}.effort)")
+        elif not efforts:
+            w.append(f"{slot}.effort is ignored on {harness} (it cannot set effort per agent)")
+    agent = vals["agent"]
+    if src["agent"] != "default" and agent != "main" and not agent.endswith(".md") and not types_ok:
+        w.append(f"{slot}.agent \"{agent}\" is a type name; {harness} only supports agent files, use a path ending .md")
+    if slot == "orchestrate" and agent != "main" and not nested:
+        w.append(f"orchestrate.agent falls back to the main session on {harness} (no nested subagents)")
+    return w
+
+
+def validate_agents(label: str, raw) -> dict:
+    """Public: normalised {slot: {field: value}} from an `agents` value, or RolesError."""
+    return _validate(label, raw)
+
+
+def resolve(slot: str, cwd: Path, harness: str = "claude-code", lays=None) -> dict:
+    slot = normalise_slot(slot)
+    cwd = Path(cwd)
+    vals, src = _merge(slot, cwd, lays)
+    if vals["agent"] not in (DEFAULTS[slot]["agent"], "main"):
+        import agent_tools  # lazy: agent_tools imports roles
+        agent_tools.check(slot, vals["agent"], cwd)
+    return {"slot": slot, **vals, "sources": src, "warnings": _warnings(slot, vals, src, harness)}
+
+
+def resolve_all(cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
+    return {s: resolve(s, cwd, harness) for s in SLOTS}
+
+
+def resolve_all_with(lays, cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
+    """resolve_all over the given layers [(origin, path, agents)] highest priority first, instead of the files
+    on disk. Raises RolesError like resolve_all; touches no module state."""
+    return {s: resolve(s, cwd, harness, lays) for s in SLOTS}
+
+
+def layers_replacing(cwd: Path, origin: str, agents: dict) -> list[tuple[str, Path, dict]]:
+    """The current layers with the `origin` layer's agents replaced by `agents` (already validated)."""
+    return [(k, p, agents if k == origin else d) for k, p, d in layers(cwd)]
+
+
+def _types(cwd: Path) -> dict[str, str]:
+    """{agent type and short name: slot}; configured agents beat the defaults, earlier slots beat later ones."""
+    out: dict[str, str] = {}
+    for configured in (True, False):
+        for s in SLOTS:
+            agent = _merge(s, cwd)[0]["agent"] if configured else DEFAULTS[s]["agent"]
+            if agent == "main":
+                continue
+            names = [agent]
+            short = (Path(agent).stem if agent.endswith(".md") else agent.split(":")[-1])
+            if short != agent:
+                names.append(short)
+            for n in names:
+                out.setdefault(n, s)
+    return out
+
+
+def slot_for_type(agent_type: str, cwd: Path) -> str | None:
+    t = _types(Path(cwd))
+    return t.get(agent_type) or t.get(agent_type.split(":")[-1]) if agent_type else None
+
+
+def dispatch_suffix(slot: str, cwd: Path) -> str:
+    """` model=M effort=E` when agent, model or effort is configured, then ` instructions=<file>`; never agent=
+    (the caller already writes the resolved agent). Skips the tools check."""
+    slot = normalise_slot(slot)
+    vals, src = _merge(slot, Path(cwd))
+    out = ""
+    if any(src[f] != "default" for f in ("agent", "model", "effort")):
+        out += "".join(f" {f}={vals[f]}" for f in ("model", "effort") if vals[f])
+    if vals["instructions"]:
+        out += f" instructions={state.DIR_NAME}/agent-roles/{slot}.md"
+    return out
+
+
+def snapshot(cwd: Path) -> Path:
+    """Write .superlite/agent-roles.resolved.json and one agent-roles/<slot>.md per slot with instructions
+    (stale ones removed). Raises RolesError on invalid settings before writing anything."""
+    cwd = Path(cwd)
+    slots = resolve_all(cwd)
+    out = state.path(cwd, "agent-roles.resolved.json")
+    folder = state.path(cwd, "agent-roles")
+    base.write_json(out, {"slots": slots, "types": _types(cwd)})
+    want = {s: r["instructions"] for s, r in slots.items() if r["instructions"]}
+    if want:
+        folder.mkdir(parents=True, exist_ok=True)
+    if folder.is_dir():
+        for f in folder.glob("*.md"):
+            if f.stem not in want:
+                f.unlink(missing_ok=True)
+    for s, text in want.items():
+        with open(folder / f"{s}.md", "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    return out

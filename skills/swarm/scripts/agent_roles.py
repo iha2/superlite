@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""superlite-cli agent_roles: agents by role slot (agent, model, effort, instructions), overridable globally or per project.
+
+    agent_roles.py status|check|snapshot [--harness H]
+    agent_roles.py set <slot> key=value... [--global]
+    agent_roles.py unset <slot> [key...] [--global]
+    agent_roles.py resolve <slot> [--harness H] [--json]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_specs  # noqa: E402
+import base  # noqa: E402
+import roles  # noqa: E402
+import state  # noqa: E402
+
+RolesError = roles.RolesError
+
+
+def _harness(args) -> str:
+    return args.harness or os.environ.get("SUPERLITE_HOST", "").strip() or "claude-code"
+
+
+def _fields(r: dict, with_sources: bool) -> str:
+    parts = []
+    for f in ("agent", "model", "effort"):
+        if r[f]:
+            parts.append(f"{f}={r[f]}" + (f" ({r['sources'][f]})" if with_sources else ""))
+    if r["instructions"] and with_sources:
+        parts.append(f"instructions=set ({r['sources']['instructions']})")
+    return " ".join(parts)
+
+
+def _status(cwd: Path, harness: str) -> int:
+    all_ = roles.resolve_all(cwd, harness)
+    for s in roles.SLOTS:
+        print(f"{s} {_fields(all_[s], True)}")
+    files = []
+    env = os.environ.get(roles.ENV, "").strip()
+    if env:
+        files.append(f"env {env} ({'present' if Path(env).is_file() else 'absent'})")
+    g = agent_specs.preferences_path()
+    files.append(f"global {g} ({'present' if g.is_file() else 'absent'})")
+    p = state.path(cwd, "agents.json")
+    files.append(f"project .superlite/agents.json ({'present' if p.is_file() else 'absent'})")
+    print("files: " + " · ".join(files))
+    for s in roles.SLOTS:
+        for w in all_[s]["warnings"]:
+            print(f"warn: {s}: {w}")
+    return 0
+
+
+def _check(cwd: Path, harness: str) -> int:
+    try:
+        roles.layers(cwd)
+    except RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
+    errs = []
+    for s in roles.SLOTS:
+        try:
+            roles.resolve(s, cwd, harness)
+        except RolesError as e:
+            errs.append(str(e))
+    for e in errs:
+        print(e, file=sys.stderr)
+    if errs:
+        return 2
+    print("agent_roles: ok")
+    return 0
+
+
+def _target(cwd: Path, is_global: bool):
+    if is_global:
+        return "global", agent_specs.preferences_path()
+    return "project", state.path(cwd, "agents.json")
+
+
+def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
+    """Validate the would-be layers by resolving every slot, then write; nothing is written on error."""
+    kind, path = _target(cwd, is_global)
+    origin = f"global {path}" if is_global else "project .superlite/agents.json"
+    new = roles.validate_agents(origin, agents)
+    roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd)
+    doc = base.read_json(path, {})
+    doc = doc if isinstance(doc, dict) else {}
+    if agents or not is_global:
+        doc["agents"] = new
+    else:
+        doc.pop("agents", None)
+    base.write_json(path, doc)
+    roles.snapshot(cwd)
+
+
+def _current(cwd: Path, is_global: bool) -> dict:
+    kind, _ = _target(cwd, is_global)
+    for k, _p, data in roles.layers(cwd):
+        if k == kind:
+            return {s: dict(v) for s, v in data.items()}
+    return {}
+
+
+def _set(cwd: Path, args) -> int:
+    slot = roles.normalise_slot(args.slot)
+    cur = _current(cwd, args.is_global)
+    cfg = cur.setdefault(slot, {})
+    for kv in args.pairs:
+        if "=" not in kv:
+            raise RolesError(f'agent_roles: "{kv}" is not key=value; allowed keys: {", ".join(roles.FIELDS)}')
+        k, v = kv.split("=", 1)
+        if k == "instructions" and v == "":
+            cfg.pop(k, None)
+        else:
+            cfg[k] = v
+    if not cfg:
+        cur.pop(slot)
+    _write_validated(cwd, args.is_global, cur)
+    print(f"set {slot} {' '.join(args.pairs)} ({_target(cwd, args.is_global)[0]})")
+    if args.is_global:
+        over = [k for k, _p, d in roles.layers(cwd) if k in ("env", "project")
+                for f in d.get(slot, {}) if f in {x.split("=", 1)[0] for x in args.pairs}]
+        if over:
+            print(f"note: {slot} is also set in the {over[0]} config, which still wins for those keys")
+    return 0
+
+
+def _unset(cwd: Path, args) -> int:
+    slot = roles.normalise_slot(args.slot)
+    for k in args.keys:
+        if k not in roles.FIELDS:
+            raise RolesError(f'agent_roles: unknown key "{k}"; allowed: {", ".join(roles.FIELDS)}')
+    cur = _current(cwd, args.is_global)
+    if slot not in cur:
+        print(f"nothing to unset for {slot}")
+        return 0
+    if args.keys:
+        for k in args.keys:
+            cur[slot].pop(k, None)
+        if not cur[slot]:
+            cur.pop(slot)
+    else:
+        cur.pop(slot)
+    _write_validated(cwd, args.is_global, cur)
+    print(f"unset {slot} {' '.join(args.keys)}".rstrip() + f" ({_target(cwd, args.is_global)[0]})")
+    return 0
+
+
+def _resolve(cwd: Path, args) -> int:
+    r = roles.resolve(args.slot, cwd, _harness(args))
+    if r["instructions"]:
+        roles.snapshot(cwd)  # the instructions file the harness reads must exist
+    if args.json:
+        print(json.dumps(r, indent=1))
+        return 0
+    print(f"{r['slot']} {_fields(r, False)}")
+    if r["instructions"]:
+        print(f"instructions: {state.DIR_NAME}/agent-roles/{r['slot']}.md")
+    for w in r["warnings"]:
+        print(f"warn: {w}")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="agent_roles", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd")
+    for name in ("status", "check", "snapshot"):
+        sub.add_parser(name).add_argument("--harness")
+    s = sub.add_parser("set")
+    s.add_argument("slot")
+    s.add_argument("pairs", nargs="+")
+    s.add_argument("--global", dest="is_global", action="store_true")
+    u = sub.add_parser("unset")
+    u.add_argument("slot")
+    u.add_argument("keys", nargs="*")
+    u.add_argument("--global", dest="is_global", action="store_true")
+    r = sub.add_parser("resolve")
+    r.add_argument("slot")
+    r.add_argument("--harness")
+    r.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if not argv or argv[0].startswith("--"):
+        argv = ["status", *argv]
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    cwd = Path.cwd()
+    try:
+        if args.cmd == "status":
+            return _status(cwd, _harness(args))
+        if args.cmd == "check":
+            return _check(cwd, _harness(args))
+        if args.cmd == "snapshot":
+            print(roles.snapshot(cwd))
+            return 0
+        if args.cmd == "set":
+            return _set(cwd, args)
+        if args.cmd == "unset":
+            return _unset(cwd, args)
+        return _resolve(cwd, args)
+    except RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

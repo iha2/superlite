@@ -36,3 +36,17 @@ Muse has no plugin agents, so the `superlite:*` agents (`implementer`, `implemen
 ## Task tracking
 
 Use `write_todos` for checklist tracking, one todo per wave, marking in_progress/completed as you go. If `write_todos` is unavailable, maintain a markdown task file via `write_file`/`edit_file`.
+
+## Agent roles: overrides
+
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness muse`; use its agent, pass model and effort only when you set them (the defaults are not passed), and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+
+| Field | Applies on Muse? |
+|---|---|
+| model | no |
+| effort | no |
+| agent | yes: path to an agent `.md` |
+| instructions | yes: always pasted at the end of the brief |
+| orchestrate | no: falls back to the main session |
+
+A configured orchestrator is not available here (no nested subagents): the main session keeps the role.

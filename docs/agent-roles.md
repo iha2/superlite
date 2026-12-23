@@ -1,0 +1,92 @@
+# Agent roles
+
+Each job in a run is a **slot**. A slot resolves to an agent, a model, an effort and optional extra instructions. The defaults are today's agents; you can override any field globally or per project.
+
+## Slots and defaults
+
+| Slot | Agent | Model | Effort |
+|---|---|---|---|
+| `orchestrate` | `main` (the main session) | | |
+| `implement.mechanical` | `superlite:implementer-haiku` | haiku | high |
+| `implement.standard` | `superlite:implementer` | sonnet | medium |
+| `fix.tier1` | `superlite:fixer-sonnet` | sonnet | medium |
+| `fix.tier2` | `superlite:fixer-sonnet-high` | sonnet | high |
+| `fix.tier3` | `superlite:fixer-opus` | opus | high |
+| `review` | `superlite:package-reviewer` | sonnet | medium |
+| `final_review` | `superlite:final-reviewer` | opus | high |
+| `research` | `superlite:researcher` | sonnet | medium |
+
+If `orchestrate.agent` is not `main`, the subagent defaults to sonnet, medium.
+
+## Fields
+
+- `agent`: an agent type, `main` (orchestrate only), or a path ending `.md`.
+- `model`: `haiku`, `sonnet` or `opus`.
+- `effort`: `low`, `medium`, `high`, `xhigh` or `max`.
+- `instructions`: text appended to the brief, at most 2000 characters.
+
+There is no `tools` field; any other key is an error.
+
+## Layers
+
+Per field, highest first:
+
+1. env `SUPERLITE_AGENT_ROLES`: path to a json file
+2. project `.superlite/agents.json`
+3. global `preferences.json`, key `agents`
+4. the default
+
+File shape: `{"agents": {"<slot>": {"model": "opus"}}}`. In `preferences.json` the same `{"agents": {...}}` object sits beside the other keys.
+
+## CLI
+
+```
+superlite-cli agent_roles status|check|snapshot [--harness H]
+superlite-cli agent_roles set <slot> key=value... [--global]
+superlite-cli agent_roles unset <slot> [key...] [--global]
+superlite-cli agent_roles resolve <slot> [--harness H] [--json]
+```
+
+Slot aliases are accepted: each default agent's short name (`fixer-opus` for `fix.tier3`) and `orchestrator` for `orchestrate`. Before dispatching, the flow runs `resolve`, uses its agent, passes model and effort only for fields you set (`status` shows them without `(default)`; `resolve` also prints the defaults, which are not passed), pastes its instructions file at the end of the brief, and heeds `warn:` lines. With no settings, `resolve` returns the defaults and nothing changes.
+
+## Required tools
+
+A replacement agent must have the tools its role needs.
+
+| Slot | Needs |
+|---|---|
+| `orchestrate` | Agent, SendMessage, Read, Write, Edit, Bash |
+| `implement.*`, `fix.*`, `review` | Read, Edit, Write, Bash |
+| `research` | Read, Bash, WebSearch, WebFetch |
+| `final_review` | Read; allows only Read, Grep, Glob |
+
+`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`.
+
+## Errors
+
+Every error starts with `agent_roles: `, names where the value came from, and exits 2. For example:
+
+```
+agent_roles: review.agent "strict" lacks tools its role needs: Bash, Edit, Write (from <path>: tools: Grep, Read). Add them to that file or run: superlite-cli agent_roles unset review agent
+```
+
+A warning (a string starting `warn:`) is never an error.
+
+## Harnesses
+
+Harness ids: `claude-code codex cursor gemini hermes muse antigravity pi opencode kimi`, from `--harness`, else `$SUPERLITE_HOST`, else `claude-code`.
+
+| Harness | model | effort | agent | orchestrate |
+|---|---|---|---|---|
+| claude-code | yes | yes | types and paths | nested subagent |
+| codex | yes | low, medium, high | paths | nested subagent |
+| cursor | yes | no | agent types | main session |
+| opencode | yes | no | paths | main session |
+| pi | yes | low, medium, high (xhigh and max map to high) | paths | main session |
+| gemini, hermes, muse, antigravity, kimi | no | no | paths | main session |
+
+`instructions` apply everywhere. A configured orchestrator on Claude Code is dispatched with the plan after approval and relays its `Ruling:` lines.
+
+## Migration
+
+The old agent names stay the defaults; use them as slot aliases. A run snapshots the resolved roles with `agent_roles snapshot`.
