@@ -43,7 +43,8 @@ class GhFake:
     def _post(self, body: str, author: str, bot: bool, at: str, anchor: str) -> dict:
         self._ids += 1
         return {"id": f"N{self._ids}", "url": f"{self.pr['url']}#{anchor}{self._ids}", "body": body,
-                "createdAt": at, "author": who(author, bot)}
+                "createdAt": at, "author": who(author, bot),
+                "pullRequestReview": {"commit": {"oid": self.pr["head"]}}}
 
     def add_comment(self, body: str, author: str = "rev", bot: bool = False, at: str = T0) -> dict:
         node = {**self._post(body, author, bot, at, "issuecomment-"), "isMinimized": False}
@@ -131,6 +132,12 @@ class GhFake:
         end = start + self.page
         return {"pageInfo": {"hasNextPage": end < len(nodes), "endCursor": str(end)}, "nodes": nodes[start:end]}
 
+    def _posts(self, thread: dict, cursor: str | None) -> dict:
+        start = int(cursor or 0)
+        end = start + self.thread_cap
+        return {"pageInfo": {"hasNextPage": end < len(thread["posts"]), "endCursor": str(end)},
+                "nodes": thread["posts"][start:end]}
+
     def _mutation(self, query: str, v: dict) -> dict | None:
         if "addPullRequestReviewThreadReply" in query:
             self._maybe_fail("addPullRequestReviewThreadReply")
@@ -151,6 +158,9 @@ class GhFake:
         if "pullRequests(last:20" in query:
             posts = {"nodes": [{"author": a} for a in self.pr["history"]]}
             return {"data": {"repository": {"pullRequests": {"nodes": [{"reviews": posts, "comments": {"nodes": []}}]}}}}
+        if "node(id:$id)" in query:
+            self._maybe_fail("thread posts")
+            return {"data": {"node": {"comments": self._posts(self._thread(v["id"]), v.get("c"))}}}
         if v.get("n") != self.pr["number"]:
             return {"data": {"repository": {"pullRequest": None}}}
         data = {"viewer": {"login": self.pr["viewer"]},
@@ -160,8 +170,7 @@ class GhFake:
     def _read(self, query: str, cursor: str | None) -> dict:
         pr = self.pr
         if "reviewThreads(first" in query:
-            nodes = [{**t, "comments": {"totalCount": len(t["posts"]), "nodes": t["posts"][:self.thread_cap]}}
-                     for t in pr["threads"]]
+            nodes = [{**t, "comments": {"totalCount": len(t["posts"]), **self._posts(t, None)}} for t in pr["threads"]]
             return {"reviewThreads": self._connection(nodes, cursor)}
         if "reviews(first" in query:
             return {"reviews": self._connection(pr["reviews"], cursor)}

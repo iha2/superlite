@@ -20,8 +20,13 @@ PR = "query($o:String!,$r:String!,$n:Int!%s){viewer{login} repository(owner:$o,n
 BASE = PR % ("", """number url state title headRefOid headRefName baseRefName mergeable mergeStateStatus reviewDecision
  isDraft headRepository{nameWithOwner} reviewRequests(first:50){nodes{requestedReviewer{__typename ... on Bot{login} ... on User{login}}}}""")
 PAGE = "pageInfo{hasNextPage endCursor}"
+# pullRequestReview.commit is the commit the review was submitted for, the same field `reviews` is matched on;
+# originalCommit is where the line comment is anchored, which need not be it
+POST = "url body createdAt lastEditedAt pullRequestReview{commit{oid}} " + WHO
 THREADS = PR % (",$c:String", "reviewThreads(first:50,after:$c){" + PAGE + """ nodes{id isResolved path line originalLine
- comments(first:100){totalCount nodes{url body createdAt lastEditedAt """ + WHO + "}}}}")
+ comments(first:100){totalCount """ + PAGE + " nodes{" + POST + "}}}}")
+MORE_POSTS = ("query($id:ID!,$c:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$c){"
+              + PAGE + " nodes{" + POST + "}}}}}")
 REVIEWS = PR % (",$c:String", "reviews(first:100,after:$c){" + PAGE + """ nodes{id url body state submittedAt lastEditedAt commit{oid}
  comments(first:100){totalCount nodes{replyTo{id}}}
  """ + WHO + "}}")
@@ -178,14 +183,30 @@ class GitHub:
         out, unresolved = [], False
         for t in self._all(THREADS, n, lambda p: p["reviewThreads"]):
             unresolved = unresolved or not t["isResolved"]
-            posts = t["comments"]["nodes"]
-            if t["comments"]["totalCount"] > len(posts):
-                gaps.append(f"thread {posts[0]['url']} has more than {len(posts)} posts")
+            posts, whole = self._posts(t)
             c = host.comment(f"thread:{t['id']}", "thread", [_message(p, p["createdAt"], me) for p in posts],
                              posts[0]["url"], t["path"], t["line"] or t["originalLine"], t["isResolved"], True)
+            if not whole:
+                gaps.append(f"thread {posts[0]['url']}: not every post could be read")
             if c:
+                review = posts[0].get("pullRequestReview") or {}
+                c["review_head"] = (review.get("commit") or {}).get("oid", "")
+                # its fingerprint misses posts: nothing may be answered or resolved on the strength of it
+                c.update({} if whole else {"incomplete": True, "done": None})
                 out.append(c)
         return out, unresolved
+
+    def _posts(self, thread: dict) -> tuple[list, bool]:
+        """(every post of the thread that could be read, True when that is all of them)."""
+        page = thread["comments"]
+        posts = list(page["nodes"])
+        try:
+            while page["pageInfo"]["hasNextPage"]:
+                page = self.graphql(MORE_POSTS, id=thread["id"], c=page["pageInfo"]["endCursor"])["node"]["comments"]
+                posts += page["nodes"]
+        except (host.HostError, KeyError, TypeError):
+            return posts, False
+        return posts, len(posts) >= thread["comments"]["totalCount"]
 
     def _checks(self, n: int, head: str, gaps: list) -> list:
         def pick(pr):

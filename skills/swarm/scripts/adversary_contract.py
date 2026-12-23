@@ -86,28 +86,29 @@ def _uncomment(rows: list, number: int, before: str, line: str) -> tuple:
     return before + CODE_OR_COMMENT.sub(drop, line), until
 
 
-def _lines(text: str):
-    """The lines a reader sees: no fenced blocks, no HTML comments. A fence yields one blank line. A line left open by a comment is joined to what follows its `-->`."""
+def _lines(text: str, fenced: bool = False):
+    """The lines a reader sees: no fenced blocks, no HTML comments. A fence yields one blank line. A line left open
+    by a comment is joined to what follows its `-->`. With `fenced`, fenced blocks stay as written and a row that was
+    all comment yields nothing: the text planfile reads, so a task inside a comment is not a task."""
     rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     fence, until, before = "", -1, ""  # `until`: the row that closes the comment we are in
     for number, raw in enumerate(rows):
         if number < until:
             continue
-        if number == until:
-            raw = raw[_masked(raw).find("-->") + 3:]
-        elif fence:
-            fence = "" if _closes_fence(raw, fence) else fence
+        closing = number == until
+        m = None if fence or closing else FENCE.match(raw)
+        if m or fence and not closing:
+            fence = m.group(1) if m else "" if _closes_fence(raw, fence) else fence
+            if fenced or m:
+                yield raw if fenced else ""
             continue
-        else:
-            m = FENCE.match(raw)
-            if m:
-                fence = m.group(1)
-                yield ""
-                continue
+        if closing:
+            raw = raw[_masked(raw).find("-->") + 3:]
         line, until = _uncomment(rows, number, before, raw)
         before = line if until > number else ""
-        if not before.strip():
-            yield "" if until > number else line
+        shown = "" if until > number else line
+        if not before.strip() and (not fenced or shown.strip() or not raw.strip()):
+            yield shown
 
 
 def _name(text: str) -> str:
@@ -254,7 +255,7 @@ def _one_line(text: str) -> str:
 def items(path: Path, root: Path) -> list:
     """The criteria in `path`, in file order, no duplicates. A missing file or review plan raises OSError."""
     text = _read(path)
-    plan = planfile.Plan(text, Path(path))
+    plan = planfile.Plan("\n".join(_lines(text, fenced=True)), Path(path))
     blocks = _blocks(text)
     found = _plan(plan, blocks, Path(path), root) if plan.tasks else _generic(blocks)
     return [line for line in dict.fromkeys(map(_one_line, found)) if line]

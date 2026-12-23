@@ -6,6 +6,8 @@ posts give it, "" when unknown), conflict (True|False|None when the host does no
 comments [comment()], reviews [{author, head, at, bot, reply_only (GitHub only: the wrapper of a thread reply)}], gaps
 (what could not be read), head_repo (owner/name holding the PR branch, "" when gone or unreadable), blocked (why the
 host would not merge it now, [] when nothing).
+A GitHub thread comment also has review_head (the commit the review of its first post was for, "" when not said) and,
+when not every post could be read, incomplete: True.
 """
 from __future__ import annotations
 

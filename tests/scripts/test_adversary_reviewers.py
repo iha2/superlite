@@ -2,6 +2,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 import adversary_host as host  # noqa: E402
 import adversary_reviewers as reviewers  # noqa: E402
@@ -229,3 +231,13 @@ def test_a_reply_only_review_is_not_an_answer():
     adapter = Fake()
     reviewers.request(adapter, {}, snap(reviews=[talk]), 1.0)
     assert adapter.asks == 1
+
+
+@pytest.mark.parametrize("review_head, answered", [("0000old", False), (HEAD, True), ("", True), (None, True)])
+def test_an_inline_post_settles_only_the_commit_its_review_was_for(review_head, answered):
+    comment = post("coderabbitai", iso(2000), kind="thread", path="a.py")
+    if review_head is not None:
+        comment["review_head"] = review_head
+    header = {"asked": {"CodeRabbit": {"head": HEAD, "at": 1000.0, "answered": False}}}
+    reviewers.settle(header, snap(comments=[comment]))
+    assert header["asked"]["CodeRabbit"]["answered"] is answered

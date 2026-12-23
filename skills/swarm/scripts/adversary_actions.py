@@ -205,6 +205,11 @@ def _need_shown(item: dict, comment: dict) -> None:
         raise Refused(f"{item['id']} {why}: run show {item['id']}")
 
 
+def _need_whole(item: dict, comment: dict) -> None:
+    if comment.get("incomplete"):
+        raise Refused(f"{item['id']}: not every post of the thread could be read: run it again, or handle it on the host")
+
+
 def _listed_comment(pr: Pr, item_id: str) -> dict:
     item = item_of(lst.load(pr.path), item_id)
     if item["id"][0] != "P":
@@ -247,6 +252,7 @@ def cmd_reply(args, adapter) -> int:
     comment = _post_of(snap, item)
     if not comment:
         raise Refused(f"{item['id']} is no longer on the PR")
+    _need_whole(item, comment)
     wanted = "fixed" if args.fixed else "answered"
     sha = _commit_in_pr(pr.cwd, args.fixed, snap, pr.target["server"]) if args.fixed else ""
     # only a retried resolve posts nothing and so needs no second read
@@ -282,6 +288,7 @@ def _check_answered(pr: Pr, item_id: str) -> dict:
     item = _listed_comment(pr, item_id)
     snap, cl = pr.merged()
     comment = _post_of(snap, item)
+    _need_whole(item, comment or {})
     if not comment or not (comment["resolved"] or comment["bot"] and not comment["resolvable"]):
         raise Refused(f"{item_id} is due a reply: use reply {item_id} --answered --text")
     _need_shown(cl.get(item_id), comment)

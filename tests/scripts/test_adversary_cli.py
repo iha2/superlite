@@ -1006,3 +1006,22 @@ def test_replies_in_parallel_all_land_once(run, repo, fake, monkeypatch):
         thread.join(timeout=120)
     assert codes == [0] * 4 and len(fake.replies) == 4 and len(set(fake.resolved)) == len(fake.resolved) == 4
     assert all(i["state"] == "fixed" and i["closed"] for i in listed(repo).comments)
+
+
+@pytest.mark.parametrize("argv", [["reply", "P1", "--answered", "--text", "no"], ["reply", "P1", "--fixed", "HEAD"],
+                                  ["mark", "P1", "answered", "--note", "seen"]])
+def test_a_thread_not_read_whole_is_neither_answered_nor_resolved(run, fake, monkeypatch, argv):
+    fake.add(author="bot", bot=True)
+    fake.threads["thread:1"]["resolved"] = argv[0] == "mark"
+    run("show", "--open")
+    real = fake.snapshot
+
+    def cut(n):
+        snap = real(n)
+        snap["comments"][0]["incomplete"] = True
+        return snap
+    monkeypatch.setattr(fake, "snapshot", cut)
+    if "HEAD" in argv:
+        argv = [*argv[:-1], fake.head(), "--text", "done"]
+    code, out = run(*argv)
+    assert code == 2 and "not every post" in out and fake.replies == [] and fake.resolved == []

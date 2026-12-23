@@ -72,12 +72,39 @@ def test_head_moved_is_a_gap():
     assert a.snapshot(9)["gaps"] == ["the PR moved while it was read"]
 
 
-def test_long_thread_is_a_gap():
+def long_thread(posts=101):
     fake, a = make()
     t = fake.add_thread("first")
-    fake.add_reply(t["id"], "second")
-    fake.thread_cap = 1
-    assert a.snapshot(9)["gaps"] == [f"thread {t['posts'][0]['url']} has more than 1 posts"]
+    for n in range(2, posts + 1):
+        fake.add_reply(t["id"], f"post {n}")
+    return fake, a, t
+
+
+def test_a_thread_of_more_than_a_page_of_posts_is_read_whole():
+    fake, a, t = long_thread(205)
+    snap = a.snapshot(9)
+    (comment,) = snap["comments"]
+    assert snap["gaps"] == [] and not comment.get("incomplete")
+    assert [m["body"] for m in comment["messages"]][-1] == "post 205" and len(comment["messages"]) == 205
+    fake.add_reply(t["id"], "after the hundredth")
+    assert a.snapshot(9)["comments"][0]["fp"] != comment["fp"]
+
+
+def test_a_thread_that_cannot_be_read_whole_is_flagged():
+    fake, a, t = long_thread()
+    fake.fail("thread posts")
+    snap = a.snapshot(9)
+    (comment,) = snap["comments"]
+    assert comment["incomplete"] and comment["done"] is None
+    assert snap["gaps"] == [f"thread {t['posts'][0]['url']}: not every post could be read"]
+
+
+def test_an_inline_post_carries_the_commit_its_review_was_for():
+    fake, a = make()
+    fake.add_thread("x")
+    old = fake.pr["head"]
+    fake.move_head("c" * 40)
+    assert a.snapshot(9)["comments"][0]["review_head"] == old
 
 
 def test_only_our_marker_counts():

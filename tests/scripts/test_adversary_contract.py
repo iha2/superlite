@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "swarm" / "scripts"))
 
 import adversary_contract  # noqa: E402
+import planfile  # noqa: E402
 
 
 def write(tmp_path, text, name="source.md"):
@@ -236,7 +237,8 @@ def _closed(lines):
     for start, line in enumerate(lines):
         if not line.startswith("<!--"):
             continue
-        end = next((n for n in range(start + 1, len(lines)) if "<!--" in lines[n] or "-->" in lines[n]), None)
+        said = [re.sub(r"`[^`]*`", "", x) for x in lines]  # a mark quoted in a code span is text
+        end = next((n for n in range(start + 1, len(lines)) if "<!--" in said[n] or "-->" in said[n]), None)
         if end is not None and lines[end].strip().startswith("-->"):
             hidden.update(range(start, end + 1))
     return hidden
@@ -244,7 +246,7 @@ def _closed(lines):
 
 def test_no_bullet_outside_a_closed_comment_is_lost_or_cut(tmp_path):
     noise = [["<!--"], ["<!-- draft"], ["-->"], ["Flow: a --> b"], ["```", "x --> y", "```"], [""], ["prose"],
-             ["- see <!--"], ["  --> tail"], ["- `<!--` quoted"]]
+             ["- see <!--"], ["  --> tail"], ["- `<!--` quoted"], ["<!--", "### T1 hidden", "-->"]]
     pick = random.Random(7)
     for _ in range(400):
         chunks = [[f"- b{n} keep" + pick.choice(["", "", " <!--", " <!-- x"])] for n in range(8)]
@@ -264,3 +266,28 @@ def test_a_comment_over_blocks_ending_amid_a_line_is_shown(tmp_path):
     text = "## Requirements\n\n<!--\n\n- maybe hidden\n\nold -->\n- shown\n"
     assert read_items(tmp_path, text) == ["maybe hidden", "shown"]
     assert read_items(tmp_path, "## Requirements\n\n<!-- Describe\nthe change -->\n- shown\n") == ["shown"]
+
+
+def test_a_commented_out_task_heading_does_not_make_a_ticket_a_plan(tmp_path):
+    text = "## Requirements\n\n<!--\n### T1 template\n-->\n- real one\n- real two\n"
+    assert read_items(tmp_path, text) == ["real one", "real two"]
+
+
+def test_a_commented_out_task_is_not_in_the_plan(tmp_path):
+    plan = PLAN + "\n<!--\n### T2 dropped · Complexity 1\n**Owns:** b.py\n-->\n"
+    assert read_items(tmp_path, plan) == ["Goal: ship it", "Constraint: stdlib only",
+                                          "T1 engine: produces f(x: int) -> int; owns a.py"]
+
+
+def test_the_tasks_of_the_plans_in_this_repo_are_unchanged():
+    seen = 0
+    for path in sorted((ROOT / "docs" / "plans").glob("*.md")):
+        tasks = planfile.Plan(path.read_text(encoding="utf-8"), path).tasks.values()
+        try:
+            got = adversary_contract.items(path, ROOT)
+        except OSError:
+            continue  # its review plan is elsewhere
+        for task in tasks:
+            seen += 1
+            assert adversary_contract._one_line(adversary_contract._task(task)) in got, path.name
+    assert seen > 100
