@@ -31,15 +31,7 @@
       "author": {
         "name": "Iheatu Chris Wogu"
       }
-    },
-    {
-      "name": "adversary",
-      "description": "Optional: hold a PR to its plan, ticket or spec until merge with /superlite:adversary - fixes gaps and review-only comments",
-      "version": "0.1.0",
-      "source": {"source": "github", "repo": "iha2/adversary"},
-      "author": {
-        "name": "Iheatu Chris Wogu"
-      }
     }
-  ]
+  ],
+  "renames": {"adversary": null}
 }

@@ -1,0 +1,276 @@
+"""The PR checklist: one markdown file a person can read and this module reads back. Stdlib only.
+
+Each item is one line, `- [x] P3 fixed: text <!-- {json} -->`. The JSON is the truth; the words before it are its display.
+Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import base  # noqa: E402
+import state  # noqa: E402
+
+STATES = ("open", "fixed", "answered", "needs me")
+DATA = re.compile(r"<!-- (\{(?:(?!<!--).)*\}) -->\s*$")
+AI_WAIT_S = 1800  # a requested AI review holds `ready` this long
+LATE_CHECK_S = 600  # how long a new head waits for checks that were there before
+
+
+def line(text: str) -> str:
+    """One whole line with no control characters. A criterion is printed this way: cut or stripped, it asks less."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(text or "")).split())
+
+
+def clean(text: str, limit: int = 110) -> str:
+    """One safe line of someone else's text: no control characters, no HTML comment, cut to limit."""
+    text = re.sub(r"<!--.*?(-->|$)", "", str(text or ""), flags=re.S)
+    text = line(text)
+    text = text.replace("<!--", "<!")  # removing a comment can join the pieces of another
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _data(value: dict) -> str:
+    text = json.dumps(value, ensure_ascii=False)
+    return "<!-- " + text.replace("<", "\\u003c").replace(">", "\\u003e").replace("--", "-\\u002d") + " -->"
+
+
+def _about(item: dict) -> str:
+    """Who posted a comment and where, never its text."""
+    where = f" at {item['path']}:{item['line']}" if item.get("path") else ""
+    return f"{item['kind']} from @{item['author']}{where}"
+
+
+def summary(cl: Checklist, item: dict) -> str:
+    """One item on one line, safe to print: the contract's words for a criterion, only who and where for a comment."""
+    if item["id"][0] == "C":
+        note = f" ({clean(item['note'], 160)})" if item.get("note") else ""
+        return f"{item['id']} {cl.state(item)}: {line(item['text'])}{note}"
+    return f"{item['id']} {cl.state(item)}: {_about(item)}"
+
+
+def review_key(review: dict) -> str:
+    return f"{review['author']} {review['head']} {review['at']}"
+
+
+class Checklist:
+    def __init__(self, header: dict, items: list):
+        self.header, self.items = header, items
+
+    @property
+    def criteria(self) -> list:
+        return [i for i in self.items if i["id"][0] == "C"]
+
+    @property
+    def comments(self) -> list:
+        return [i for i in self.items if i["id"][0] == "P"]
+
+    def get(self, item_id: str) -> dict:
+        for i in self.items:
+            if i["id"] == item_id:
+                return i
+        raise KeyError(item_id)
+
+    def state(self, item: dict) -> str:
+        """The state that counts now: a criterion met at an older commit is open again. `answered` with no commit
+        is the user's waiver and stays."""
+        if item["id"][0] != "C":
+            return item["state"]
+        checked = item.get("head")
+        stale = checked != self.header.get("head")
+        if (item["state"] == "fixed" and (stale or not checked)) or (item["state"] == "answered" and checked and stale):
+            return "open"
+        return item["state"]
+
+    def set_criteria(self, texts: list) -> None:
+        """Replace the contract; a criterion whose text did not change keeps its state."""
+        old = {i["text"]: i for i in self.criteria}
+        rows = [{**old.get(t, {"state": "open", "text": t}), "id": f"C{n}"} for n, t in enumerate(texts, 1)]
+        self.items = rows + self.comments
+
+    def merge(self, snap: dict) -> None:
+        """Bring the list up to the snapshot: new comments, comments that changed, the head and the checks."""
+        known = {i["key"]: i for i in self.comments}
+        for c in snap["comments"]:
+            item = known.get(c["key"])
+            if item is None:
+                item = {"id": f"P{len(self.comments) + 1}", "key": c["key"], "state": "open", "fp": None}
+                self.items.append(item)
+            _update(item, c)
+        if not snap["gaps"]:  # with gaps, a comment that is missing may only be unread
+            _drop_deleted(self.comments, {c["key"] for c in snap["comments"]})
+        now = time.time()
+        if self.header.get("head") not in (None, snap["head"]):
+            # names still awaited from the head before are kept, so two quick pushes do not forget them
+            recent = now - self.header.get("head_at", 0) < LATE_CHECK_S
+            last = set(self.header.get("checks", {}))  # none at all: what it awaited is still what to expect
+            names = last | set(self.header.get("expected", []) if recent or not last else [])
+            self.header.update(head_at=now, expected=sorted(names))
+        self.header["synced_at"] = now
+        self.header.update({k: snap[k] for k in ("host", "repo", "pr", "url", "state", "head", "branch", "base", "decision",
+                                                 "conflict", "me")})
+        self.header["checks"] = {c["name"]: c["state"] for c in snap["checks"]}
+        self.header["reviews"] = [review_key(r) for r in snap.get("reviews", [])]
+        if snap["checks"]:
+            self.header["had_checks"] = True
+
+    def render(self, comment_text: bool = True) -> str:
+        h = self.header
+        # the count of items: a file cut at a line end must not read as a shorter list
+        out = [f"# PR checklist: {h.get('repo')}#{h.get('pr')}", _data({**h, "rows": len(self.items)}), "", f"{h.get('url', '')}", "", "## Contract", ""]
+        out += [self._line(i) for i in self.criteria] or ["No contract yet."]
+        out += ["", "## Comments", ""] + ([self._line(i, comment_text) for i in self.comments] or ["None yet."])
+        return "\n".join(out) + "\n"
+
+    def _line(self, i: dict, comment_text: bool = True) -> str:
+        state = self.state(i)
+        where = f"{i.get('path')}:{i.get('line')} " if i.get("path") else ""
+        who = f"@{i['author']} {where}- " if i.get("author") else ""
+        note = i.get("note") or i.get("evidence") or ""
+        if state != i["state"]:
+            note = f"check again: last checked at {str(i.get('head'))[:7]}"
+        tail = " - ".join(clean(x, 160) for x in (i.get("sha", "")[:7], note) if x)
+        text = line(i["text"]) if i["id"][0] == "C" else clean(who + i["text"], 150)
+        if i["id"][0] == "P" and not comment_text:
+            text = _about(i)
+        return f"- [{'x' if state in ('fixed', 'answered') else ' '}] {i['id']} {state}: {text}{' (' + tail + ')' if tail else ''} {_data(i)}"
+
+
+def _drop_deleted(items: list, present: set) -> None:
+    for item in items:
+        if item["key"] in present:
+            continue
+        item.update(gone=True, resolvable=False)  # no thread is left to resolve
+        if item["state"] in ("open", "needs me"):
+            item.update(state="answered", note="deleted on the host")
+
+
+def _update(item: dict, c: dict) -> None:
+    if item.pop("gone", False):  # the note also keeps an old reply of ours from closing it again
+        item.update(state="open", note="back on the host", sha="")
+    changed = item["fp"] != c["fp"]
+    reopened = bool(item.get("closed")) and not c["resolved"]
+    if changed or reopened:
+        item.update(state="open", again=reopened and not changed, note="reopened on the host" if reopened else "", sha="")
+    item.update(fp=c["fp"], author=clean(c["author"], 40), bot=c["bot"], kind=c["kind"], path=clean(c["path"], 120),
+                line=c["line"], url=c["url"], text=clean(c["body"]), resolvable=c["resolvable"], closed=c["resolved"])
+    # a note on an open item says why it is open (`mark ID open`): our earlier reply does not close it again
+    if item["state"] == "open" and c["done"] and not item["again"] and not item.get("note"):
+        item.update(state=c["done"]["state"], sha=c["done"]["sha"], note="")
+
+
+def parse(text: str) -> Checklist:
+    rows = []
+    for number, row in enumerate(text.split("\n"), 1):  # not splitlines: a U+2028 inside the JSON is not a line end
+        found = DATA.search(row)
+        if found:
+            rows.append(json.loads(found[1]))
+        elif row.startswith("- ["):
+            raise ValueError(f"line {number} of the PR checklist is damaged")
+    if not rows or "id" in rows[0]:
+        raise ValueError("not a PR checklist")
+    if rows[0].pop("rows", len(rows) - 1) != len(rows) - 1:
+        raise ValueError("the PR checklist has lost lines")
+    return Checklist(rows[0], rows[1:])
+
+
+def load(path: Path) -> Checklist:
+    if not path.is_file():
+        return Checklist({}, [])
+    return parse(base._win_retry(lambda: path.read_text(encoding="utf-8")))
+
+
+def _write(path: Path, text: str) -> None:
+    """Atomic: write a temp file in the same folder, then replace."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        # backslashreplace: a lone surrogate becomes its JSON escape instead of failing every later save
+        with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        base._win_retry(lambda: os.replace(tmp, path))
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+@contextmanager
+def edit(path: Path):
+    """The checklist under a file lock; saved on a clean exit, untouched on an exception."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "a+b") as lock:
+        base._lock(lock)
+        try:
+            cl = load(path)
+            yield cl
+            _write(path, cl.render())
+        finally:
+            base._unlock(lock)
+
+
+def path_for(cwd: Path, target: dict) -> Path:
+    """Where the list of one PR lives: the main checkout, so it outlives a worktree."""
+    if not target.get("pr"):
+        raise ValueError("no PR number for the checklist")
+    name = f"{target['server']}-{target['repo'].replace('/', '__')}-{target['pr']}"
+    return state.hub_root(cwd) / state.DIR_NAME / "adversary" / (re.sub(r"[^\w.-]", "_", name) + ".md")
+
+
+def needs_resolve(item: dict) -> bool:
+    """Handled, but its thread is still open though we should have closed it."""
+    return bool(item.get("resolvable") and not item.get("closed")
+                and (item["state"] == "fixed" or (item["state"] == "answered" and item["bot"])))
+
+
+def unstarted(cl: Checklist, snap: dict) -> list:
+    """Check names the previous head had that the snapshot does not have."""
+    present = {c["name"] for c in snap["checks"]}
+    return [n for n in cl.header.get("expected", []) if n not in present]
+
+
+def blockers(cl: Checklist, snap: dict, now: float) -> list:
+    """Why the PR is not ready; empty means ready. The one definition of ready.
+    The snapshot is merged into a copy first, so a list that is behind cannot say ready."""
+    cl = copy.deepcopy(cl)
+    cl.merge(snap)
+    out = [] if snap["state"] == "open" else [f"PR is {snap['state']}"]
+    out += [f"could not read everything: {g}" for g in snap["gaps"]]
+    if not cl.criteria:
+        out.append("no contract: every PR needs at least one criterion")
+    if cl.header.get("approved") is False:
+        out.append("the contract waits for the user's approval")
+    for i in cl.items:
+        now_state = cl.state(i)
+        if now_state not in ("fixed", "answered"):
+            out.append(summary(cl, i))
+        elif i["id"][0] == "P" and needs_resolve(i):
+            out.append(f"{i['id']} is handled but its thread is still open: run reply again")
+    bad = [f"check {c['state']}: {clean(c['name'])}" for c in snap["checks"] if c["state"] != "pass"]
+    if now - cl.header.get("head_at", 0) < LATE_CHECK_S:  # later, a path-filtered push is not held up
+        if not snap["checks"] and cl.header.get("had_checks"):
+            bad.append("checks have not started on the newest commit")
+        bad += [f"check not started: {clean(n)}" for n in unstarted(cl, snap)]
+    out += bad
+    if snap["conflict"]:
+        out.append("merge conflict with " + clean(snap["base"]))
+    out += [clean(reason, 200) for reason in snap.get("blocked", [])]
+    if snap["decision"] in ("changes_requested", "review_required"):
+        out.append({"changes_requested": "a reviewer asked for changes", "review_required": "needs an approving review"}[snap["decision"]])
+    if snap["state"] == "open" and cl.header.get("ai_head") != snap["head"]:
+        out.append("AI reviewers were not asked about this commit: run reviewers")
+    return out + [f"waiting for {n}'s review" for n, at in waiting_ai(cl, snap).items() if now - at < AI_WAIT_S]
+
+
+def waiting_ai(cl: Checklist, snap: dict) -> dict:
+    """{reviewer: when it was asked (epoch s)} for AI reviews asked for on this head that have not arrived."""
+    asked = cl.header.get("asked", {})
+    return {n: a["at"] for n, a in asked.items() if a["head"] == snap["head"] and not a.get("answered")}

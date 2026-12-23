@@ -1,0 +1,457 @@
+{
+ "projection_note": "projection: fixed forecast saved at lint 2026-12-23T12:17:07 (plan edited since)",
+ "headline": {
+  "wall_min": {
+   "projected": 25.454,
+   "actual": 67.98
+  },
+  "cost_usd_agents": {
+   "projected": 2.091791,
+   "actual": 7.891047
+  },
+  "task_min": {
+   "projected": 96.925,
+   "actual": 154.733
+  },
+  "agents": {
+   "projected": 12,
+   "actual": 13
+  }
+ },
+ "feature": {
+  "topic": "adversary-native",
+  "status": "approved",
+  "run_id": "20261223-121300-adversary-native",
+  "sandbox": ".superlite/sandboxes/adversary-native/adversary-native",
+  "prototype": {
+   "wall_min": {
+    "projected": null,
+    "actual": null
+   },
+   "cost_usd": {
+    "projected": null,
+    "actual": null
+   }
+  },
+  "integration": {
+   "wall_min": {
+    "projected": 25.454,
+    "actual": 67.98
+   },
+   "cost_usd": {
+    "projected": 2.091791,
+    "actual": 7.891047
+   }
+  },
+  "prototype_tasks": null,
+  "share_pct": null,
+  "cap_pct": 25
+ },
+ "cost_split": {
+  "agents_usd": 7.771375,
+  "rework_usd": 0.119672,
+  "coordinator_usd": 11.591705,
+  "total_usd": 19.482752
+ },
+ "concurrency": {
+  "peak": 9,
+  "projected_peak": 8
+ },
+ "critical_path": {
+  "actual": [
+   "T2"
+  ],
+  "projected": [
+   "T1",
+   "T4",
+   "T12"
+  ],
+  "projected_min": 25.454
+ },
+ "model_mix": {
+  "haiku": {
+   "tasks": 2,
+   "cost_usd": 0.035504
+  },
+  "sonnet": {
+   "tasks": 11,
+   "cost_usd": 7.855543
+  }
+ },
+ "coordinator_cost_by_model": {
+  "opus": 11.591345,
+  "sonnet": 0.00036
+ },
+ "quality": {
+  "tests": {
+   "passed": 1899,
+   "failed": 1,
+   "skipped": 3,
+   "seconds": 255.4,
+   "mode": "affected",
+   "failures": [
+    "tests/scripts/test_watch_guard.py::test_other_commands_are_untouched[pytest tests/scripts/test_cloud_watch.py]: assert (0, '{\"hookSp...ate\"}}\\n', '') == (0, '', '')"
+   ],
+   "skipped_tests": [
+    "tests/scripts/test_human_gate.py::test_cursor_launcher_runs_without_bash_on_path",
+    "tests/scripts/test_session_moveout.py::test_failed_switch_restores_everything[7]",
+    "tests/scripts/test_session_moveout.py::test_failed_switch_restores_everything[8]"
+   ],
+   "selected": [
+    "tests/scripts/test_0_3_1_scripts.py",
+    "tests/scripts/test_adversary_bitbucket.py",
+    "tests/scripts/test_adversary_cli.py",
+    "tests/scripts/test_adversary_contract.py",
+    "tests/scripts/test_adversary_e2e.py",
+    "tests/scripts/test_adversary_github.py",
+    "tests/scripts/test_adversary_host.py",
+    "tests/scripts/test_adversary_keep.py",
+    "tests/scripts/test_adversary_list.py",
+    "tests/scripts/test_adversary_retired.py",
+    "tests/scripts/test_adversary_reviewers.py",
+    "tests/scripts/test_adversary_watch.py",
+    "tests/scripts/test_agents_strip.py",
+    "tests/scripts/test_block_coordinator_edits.py",
+    "tests/scripts/test_block_unsafe_kill.py",
+    "tests/scripts/test_cloud_cli.py",
+    "tests/scripts/test_cloud_commands_md.py",
+    "tests/scripts/test_cloud_entries.py",
+    "tests/scripts/test_doc_contract.py",
+    "tests/scripts/test_docs_run_archive.py",
+    "tests/scripts/test_ensure_archive.py",
+    "tests/scripts/test_exclusive.py",
+    "tests/scripts/test_factory_cli_e2e.py",
+    "tests/scripts/test_factory_commands_md.py",
+    "tests/scripts/test_factory_status_e2e.py",
+    "tests/scripts/test_feed_layout.py",
+    "tests/scripts/test_finish_archive.py",
+    "tests/scripts/test_finish_feature_keep.py",
+    "tests/scripts/test_full_suite_question_docs.py",
+    "tests/scripts/test_human_gate.py",
+    "tests/scripts/test_learn_sync.py",
+    "tests/scripts/test_learn_wiring.py",
+    "tests/scripts/test_lessons_cli.py",
+    "tests/scripts/test_lessons_score.py",
+    "tests/scripts/test_line_grammar.py",
+    "tests/scripts/test_metrics_history.py",
+    "tests/scripts/test_mvp_check.py",
+    "tests/scripts/test_name_scan.py",
+    "tests/scripts/test_orchestrator.py",
+    "tests/scripts/test_promises.py",
+    "tests/scripts/test_properties.py",
+    "tests/scripts/test_proto_discard.py",
+    "tests/scripts/test_proto_docs.py",
+    "tests/scripts/test_proto_guidance_doc.py",
+    "tests/scripts/test_proto_sandbox.py",
+    "tests/scripts/test_release_tree.py",
+    "tests/scripts/test_report.py",
+    "tests/scripts/test_research.py",
+    "tests/scripts/test_researcher_agent.py",
+    "tests/scripts/test_review_findings.py",
+    "tests/scripts/test_run_archive.py",
+    "tests/scripts/test_run_scripts.py",
+    "tests/scripts/test_run_tests_affected.py",
+    "tests/scripts/test_runs_app.py",
+    "tests/scripts/test_runs_fake.py",
+    "tests/scripts/test_runs_hooks.py",
+    "tests/scripts/test_runs_render.py",
+    "tests/scripts/test_session.py",
+    "tests/scripts/test_session_close_archive.py",
+    "tests/scripts/test_session_dogfood.py",
+    "tests/scripts/test_session_ensure.py",
+    "tests/scripts/test_session_moveout.py",
+    "tests/scripts/test_session_rename.py",
+    "tests/scripts/test_session_sandbox_views.py",
+    "tests/scripts/test_session_sandboxes.py",
+    "tests/scripts/test_session_split.py",
+    "tests/scripts/test_session_sync.py",
+    "tests/scripts/test_spawn_free.py",
+    "tests/scripts/test_suggest_flow.py",
+    "tests/scripts/test_test_scope_docs.py",
+    "tests/scripts/test_watch_guard.py",
+    "tests/scripts/test_worktree_docs.py",
+    "tests/scripts/test_worktree_home.py"
+   ],
+   "reason": "mention",
+   "changed_count": 45,
+   "untested": [
+    "docs/plans/2026-12-23-adversary-native.feature.md",
+    "docs/plans/2026-12-23-adversary-native.md",
+    "docs/skills-and-agents.md",
+    "skills/using-superlite/references/antigravity-tools.md",
+    "skills/using-superlite/references/codex-tools.md",
+    "skills/using-superlite/references/cursor-tools.md",
+    "skills/using-superlite/references/gemini-tools.md",
+    "skills/using-superlite/references/hermes-tools.md",
+    "skills/using-superlite/references/muse-tools.md",
+    "skills/using-superlite/references/pi-tools.md"
+   ],
+   "tree": "abeba4b135a25bb2",
+   "run_id": "20261223T132034-43002-192e0e",
+   "superlite_run": "20261223-121300-adversary-native"
+  },
+  "first_time_pass": 1,
+  "first_time_n": 1,
+  "rework_dispatches": 1,
+  "open_incidents": 184
+ },
+ "tasks": [
+  {
+   "task": "T2",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 54.937,
+   "delta": {
+    "abs": 44.8217,
+    "pct": 443.1
+   },
+   "cost_usd": 2.39377,
+   "first_time_pass": null
+  },
+  {
+   "task": "T1",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 25.512,
+   "delta": {
+    "abs": 15.3967,
+    "pct": 152.2
+   },
+   "cost_usd": 1.335579,
+   "first_time_pass": null
+  },
+  {
+   "task": "T9",
+   "model": "haiku",
+   "pred_min": 5.224,
+   "actual_min": 19.62,
+   "delta": {
+    "abs": 14.396,
+    "pct": 275.6
+   },
+   "cost_usd": 0.018166,
+   "first_time_pass": null
+  },
+  {
+   "task": "T11",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 1.728,
+   "delta": {
+    "abs": -8.3867,
+    "pct": -82.9
+   },
+   "cost_usd": 0.188878,
+   "first_time_pass": null
+  },
+  {
+   "task": "T5",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 2.575,
+   "delta": {
+    "abs": -7.54,
+    "pct": -74.5
+   },
+   "cost_usd": 0.655499,
+   "first_time_pass": null
+  },
+  {
+   "task": "T10",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 2.805,
+   "delta": {
+    "abs": -7.31,
+    "pct": -72.3
+   },
+   "cost_usd": 0.303988,
+   "first_time_pass": null
+  },
+  {
+   "task": "T12",
+   "model": "sonnet",
+   "pred_min": 5.224,
+   "actual_min": 10.673,
+   "delta": {
+    "abs": 5.4493,
+    "pct": 104.3
+   },
+   "cost_usd": 0.566815,
+   "first_time_pass": null
+  },
+  {
+   "task": "T4",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 5.145,
+   "delta": {
+    "abs": -4.97,
+    "pct": -49.1
+   },
+   "cost_usd": 0.39278,
+   "first_time_pass": true
+  },
+  {
+   "task": "T3",
+   "model": "sonnet",
+   "pred_min": 5.224,
+   "actual_min": 1.71,
+   "delta": {
+    "abs": -3.514,
+    "pct": -67.3
+   },
+   "cost_usd": 0.283867,
+   "first_time_pass": null
+  },
+  {
+   "task": "T6",
+   "model": "sonnet",
+   "pred_min": 5.224,
+   "actual_min": 1.807,
+   "delta": {
+    "abs": -3.4173,
+    "pct": -65.4
+   },
+   "cost_usd": 0.383029,
+   "first_time_pass": null
+  },
+  {
+   "task": "T7",
+   "model": "sonnet",
+   "pred_min": 5.224,
+   "actual_min": 2.918,
+   "delta": {
+    "abs": -2.3057,
+    "pct": -44.1
+   },
+   "cost_usd": 0.328264,
+   "first_time_pass": null
+  },
+  {
+   "task": "T8",
+   "model": "sonnet",
+   "pred_min": 10.115,
+   "actual_min": 12.133,
+   "delta": {
+    "abs": 2.0183,
+    "pct": 20.0
+   },
+   "cost_usd": 1.023074,
+   "first_time_pass": null
+  },
+  {
+   "task": "T0",
+   "model": "haiku",
+   "pred_min": null,
+   "actual_min": 13.17,
+   "delta": {
+    "abs": null,
+    "pct": null
+   },
+   "cost_usd": 0.017338,
+   "first_time_pass": null
+  }
+ ],
+ "trend": "trend (last 4 runs): first-time pass n/a -> n/a -> n/a -> 100%; findings 1 -> 0 -> 0 -> 0; rework+fixer cost 0% -> 10% -> 11% -> 2%",
+ "lessons": "lessons: 11 cached, 0 proven",
+ "cost_table": {
+  "source": "est",
+  "usd": 10.6222,
+  "tokens": 19538583,
+  "wall_min": 89902541.5457,
+  "rows": [
+   {
+    "agent": "a2eeb3d8dca9080de",
+    "model": "sonnet",
+    "wall_min": 16.8058,
+    "tokens": 2308880,
+    "usd": 1.3069
+   },
+   {
+    "agent": "a406f99fbb003204d",
+    "model": "sonnet",
+    "wall_min": 29967442.6902,
+    "tokens": 0,
+    "usd": 0.0
+   },
+   {
+    "agent": "a43e3379ef3597384",
+    "model": "sonnet",
+    "wall_min": 29967449.8604,
+    "tokens": 0,
+    "usd": 0.0
+   },
+   {
+    "agent": "a526c476c60a7dd4c",
+    "model": "sonnet",
+    "wall_min": 24.0747,
+    "tokens": 3118719,
+    "usd": 1.1631
+   },
+   {
+    "agent": "a52dfe966f7ebb45a",
+    "model": "opus",
+    "wall_min": 16.8519,
+    "tokens": 1179775,
+    "usd": 2.7312
+   },
+   {
+    "agent": "a5660c78eab01723a",
+    "model": "sonnet",
+    "wall_min": 0.8831,
+    "tokens": 169143,
+    "usd": 0.1197
+   },
+   {
+    "agent": "a6c15836be0a2cc12",
+    "model": "sonnet",
+    "wall_min": 29967454.0778,
+    "tokens": 0,
+    "usd": 0.0
+   },
+   {
+    "agent": "a8de6db66a40f50c1",
+    "model": "sonnet",
+    "wall_min": 23.1128,
+    "tokens": 3833998,
+    "usd": 1.321
+   },
+   {
+    "agent": "a9ed6bb3f168175f3",
+    "model": "haiku",
+    "wall_min": 19.6211,
+    "tokens": 585360,
+    "usd": 0.0182
+   },
+   {
+    "agent": "a9f60d25c4d9e145b",
+    "model": "sonnet",
+    "wall_min": 33.3449,
+    "tokens": 3573866,
+    "usd": 1.5364
+   },
+   {
+    "agent": "aa38bfe202b335f4a",
+    "model": "sonnet",
+    "wall_min": 25.074,
+    "tokens": 2056884,
+    "usd": 1.1856
+   },
+   {
+    "agent": "ac4c27965099cba04",
+    "model": "haiku",
+    "wall_min": 13.1705,
+    "tokens": 461075,
+    "usd": 0.0173
+   },
+   {
+    "agent": "ae720567fabccc09b",
+    "model": "sonnet",
+    "wall_min": 21.9785,
+    "tokens": 2250883,
+    "usd": 1.2228
+   }
+  ]
+ }
+}

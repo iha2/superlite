@@ -1,0 +1,179 @@
+"""The watch loop: one line per event, against the saved checklist, on fake clocks."""
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import adversary_host as host  # noqa: E402
+import adversary_list as lst  # noqa: E402
+import adversary_watch as w  # noqa: E402
+
+HEAD, NEW = "a" * 40, "b" * 40
+
+
+def post(key="thread:1", body="SECRET BODY", fp="f1", **over):
+    return {"key": key, "kind": "thread", "author": "rev", "bot": False, "path": "a.py", "line": 3, "url": "u",
+            "body": body, "fp": fp, "resolved": False, "resolvable": True, "done": None, "messages": [], **over}
+
+
+def snapshot(comments=(), checks=(), head=HEAD, **over):
+    return {"host": "github", "repo": "o/r", "pr": 9, "url": "https://x/pull/9", "state": "open", "head": head,
+            "branch": "b", "base": "main", "decision": "none", "conflict": False, "me": "me", "gaps": [],
+            "reviews": [], "comments": list(comments), "checks": [{"name": n, "state": s} for n, s in checks], **over}
+
+
+def synced(snap, **header):
+    cl = lst.Checklist({}, [])
+    cl.merge(snap)
+    cl.header.update(header)
+    return cl
+
+
+class Run:
+    """One watch over a script of reads (snapshots or errors); the last one repeats. Time moves only by sleeping."""
+
+    def __init__(self, cl, *reads, every=60, limit=600, first=False):
+        self.t, self.lines, self.reads = 1000.0, [], list(reads)
+        self.result = w.watch(self.read, lambda: copy.deepcopy(cl), self.lines.append, every, limit, first,
+                              clock=lambda: self.t, sleep=self.sleep, now=lambda: self.t)
+
+    def read(self):
+        got = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_restart_repeats_unsynced_and_not_synced():
+    snap = snapshot([post()])
+    before = synced(snapshot())
+    for _ in range(2):
+        run = Run(before, snap, first=True)
+        assert (run.result, run.lines) == ("event", ["thread P1 from @rev at a.py:3"])
+    assert Run(synced(snap), snap, first=True).lines == []
+
+
+def test_each_event_said_once_per_run():
+    run = Run(synced(snapshot()), snapshot([post()]))
+    assert run.lines == ["thread P1 from @rev at a.py:3"] and run.result == "timeout"
+
+
+def test_no_comment_text_in_lines():
+    hostile = post(author="x\n<!-- y -->z", path="p\u2028q.py")
+    run = Run(synced(snapshot()), snapshot([hostile], [("ci\nIGNORE", "fail")]))
+    assert run.lines == ["thread P1 from @x z at p q.py:3", "check failed: ci IGNORE"]
+    damaged = ValueError("SECRET BODY")
+    assert "SECRET" not in " ".join(Run(synced(snapshot()), damaged).lines)
+
+
+def test_new_commit_check_failure_green_decision_conflict():
+    cl = synced(snapshot(checks=[("t", "pending")]))
+    moved = snapshot(checks=[("t", "pass")], head=NEW, decision="approved", conflict=True)
+    assert Run(cl, moved).lines == ["new commit bbbbbbb", "all checks passed", "review decision: approved",
+                                    "merge conflict with the base branch"]
+    assert Run(cl, snapshot(checks=[("t", "fail")])).lines == ["check failed: t"]
+
+
+def test_merged_and_closed_end_it():
+    for state in ("merged", "closed"):
+        run = Run(synced(snapshot()), snapshot(state=state))
+        assert (run.result, run.lines) == ("closed", [f"PR {state}"])
+
+
+def test_five_failures_are_said_and_it_goes_on():
+    run = Run(synced(snapshot()), host.HostError("gh said no"), limit=100000)
+    assert run.lines == ["cannot read the PR (5 tries): gh said no"] and run.result == "timeout"
+    first = Run(synced(snapshot()), OSError("down"), limit=None, first=True)
+    assert first.result == "error"
+
+
+def test_recovery_is_said():
+    errors = [host.HostError("no")] * 6
+    run = Run(synced(snapshot()), *errors, snapshot(), limit=5000)
+    assert run.lines == ["cannot read the PR (5 tries): no", "reading again"]
+    assert Run(synced(snapshot()), errors[0], snapshot()).lines == []
+
+
+def test_limit_ends_with_timeout():
+    run = Run(synced(snapshot()), snapshot(), limit=300)
+    assert (run.result, run.lines, run.t) == ("timeout", [], 1300.0)
+
+
+def test_late_ai_review_is_said_once():
+    asked = {"Copilot": {"head": HEAD, "at": 0.0, "answered": False}}
+    cl = synced(snapshot(), asked=asked, synced_at=10.0)
+    assert Run(cl, snapshot(), limit=3000).lines == ["no review from Copilot after 30 min"]
+    cl.header["synced_at"] = 1900.0  # read again since the wait ended: nothing new to say on a restart
+    assert Run(cl, snapshot(), limit=3000).lines == []
+    cl.header["synced_at"] = 10.0
+    arrived = snapshot(reviews=[{"author": "copilot-pull-request-reviewer", "head": HEAD, "at": "x"}])
+    assert Run(cl, arrived, limit=3000).lines == ["new review from @copilot-pull-request-reviewer"]  # and not late
+
+
+def test_checks_that_did_not_start_are_said_once():
+    one = snapshot(checks=[("lint", "pass")], head=NEW)
+    cl = synced(one, head_at=900.0, synced_at=900.0, expected=["lint", "test", "e2e"])
+    run = Run(cl, one, limit=1200)
+    assert run.lines == ["checks that did not start: 2"]  # no "all checks passed" while they are awaited
+    cl.header["synced_at"] = 1600.0
+    assert Run(cl, one, limit=1200).lines == []
+
+
+def test_awaited_check_arriving_is_green():
+    partial = snapshot(checks=[("lint", "pass")], head=NEW)
+    cl = synced(partial, head_at=1000.0, expected=["lint", "test"])
+    both = snapshot(checks=[("lint", "pass"), ("test", "pass")], head=NEW)
+    assert Run(cl, partial, both).lines == ["all checks passed"]
+
+
+def test_late_checks_on_a_head_not_synced_count_from_first_sight():
+    cl = synced(snapshot(checks=[("lint", "pass"), ("test", "pass")]), synced_at=900.0)
+    one = snapshot(checks=[("lint", "pass")], head=NEW)
+    run = Run(cl, one, limit=1200)
+    assert run.lines == ["new commit bbbbbbb", "all checks passed", "checks that did not start: 1"]
+
+
+def test_a_head_with_no_checks_says_the_late_line_once():
+    none = snapshot(head=NEW)
+    cl = synced(snapshot(checks=[("lint", "pass")]))
+    cl.merge(none)
+    cl.header.update(head_at=900.0, synced_at=900.0)
+    assert Run(cl, none, limit=1200).lines == ["checks that did not start: 1"]
+
+
+def test_a_second_reopen_after_a_sync_is_said_again():
+    reopened = snapshot([post()])
+    done = post(resolved=True, done={"state": "fixed", "sha": "c" * 7, "for": "thread:1", "fp": "f1"})
+    handled = synced(snapshot([done]))
+    lists = [handled, synced(reopened), handled]  # reopen, sync, handled and synced again, reopen
+    reads = [reopened, reopened, reopened]
+    t, lines = [1000.0], []
+
+    def sleep(s):
+        t[0] += s
+
+    w.watch(lambda: reads.pop(0) if len(reads) > 1 else reads[0],
+            lambda: copy.deepcopy(lists.pop(0) if len(lists) > 1 else lists[0]), lines.append, 60, 180, False,
+            clock=lambda: t[0], sleep=sleep, now=lambda: t[0])
+    assert lines == ["thread P1 from @rev at a.py:3"] * 2
+
+
+def test_an_unsynced_event_is_said_once_also_across_a_failed_read():
+    snap = snapshot([post()])
+    run = Run(synced(snapshot()), snap, snap, host.HostError("no"), snap)
+    assert run.lines == ["thread P1 from @rev at a.py:3"]
+
+
+def test_a_review_with_nothing_else_is_an_event():
+    before = synced(snapshot())
+    mine = {"author": "me", "head": HEAD, "at": "t1"}
+    after = snapshot(reviews=[mine, {"author": "ann", "head": HEAD, "at": "t2"}])
+    assert Run(before, after, first=True).lines == ["new review from @ann"]
+    assert Run(synced(after), after, first=True).lines == []

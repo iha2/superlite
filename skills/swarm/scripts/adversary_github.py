@@ -1,0 +1,267 @@
+"""GitHub through `gh`: read a PR into a snapshot, reply, resolve, request reviews. Stdlib only."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import adversary_host as host  # noqa: E402
+
+PASS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+WAIT = {"PENDING", "EXPECTED"}
+STATE = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}
+CONFLICT = {"CONFLICTING": True, "MERGEABLE": False}
+
+WHO = "author{__typename login}"
+PR = "query($o:String!,$r:String!,$n:Int!%s){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$n){%s}}}"
+BASE = PR % ("", """number url state title headRefOid headRefName baseRefName mergeable mergeStateStatus reviewDecision
+ isDraft headRepository{nameWithOwner} reviewRequests(first:50){nodes{requestedReviewer{__typename ... on Bot{login} ... on User{login}}}}""")
+PAGE = "pageInfo{hasNextPage endCursor}"
+THREADS = PR % (",$c:String", "reviewThreads(first:50,after:$c){" + PAGE + """ nodes{id isResolved path line originalLine
+ comments(first:100){totalCount nodes{url body createdAt lastEditedAt """ + WHO + "}}}}")
+REVIEWS = PR % (",$c:String", "reviews(first:100,after:$c){" + PAGE + """ nodes{id url body state submittedAt lastEditedAt commit{oid}
+ comments(first:100){totalCount nodes{replyTo{id}}}
+ """ + WHO + "}}")
+COMMENTS = PR % (",$c:String", "comments(first:100,after:$c){" + PAGE + " nodes{id url body createdAt lastEditedAt isMinimized " + WHO + "}}")
+CHECKS = PR % (",$c:String", "commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$c){" + PAGE + """
+ nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt
+ checkSuite{app{slug} workflowRun{event workflow{id name}}}}
+ ... on StatusContext{context state targetUrl createdAt}}}}}}}""")
+SEEN = """query($o:String!,$r:String!){repository(owner:$o,name:$r){pullRequests(last:20){nodes{
+ reviews(last:20){nodes{""" + WHO + "}} comments(last:20){nodes{" + WHO + "}}}}}}"
+REPLY = """mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(
+ input:{pullRequestReviewThreadId:$id,body:$body}){comment{url}}}"""
+RESOLVE = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+TOKEN = re.compile(r"gh[a-z]_\w+|github_pat_\w+")
+NO_THREAD = "review bodies and PR comments get a linked PR comment and cannot be resolved on GitHub"
+NO_COPILOT = "Copilot review is not available on GitHub Enterprise Server"
+NO_MERGEABLE = "GitHub has not worked out yet whether there are merge conflicts"
+WORST = ("fail", "pending", "pass")
+DRAFT = "the PR is a draft"
+BEHIND = "the branch is behind its base and must be updated"
+BLOCKED = ("GitHub blocks the merge and does not say why: a required check may not have reported, "
+           "or a branch rule is not met")
+
+
+def _said(text: str) -> str:
+    """What the host said, cut short and with any token blanked."""
+    return TOKEN.sub("***", text.strip())[:300]
+
+
+def _gh(run, args: tuple, stdin: str | None = None, cwd: Path | None = None) -> str:
+    try:
+        r = run(["gh", *args], input=stdin, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise host.HostError(f"gh did not run: {type(e).__name__}") from None
+    if r.returncode:
+        raise host.HostError(f"gh {args[0]} {args[1]}: {_said(r.stderr or r.stdout)}")
+    return r.stdout
+
+
+def _answer(out: str) -> dict:
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        raise host.HostError("github: the answer was not JSON")
+    return parsed
+
+
+def locate(cwd: Path, pr: int, run=subprocess.run) -> str:
+    """The URL of PR `pr` (0: the current branch's) as gh sees it from cwd, which finds the base repo of a fork."""
+    url = _answer(_gh(run, ("pr", "view", *([str(pr)] if pr else []), "--json", "url"), cwd=cwd)).get("url")
+    if not url:
+        raise host.HostError("github: gh gave no pull request URL")
+    return url
+
+
+class GitHub:
+    name = "github"
+
+    def __init__(self, repo: str, server: str = "github.com", run=subprocess.run):
+        self.repo, self.server, self._run = repo, server, run
+        self.limits = [NO_THREAD] + ([NO_COPILOT] if server != "github.com" else [])
+        self._slug = repo if server == "github.com" else f"{server}/{repo}"
+
+    def gh(self, *args: str, stdin: str | None = None) -> str:
+        return _gh(self._run, args, stdin)
+
+    def graphql(self, query: str, **variables) -> dict:
+        out = _answer(self.gh("api", "graphql", "--hostname", self.server, "--input", "-",
+                              stdin=json.dumps({"query": query, "variables": variables})))
+        if out.get("errors"):
+            raise host.HostError("github: " + _said(str(out["errors"][0].get("message"))))
+        if not out.get("data"):
+            raise host.HostError("github: the answer held no data")
+        return out["data"]
+
+    def _pr(self, query: str, n: int, **more) -> tuple[str, dict]:
+        owner, name = self.repo.split("/")
+        data = self.graphql(query, o=owner, r=name, n=n, **more)
+        pr = (data.get("repository") or {}).get("pullRequest")
+        if not pr:
+            raise host.HostError(f"github: no pull request {self.repo}#{n}")
+        return data["viewer"]["login"], pr
+
+    def _base(self, n: int) -> tuple[str, dict]:
+        try:
+            return self._pr(BASE, n)
+        except host.HostError as e:
+            if "mergeStateStatus" not in str(e):
+                raise
+            return self._pr(BASE.replace(" mergeStateStatus", ""), n)  # an older Enterprise Server
+
+    def _all(self, query: str, n: int, pick) -> list:
+        """Every node of a paged connection; pick(pr) returns the connection or None."""
+        nodes, cursor = [], None
+        while True:
+            conn = pick(self._pr(query, n, c=cursor)[1])
+            if not conn:
+                return nodes
+            nodes += conn["nodes"]
+            if not conn["pageInfo"]["hasNextPage"]:
+                return nodes
+            cursor = conn["pageInfo"]["endCursor"]
+
+    def snapshot(self, n: int) -> dict:
+        me, pr = self._base(n)
+        gaps: list = []
+        reviews = [r for r in self._all(REVIEWS, n, lambda p: p["reviews"]) if r["state"] != "PENDING"]
+        comments, unresolved = self._threads(n, me, gaps)
+        flat, own = [], []
+        for kind, node, at in [("review", r, r["submittedAt"]) for r in reviews] + \
+                [("comment", c, c["createdAt"]) for c in self._all(COMMENTS, n, lambda p: p["comments"])]:
+            m = _message(node, at, me)
+            if m["mark"]:
+                own.append(m)
+            elif m["body"].strip():
+                flat.append(host.comment(f"{kind}:{node['id']}", kind, [m], node["url"], resolved=bool(node.get("isMinimized"))))
+        host.attach_replies(flat, own)
+        if pr["state"] == "OPEN" and pr["mergeable"] not in CONFLICT:
+            gaps.append(NO_MERGEABLE)
+        decision = (pr["reviewDecision"] or _decision(reviews)).lower()
+        checks = self._checks(n, pr["headRefOid"], gaps)
+        explained = (unresolved or pr["isDraft"] or decision in ("review_required", "changes_requested")
+                     or any(c["state"] != "pass" for c in checks))
+        if pr["state"] == "OPEN" and pr.get("mergeStateStatus") == "BLOCKED" and not explained:
+            gaps.append(BLOCKED)
+        behind = pr.get("mergeStateStatus") == "BEHIND"
+        blocked = [why for why, holds in ((DRAFT, pr["isDraft"]), (BEHIND, behind)) if holds and pr["state"] == "OPEN"]
+        asked = [q["requestedReviewer"] or {} for q in pr["reviewRequests"]["nodes"]]
+        return {"host": self.name, "repo": self.repo, "pr": n, "url": pr["url"], "state": STATE[pr["state"]],
+                "title": pr["title"], "head": pr["headRefOid"], "branch": pr["headRefName"], "base": pr["baseRefName"],
+                "conflict": CONFLICT.get(pr["mergeable"]), "decision": decision,
+                "pending_ai": [a["login"] for a in asked if a.get("__typename") == "Bot"],
+                "blocked": blocked, "head_repo": (pr["headRepository"] or {}).get("nameWithOwner") or "",
+                "checks": checks, "comments": comments + flat, "gaps": gaps, "me": me,
+                "reviews": [{"author": _login(r), "head": (r["commit"] or {}).get("oid", ""), "at": r["submittedAt"],
+                             "bot": (r.get("author") or {}).get("__typename") == "Bot", "reply_only": _reply_only(r)}
+                            for r in reviews]}
+
+    def _threads(self, n: int, me: str, gaps: list) -> tuple[list, bool]:
+        """(comments, True when any thread is unresolved, our own included)."""
+        out, unresolved = [], False
+        for t in self._all(THREADS, n, lambda p: p["reviewThreads"]):
+            unresolved = unresolved or not t["isResolved"]
+            posts = t["comments"]["nodes"]
+            if t["comments"]["totalCount"] > len(posts):
+                gaps.append(f"thread {posts[0]['url']} has more than {len(posts)} posts")
+            c = host.comment(f"thread:{t['id']}", "thread", [_message(p, p["createdAt"], me) for p in posts],
+                             posts[0]["url"], t["path"], t["line"] or t["originalLine"], t["isResolved"], True)
+            if c:
+                out.append(c)
+        return out, unresolved
+
+    def _checks(self, n: int, head: str, gaps: list) -> list:
+        def pick(pr):
+            commit = pr["commits"]["nodes"][0]["commit"]
+            if commit["oid"] != head and "the PR moved while it was read" not in gaps:
+                gaps.append("the PR moved while it was read")
+            return (commit["statusCheckRollup"] or {}).get("contexts")
+        latest: dict = {}
+        for c in self._all(CHECKS, n, pick):
+            key, at, row = _check(c)
+            if key not in latest or at >= latest[key][0]:
+                latest[key] = (at, row)
+        # only a rerun replaces a run: of same-named runs from another event or app, the worst one shows
+        shown: dict = {}
+        for _, row in sorted(latest.values(), key=lambda v: WORST.index(v[1]["state"])):
+            shown.setdefault(row["name"], row)
+        return [shown[name] for name in sorted(shown)]
+
+    def post(self, n: int, body: str) -> str:
+        return self.gh("pr", "comment", str(n), "--repo", self._slug, "--body-file", "-", stdin=body).strip()
+
+    def reply(self, n: int, item: dict, body: str) -> str:
+        """Answer in the thread; anything else has none, so a PR comment that links to it."""
+        if item["kind"] != "thread":
+            return self.post(n, f"Re: {item['url']}\n\n{body}")
+        out = self.graphql(REPLY, id=item["key"].partition(":")[2], body=body)
+        return out["addPullRequestReviewThreadReply"]["comment"]["url"]
+
+    def resolve(self, n: int, item: dict) -> None:
+        if item["kind"] == "thread":
+            self.graphql(RESOLVE, id=item["key"].partition(":")[2])
+
+    def ask_copilot(self, n: int) -> bool:
+        """True only when a fresh read shows the request: gh can exit 0 and do nothing."""
+        if self.server != "github.com":
+            return False
+        self.gh("pr", "edit", str(n), "--repo", self._slug, "--add-reviewer", "@copilot")
+        asked = self._base(n)[1]["reviewRequests"]["nodes"]
+        return any("copilot" in (q["requestedReviewer"] or {}).get("login", "").lower() for q in asked)
+
+    def seen_ai(self) -> list:
+        """Bot logins that reviewed or commented on the last 20 PRs."""
+        owner, name = self.repo.split("/")
+        prs = (self.graphql(SEEN, o=owner, r=name).get("repository") or {}).get("pullRequests") or {"nodes": []}
+        posts = [p for pr in prs["nodes"] for p in pr["reviews"]["nodes"] + pr["comments"]["nodes"]]
+        return sorted({_login(p) for p in posts if (p.get("author") or {}).get("__typename") == "Bot"})
+
+
+def _login(node: dict) -> str:
+    return (node.get("author") or {}).get("login") or "ghost"
+
+
+def _message(node: dict, at: str, me: str) -> dict:
+    who = node.get("author") or {}
+    return host.message(_login(node), node["body"], at, who.get("__typename") == "Bot", _login(node) == me,
+                        node.get("lastEditedAt") or "")
+
+
+def _reply_only(review: dict) -> bool:
+    """The review GitHub makes around a thread reply: talk, not a look at the PR. Comments that could not be read
+    are not taken as a new one."""
+    if review["body"].strip() or review["state"] != "COMMENTED":
+        return False
+    comments = review.get("comments")
+    return not comments or bool(comments["totalCount"]) and all(c["replyTo"] for c in comments["nodes"])
+
+
+def _decision(reviews: list) -> str:
+    """reviewDecision is null where no review is required: take each author's latest verdict."""
+    latest = {_login(r): r["state"] for r in sorted(reviews, key=lambda r: r["submittedAt"])
+              if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")}
+    return next((s for s in ("CHANGES_REQUESTED", "APPROVED") if s in latest.values()), "none")
+
+
+def _check(c: dict) -> tuple[tuple, str, dict]:
+    """(what a rerun replaces, when it ran, the row)."""
+    if c["__typename"] == "StatusContext":
+        state = "pass" if c["state"] in PASS else "pending" if c["state"] in WAIT else "fail"
+        return (c["context"],), c["createdAt"] or "", {"name": c["context"], "state": state, "url": c["targetUrl"] or ""}
+    suite = c["checkSuite"] or {}
+    ran = suite.get("workflowRun") or {}
+    workflow = ran.get("workflow") or {}
+    flow = workflow.get("name")
+    name = f"{flow} / {c['name']}" if flow else c["name"]
+    state = "pending" if c["status"] != "COMPLETED" else "pass" if c["conclusion"] in PASS else "fail"
+    # a queued run may have no start time yet: it is the newest, so it sorts after every dated one
+    at = c["startedAt"] or ("~" if state == "pending" else "")
+    key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name)
+    return key, at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}

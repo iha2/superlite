@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""What superlite-cli adversary does to a PR: ask reviewers, reply, mark, push. Also the PR it acts on.
+
+No action merges, force-pushes, approves, closes or declines. PR text is never put in a shell string, and the
+checklist lock is never held across a host or git call.
+"""
+from __future__ import annotations
+
+import copy
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import adversary_host as host  # noqa: E402
+import adversary_list as lst  # noqa: E402
+import adversary_reviewers as reviewers  # noqa: E402
+import base  # noqa: E402
+import state  # noqa: E402
+
+COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
+HEAD_TRIES = 3  # the host can lag a push by a moment
+
+
+class Refused(Exception):
+    """A request this tool will not carry out. The message is one line for the user."""
+
+
+# ---- the PR, its adapter and its list -----------------------------------------------------------------------------
+
+def current_branch(cwd: Path) -> str:
+    return base.git("symbolic-ref", "-q", "--short", "HEAD", cwd=cwd, check=False).stdout.strip()
+
+
+def _header_of(cwd: Path, target: dict) -> dict:
+    return lst.load(lst.path_for(cwd, target)).header if target["pr"] else {}
+
+
+def _github(cwd: Path, pr: str, target: dict) -> tuple:
+    import adversary_github
+    if "://" not in pr:  # gh knows the base repo of a fork; the remote does not
+        target = host.target(cwd, adversary_github.locate(cwd, target["pr"] or 0))
+    return target, adversary_github.GitHub(target["repo"], target["server"])
+
+
+def _bitbucket(cwd: Path, target: dict) -> tuple:
+    import adversary_bitbucket
+    if not target["pr"]:
+        finder = adversary_bitbucket.Bitbucket(target["repo"], dict(os.environ))
+        target = {**target, "pr": finder.find(current_branch(cwd))}
+    me = _header_of(cwd, target).get("me") or ""
+    return target, adversary_bitbucket.Bitbucket(target["repo"], dict(os.environ), me=me)
+
+
+class Pr:
+    """One PR: where its list is, and how to reach its host."""
+
+    def __init__(self, pr: str, adapter=None):
+        self.cwd = Path.cwd()
+        target = host.target(self.cwd, pr)
+        if adapter is None:
+            build = _bitbucket(self.cwd, target) if target["kind"] == "bitbucket" else _github(self.cwd, pr, target)
+            target, adapter = build
+        if not target["pr"] and hasattr(adapter, "find"):
+            target = {**target, "pr": adapter.find(current_branch(self.cwd))}
+        if not target["pr"]:
+            raise Refused("which pull request? give --pr a number or a URL")
+        self.target, self.adapter, self.n = target, adapter, target["pr"]
+        self.path = lst.path_for(self.cwd, target)
+
+    def snapshot(self) -> dict:
+        """The host's snapshot, without the bare review requests we posted ourselves."""
+        snap = self.adapter.snapshot(self.n)
+        return {**snap, "comments": [c for c in snap["comments"] if not _our_trigger(c, snap.get("me"))]}
+
+    def merge(self, cl, snap: dict) -> None:
+        old = cl.header.get("me")
+        reviewers.settle(cl.header, snap)
+        cl.merge(snap)
+        self.keep_me(cl, old)
+
+    def keep_me(self, cl, old: str = "") -> None:
+        me = getattr(self.adapter, "me", "") or old
+        if me:
+            cl.header["me"] = me
+
+    def sync(self) -> tuple:
+        """(snapshot, list, True on the first sync)."""
+        snap = self.snapshot()
+        with lst.edit(self.path) as cl:
+            first = not cl.header.get("synced")
+            cl.header["synced"] = True
+            self.merge(cl, snap)
+        return snap, cl, first
+
+
+def _our_trigger(comment: dict, me: str) -> bool:
+    posts = [m for m in comment["messages"] if not m["mark"]]
+    return bool(me) and all(m["author"] == me and reviewers.is_trigger(m["body"]) for m in posts)
+
+
+def item_of(cl, item_id: str) -> dict:
+    try:
+        return cl.get(item_id)
+    except KeyError:
+        raise Refused(f"no item {lst.clean(item_id, 20)} on the list") from None
+
+
+def visible(text: str) -> str:
+    """Untrusted text with every control and format character dropped; newlines and tabs stay."""
+    return "".join(ch for ch in text if ch in "\n\t" or ch.isprintable())
+
+
+# ---- reviewers, replies, marks ------------------------------------------------------------------------------------
+
+def _ask_reviewers(pr: Pr, snap: dict, cl) -> list:
+    header = copy.deepcopy(cl.header)
+    lines = reviewers.request(pr.adapter, header, snap, time.time())
+    with lst.edit(pr.path) as fresh:
+        if "asked" in header:
+            fresh.header["asked"] = {**fresh.header.get("asked", {}), **header["asked"]}
+        # with no reviewer too: it is the asking that is recorded. A failed one holds `ready` once per commit,
+        # so a passing fault is retried and a host that never takes the request cannot block for good
+        failed = [x for x in lines if x.startswith("could not ")]
+        again = fresh.header.get("ask_failed", {}).get("head") == snap["head"]
+        if not failed:
+            fresh.header.pop("ask_failed", None)
+            fresh.header["ai_head"] = snap["head"]
+        elif again or fresh.header.get("ai_head") != snap["head"]:
+            fresh.header["ask_failed"] = {"head": snap["head"], "lines": failed}  # `ready` names them
+            if again:
+                fresh.header["ai_head"] = snap["head"]
+            else:
+                lines = [*lines, "not every AI reviewer could be asked: run reviewers again"]
+        pr.keep_me(fresh)
+    return lines
+
+
+def cmd_reviewers(args, adapter) -> int:
+    pr = Pr(args.pr, adapter)
+    snap, cl, _ = pr.sync()
+    if snap["state"] != "open":
+        print(f"PR is {snap['state']}: no review to ask for")
+    for line in _ask_reviewers(pr, snap, cl):
+        print(line)
+    return 0
+
+
+def _commit_in_pr(cwd: Path, sha: str, snap: dict) -> str:
+    """The full id of `sha`, which must be a commit of the PR."""
+    if not COMMIT.fullmatch(sha):
+        raise Refused("--fixed takes a commit id")
+    got = base.git("rev-parse", "--verify", "-q", f"{sha}^{{commit}}", cwd=cwd, check=False)
+    full = got.stdout.strip()
+    if got.returncode != 0 or base.git("merge-base", "--is-ancestor", full, snap["head"], cwd=cwd, check=False).returncode:
+        raise Refused(f"{sha[:7]} is not a commit of this PR: push it first, or fetch the PR branch")
+    before = base.git("merge-base", "--is-ancestor", full, f"refs/remotes/origin/{snap['base']}", cwd=cwd, check=False)
+    if before.returncode == 0:
+        raise Refused(f"{sha[:7]} is already on the base branch, not part of this PR")
+    return full
+
+
+def _need_shown(item: dict, comment: dict) -> None:
+    """Refused unless `show` printed this post as it is now: a refreshed list is not a read one."""
+    if item.get("shown") != comment["fp"]:
+        why = "changed since it was read" if item.get("shown") else "read it first"
+        raise Refused(f"{item['id']} {why}: run show {item['id']}")
+
+
+def _read_item(pr: Pr, item_id: str, snap: dict) -> tuple:
+    """(listed item, the post as it is now or None)."""
+    item = item_of(lst.load(pr.path), item_id)
+    if item["id"][0] != "P":
+        raise Refused(f"{item['id']} is a criterion, not a comment")
+    comment = next((c for c in snap["comments"] if c["key"] == item["key"]), None)
+    return item, comment
+
+
+def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
+    done = comment["done"]
+    reopened = item["state"] == "open" and (item.get("again") or item.get("note"))
+    if not done or reopened or done["state"] != wanted:
+        return False
+    return not sha or bool(done["sha"]) and sha.startswith(done["sha"])
+
+
+def _set_item(pr: Pr, item_id: str, **values) -> None:
+    with lst.edit(pr.path) as cl:
+        item_of(cl, item_id).update(values)
+        pr.keep_me(cl)
+
+
+def cmd_reply(args, adapter) -> int:
+    text = args.text.strip()
+    if not text or "<!-- adversary" in text:
+        raise Refused("--text needs words of its own, without our marker")
+    pr = Pr(args.pr, adapter)
+    snap = pr.snapshot()
+    item, comment = _read_item(pr, args.id, snap)
+    if not comment:
+        raise Refused(f"{item['id']} is no longer on the PR")
+    wanted = "fixed" if args.fixed else "answered"
+    sha = _commit_in_pr(pr.cwd, args.fixed, snap) if args.fixed else ""
+    # only a retried resolve posts nothing and so needs no second read
+    if not (_already_posted(item, comment, wanted, sha) and comment["done"]["fp"] == comment["fp"]):
+        _need_shown(item, comment)
+    with lst.edit(pr.path) as cl:
+        pr.merge(cl, snap)
+    now = cl.get(item["id"])
+    if now.get("again") and not item.get("again"):  # someone reopened it since it was read
+        raise Refused(f"{item['id']} was reopened on the host: run show {item['id']}")
+    if _already_posted(item, comment, wanted, sha):
+        print(f"{item['id']}: already replied")
+    else:
+        body = f"Fixed in {sha[:7]}: {text}" if sha else text
+        url = pr.adapter.reply(pr.n, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
+        print(f"{item['id']}: replied {url}")
+    _set_item(pr, item["id"], state=wanted, sha=sha, note="", again=False)
+    close = comment["resolvable"] and not comment["resolved"] and (wanted == "fixed" or comment["bot"])
+    if not close:
+        return 0
+    try:
+        pr.adapter.resolve(pr.n, comment)
+    except host.HostError as e:
+        raise Refused(f"{item['id']}: replied, but the thread is still open ({e}): run reply again") from None
+    _set_item(pr, item["id"], closed=True)
+    print(f"{item['id']}: thread resolved")
+    return 0
+
+
+def _check_answered(pr: Pr, item_id: str) -> None:
+    """A comment is answered without a reply only when none can be due."""
+    snap = pr.snapshot()
+    _, comment = _read_item(pr, item_id, snap)
+    if not comment or not (comment["resolved"] or comment["bot"] and not comment["resolvable"]):
+        raise Refused(f"{item_id} is due a reply: use reply {item_id} --answered --text")
+    _need_shown(item_of(lst.load(pr.path), item_id), comment)
+
+
+def _mark(item: dict, new: str, note: str, user_said: str) -> None:
+    for key in ("evidence", "again"):
+        item.pop(key, None)
+    if item["id"][0] == "C":
+        item.pop("head", None)  # no commit on an answered criterion: the user's waiver
+        if new == "answered":
+            note = f"waived by the user: {user_said} - {note}"
+    item.update(state=new, note=note)
+
+
+def cmd_mark(args, adapter) -> int:
+    new = "needs me" if args.state == "needs-me" else args.state
+    note = " ".join(visible(args.note).split())
+    said = " ".join(visible(args.user_said or "").split())
+    if not note:
+        raise Refused("--note must say why")
+    pr = Pr(args.pr, adapter)
+    criterion = item_of(lst.load(pr.path), args.id)["id"][0] == "C"
+    if new == "answered" and criterion and not said:
+        raise Refused("only the user can waive a criterion: --user-said with their words")
+    if new == "answered" and not criterion:
+        _check_answered(pr, args.id)
+    with lst.edit(pr.path) as cl:
+        item = item_of(cl, args.id)
+        _mark(item, new, note, said)
+    print(f"{item['id']} {new}")
+    return 0
+
+
+# ---- push -------------------------------------------------------------------------------------------------------
+
+def _scrub(text: str) -> str:
+    """The last line git said, without any credentials in a URL."""
+    lines = [x for x in text.strip().split("\n") if x and not x.startswith("hint:")]
+    return lst.clean(re.sub(r"//[^/\s]*@", "//", lines[-1] if lines else "no message"), 200)
+
+
+def _push_remote(cwd: Path, branch: str) -> str:
+    """Where a plain `git push` of this branch would go."""
+    for key in (f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote"):
+        value = base.git("config", key, cwd=cwd, check=False).stdout.strip()
+        if value not in ("", "."):
+            return value
+    return "origin"
+
+
+def ssh_hostname(name: str, run=subprocess.run) -> str:
+    """The host ssh would connect to for `name`, read from its own settings without connecting; "" when unknown."""
+    if name.startswith("-"):
+        return ""
+    try:
+        got = run(["ssh", "-G", "--", name], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                  timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    lines = got.stdout.split("\n") if got.returncode == 0 else []
+    return next((x.split()[1].lower() for x in lines if x.startswith("hostname ")), "")
+
+
+def _on_server(url: str, server: str) -> bool:
+    """Whether a push to this URL reaches `server`: by its name, a known other name, or an ssh alias of it."""
+    def known(name: str) -> bool:
+        return host.ALIASES.get(name, name) == server or (server == "github.com" and name == "ssh.github.com")
+
+    name = host.split_url(url)[0]
+    if known(name):
+        return True
+    ssh = "://" not in url or url.startswith(("ssh://", "git+ssh://"))
+    return bool(name) and ssh and known(ssh_hostname(name))
+
+
+def _repo_of(cwd: Path, remote: str, server: str) -> str:
+    """owner/name on `server` that a push to this remote name or URL writes, lower case; "" when it cannot be told,
+    when it is on another server, or when its push URLs name more than one."""
+    urls = [remote]
+    if "://" not in remote and not host.SCP.fullmatch(remote):
+        urls = base.git("remote", "get-url", "--push", "--all", "--", remote, cwd=cwd, check=False).stdout.split("\n")
+    repos = {host.split_url(u)[1].strip("/").removesuffix(".git").lower() if _on_server(u, server) else ""
+             for u in urls if u}
+    return repos.pop() if len(repos) == 1 else ""
+
+
+def _check_destination(cwd: Path, remote: str, snap: dict, server: str) -> None:
+    """A push goes only to the repository that holds the PR's branch: not the base of a fork's PR, not a mirror."""
+    wanted, got = snap.get("head_repo", ""), _repo_of(cwd, remote, server)
+    if not wanted:
+        raise Refused("the repository holding the PR's branch cannot be told: nothing is pushed")
+    if got != wanted.lower():
+        raise Refused(f"{_scrub(remote)} is not {lst.clean(wanted, 100)} on {lst.clean(server, 100)}, which holds the "
+                      f"PR's branch: set a remote for it as branch.{lst.clean(current_branch(cwd), 80)}.pushRemote")
+
+
+def _push_ref(cwd: Path, snap: dict, server: str) -> tuple:
+    """(remote, refspec) for a plain push of HEAD to the PR branch, or a refusal."""
+    if snap["state"] != "open":
+        raise Refused(f"PR is {snap['state']}: nothing is pushed")
+    branch, target = current_branch(cwd), snap["branch"]
+    tracked = base.git("config", f"branch.{branch}.merge", cwd=cwd, check=False).stdout.strip() if branch else ""
+    if not branch or (branch != target and tracked != f"refs/heads/{target}"):
+        raise Refused(f"this checkout is not on the PR branch {lst.clean(target, 80)}")
+    if base.git("status", "--porcelain", "--", ".", f":(exclude){state.DIR_NAME}", cwd=cwd).stdout.strip():
+        raise Refused("the working tree has uncommitted changes")
+    if base.git("merge-base", "--is-ancestor", snap["head"], "HEAD", cwd=cwd, check=False).returncode != 0:
+        raise Refused("HEAD does not contain the PR's newest commit: fetch and merge it first")
+    remote = _push_remote(cwd, branch)
+    if remote.startswith("-") or target.startswith("-"):
+        raise Refused("a remote or branch name starting with - is not pushed")
+    if base.git("check-ref-format", f"refs/heads/{target}", cwd=cwd, check=False).returncode != 0:
+        raise Refused("the PR branch name is not a valid ref")
+    _check_destination(cwd, remote, snap, server)
+    return remote, f"HEAD:refs/heads/{target}"
+
+
+def _after_push(pr: Pr, tip: str) -> None:
+    snap, cl, _ = pr.sync()
+    for _ in range(HEAD_TRIES - 1):
+        if snap["head"] == tip:
+            break
+        time.sleep(2)
+        snap, cl, _ = pr.sync()
+    if snap["head"] != tip:
+        print("the PR does not show the pushed commit yet: check the remote, then run reviewers")
+        return
+    for line in _ask_reviewers(pr, snap, cl):
+        print(line)
+
+
+def cmd_push(args, adapter) -> int:
+    pr = Pr(args.pr, adapter)
+    if args.consent:
+        with lst.edit(pr.path) as cl:
+            cl.header["consent"] = True
+    if lst.load(pr.path).header.get("consent") is not True:
+        raise Refused("no consent to push this PR yet: ask the user, then push --consent")
+    snap = pr.snapshot()
+    remote, refspec = _push_ref(pr.cwd, snap, pr.target["server"])
+    tip = base.git("rev-parse", "HEAD", cwd=pr.cwd).stdout.strip()
+    if tip == snap["head"]:
+        print("nothing to push")
+        return 0
+    # configuration must not add to what is pushed: the PR branch and nothing else
+    got = base.git("push", "--no-follow-tags", "--no-recurse-submodules", "--", remote, refspec, cwd=pr.cwd, check=False)
+    if got.returncode != 0:
+        raise Refused(f"git push failed: {_scrub(got.stderr)}")
+    print(f"pushed {tip[:7]} to {lst.clean(snap['branch'], 80)}")
+    _after_push(pr, tip)
+    return 0
