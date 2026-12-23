@@ -42,6 +42,7 @@ NO_MERGEABLE = "GitHub has not worked out yet whether there are merge conflicts"
 WORST = ("fail", "pending", "pass")
 DRAFT = "the PR is a draft"
 BEHIND = "the branch is behind its base and must be updated"
+UNRESOLVED = "GitHub blocks the merge: a conversation is still unresolved"
 BLOCKED = ("GitHub blocks the merge and does not say why: a required check may not have reported, "
            "or a branch rule is not met")
 
@@ -129,6 +130,12 @@ class GitHub:
             cursor = conn["pageInfo"]["endCursor"]
 
     def snapshot(self, n: int) -> dict:
+        try:
+            return self._snapshot(n)
+        except (KeyError, IndexError, TypeError, AttributeError):
+            raise host.HostError("github: an answer did not have the expected shape") from None
+
+    def _snapshot(self, n: int) -> dict:
         me, pr = self._base(n)
         gaps: list = []
         reviews = [r for r in self._all(REVIEWS, n, lambda p: p["reviews"]) if r["state"] != "PENDING"]
@@ -146,12 +153,15 @@ class GitHub:
             gaps.append(NO_MERGEABLE)
         decision = (pr["reviewDecision"] or _decision(reviews)).lower()
         checks = self._checks(n, pr["headRefOid"], gaps)
-        explained = (unresolved or pr["isDraft"] or decision in ("review_required", "changes_requested")
+        # what `ready` blocks on by itself; an answered thread stays unresolved and is not one of these
+        explained = (pr["isDraft"] or decision in ("review_required", "changes_requested")
                      or any(c["state"] != "pass" for c in checks))
-        if pr["state"] == "OPEN" and pr.get("mergeStateStatus") == "BLOCKED" and not explained:
+        held = pr.get("mergeStateStatus") == "BLOCKED" and not explained
+        if pr["state"] == "OPEN" and held and not unresolved:
             gaps.append(BLOCKED)
-        behind = pr.get("mergeStateStatus") == "BEHIND"
-        blocked = [why for why, holds in ((DRAFT, pr["isDraft"]), (BEHIND, behind)) if holds and pr["state"] == "OPEN"]
+        reasons = ((DRAFT, pr["isDraft"]), (BEHIND, pr.get("mergeStateStatus") == "BEHIND"),
+                   (UNRESOLVED, held and unresolved))
+        blocked = [why for why, holds in reasons if holds and pr["state"] == "OPEN"]
         asked = [q["requestedReviewer"] or {} for q in pr["reviewRequests"]["nodes"]]
         return {"host": self.name, "repo": self.repo, "pr": n, "url": pr["url"], "state": STATE[pr["state"]],
                 "title": pr["title"], "head": pr["headRefOid"], "branch": pr["headRefName"], "base": pr["baseRefName"],

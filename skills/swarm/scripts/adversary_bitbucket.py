@@ -190,7 +190,7 @@ class Bitbucket:
             return short
 
     def _threads(self, n: int, me: str, pr_url: str) -> tuple[list, list]:
-        """(threads with a post of someone else, our own marked posts that stand alone)."""
+        """(threads with a post of someone else, our own marked posts of the threads we started)."""
         rows = {c["id"]: c for c in self._all(self._pulls(f"/{n}/comments?pagelen=100"))}
         groups: dict = {}
         for c in sorted(rows.values(), key=lambda c: (c["created_on"], c["id"])):
@@ -207,7 +207,8 @@ class Bitbucket:
                                 bool(root.get("resolution")), True)
             if item:
                 out.append(item)
-            else:
+            # a thread we started stands alone even once someone replies to it: what it answered stays answered
+            if _message(root, me)["mark"]:
                 own += [m for m in posts if m["mark"]]
         return out, own
 

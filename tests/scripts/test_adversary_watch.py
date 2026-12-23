@@ -5,6 +5,8 @@ import copy
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -89,7 +91,7 @@ def test_merged_and_closed_end_it():
 
 def test_five_failures_are_said_and_it_goes_on():
     run = Run(synced(snapshot()), host.HostError("gh said no"), limit=100000)
-    assert run.lines == ["cannot read the PR (5 tries): gh said no"] and run.result == "timeout"
+    assert run.lines == ["cannot read the PR (5 tries): gh said no"] and run.result == "error"
     first = Run(synced(snapshot()), OSError("down"), limit=None, first=True)
     assert first.result == "error"
 
@@ -177,3 +179,16 @@ def test_a_review_with_nothing_else_is_an_event():
     after = snapshot(reviews=[mine, {"author": "ann", "head": HEAD, "at": "t2"}])
     assert Run(before, after, first=True).lines == ["new review from @ann"]
     assert Run(synced(after), after, first=True).lines == []
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("rerun", ["pending", "pass"])
+def test_a_rerun_that_fails_again_is_said_although_the_list_has_the_failure(rerun, first):
+    failed, again = snapshot(checks=[("test", "fail")]), snapshot(checks=[("test", rerun)])
+    lines = Run(synced(failed), failed, again, failed, first=first).lines
+    assert [x for x in lines if "failed" in x] == ([] if first and rerun == "pass" else ["check failed: test"])
+
+
+def test_an_outage_that_outlasts_the_limit_is_said():
+    run = Run(synced(snapshot()), host.HostError("gh said no"), limit=540, first=True)
+    assert (run.result, run.lines) == ("error", ["cannot read the PR (3 tries): gh said no"])

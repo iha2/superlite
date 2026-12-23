@@ -162,3 +162,13 @@ def test_bom_bad_bytes_and_prose(tmp_path):
 def test_task_bodies_below_global_constraints_are_not_constraints(tmp_path):
     plan = "**Goal:** g\n\n## Global constraints\n\n- stdlib only\n\n### T1 engine\n**Owns:** a.py\n\n- write the test\n"
     assert read_items(tmp_path, plan) == ["Goal: g", "Constraint: stdlib only", "T1 engine: owns a.py"]
+
+
+def test_a_comment_opened_after_text_hides_what_follows(tmp_path):
+    text = "## Requirements\n\n- real <!--\n- hidden\n-->\n- shown `<!--` here\n- also shown\n"
+    assert read_items(tmp_path, text) == ["real", "shown `<!--` here", "also shown"]
+
+
+def test_a_comment_mark_that_never_closes_is_text(tmp_path):
+    text = "## Requirements\n\n- strip every <!-- mark\n- and this stays\n"
+    assert read_items(tmp_path, text) == ["strip every <!-- mark", "and this stays"]

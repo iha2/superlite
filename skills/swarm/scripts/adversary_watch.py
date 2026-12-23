@@ -29,11 +29,13 @@ def _comment_events(cl: lst.Checklist, after: lst.Checklist) -> list:
     return out
 
 
-def _check_events(cl: lst.Checklist, snap: dict, awaited: bool) -> list:
+def _check_events(cl: lst.Checklist, snap: dict, awaited: bool, seen: dict) -> list:
     head = snap["head"]
     was = cl.header.get("checks", {}) if head == cl.header.get("head") else {}
-    out = [(f"{head} fail {c['name']}", f"check failed: {lst.clean(c['name'], 80)}")
-           for c in snap["checks"] if c["state"] == "fail" and was.get(c["name"]) != "fail"]
+    # a saved failure seen running or passing since is a rerun: its next failure is news
+    seen.update({(head, c["name"]): True for c in snap["checks"] if c["state"] != "fail"})
+    out = [(f"{head} fail {c['name']}", f"check failed: {lst.clean(c['name'], 80)}") for c in snap["checks"]
+           if c["state"] == "fail" and (was.get(c["name"]) != "fail" or (head, c["name"]) in seen)]
     green = bool(snap["checks"]) and all(c["state"] == "pass" for c in snap["checks"]) and not awaited
     # news unless the list already saw these same checks all passing
     news = not was or any(s != "pass" for s in was.values()) or any(c["name"] not in was for c in snap["checks"])
@@ -61,8 +63,8 @@ def _late_reviews(cl: lst.Checklist, after: lst.Checklist, snap: dict, now: floa
 
 
 def events(cl: lst.Checklist, snap: dict, now: float, seen: dict) -> list:
-    """[(key, line)]: what the snapshot and the clock have that the checklist does not. `seen` is this run's memory of
-    when it first saw each head the list has not synced."""
+    """[(key, line)]: what the snapshot and the clock have that the checklist does not. `seen` is this run's memory: when it
+    first saw each head the list has not synced, and which checks it saw not failing."""
     if snap["state"] != "open":
         return [(snap["state"], f"PR {snap['state']}")]
     head = snap["head"]
@@ -74,7 +76,7 @@ def events(cl: lst.Checklist, snap: dict, now: float, seen: dict) -> list:
     out = [(head, f"new commit {head[:7]}")] if head != cl.header.get("head") else []
     out += _comment_events(cl, after)
     out += _review_events(cl, snap)
-    out += _check_events(cl, snap, bool(missing) and now < end)
+    out += _check_events(cl, snap, bool(missing) and now < end, seen)
     if missing and now >= end and cl.header.get("synced_at", 0) < end:
         out.append((f"{head} unstarted", f"checks that did not start: {len(missing)}"))
     if snap["decision"] != cl.header.get("decision"):
@@ -94,6 +96,7 @@ def watch(read, load, say, every: float, limit: float, first: bool, clock=time.m
     """Poll until the PR closes, `limit` seconds pass (None: no limit) or, with `first`, something happens.
     Returns a key of EXIT."""
     end, told, seen, fails = None if limit is None else clock() + limit, set(), {}, 0
+    why = ""
     while True:
         try:
             found = events(load(), read(), now(), seen)
@@ -102,9 +105,9 @@ def watch(read, load, say, every: float, limit: float, first: bool, clock=time.m
             fails = 0
             told &= {k for k, _ in found}  # a sync absorbed the rest: it is news if it happens again
         except (host.HostError, OSError, ValueError, LookupError) as e:
-            found, fails = [], fails + 1
+            found, fails, why = [], fails + 1, _why(e)
             if fails == TRIES:
-                say(f"cannot read the PR ({TRIES} tries): {_why(e)}")
+                say(f"cannot read the PR ({TRIES} tries): {why}")
         fresh = [(k, line) for k, line in found if k not in told]
         for key, line in fresh:
             told.add(key)
@@ -115,5 +118,9 @@ def watch(read, load, say, every: float, limit: float, first: bool, clock=time.m
             return "event" if fresh else "error"
         pause = min(every * 2 ** min(fails, 4), 900)
         if end is not None and clock() + pause > end:
-            return "timeout"
+            if not fails:
+                return "timeout"
+            if fails < TRIES:  # the limit ends during an outage: silence would read as "nothing happened"
+                say(f"cannot read the PR ({fails} tries): {why}")
+            return "error"
         sleep(pause)

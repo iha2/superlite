@@ -593,3 +593,81 @@ def test_ssh_hostname_asks_ssh_without_connecting():
     assert calls == [(["ssh", "-G", "--", "github-work"], 10)]
     assert SSH_HOSTNAME("-oProxyCommand=x", run=ssh) == "" and len(calls) == 1
     assert SSH_HOSTNAME("github-work", run=missing) == ""
+
+
+def test_push_from_a_subfolder_sees_changes_elsewhere(run, repo, fake, monkeypatch):
+    (repo / "sub").mkdir()
+    commit(repo, "sub/inner")
+    before = fake.head()
+    (repo / "one").write_text("dirty")
+    monkeypatch.chdir(repo / "sub")
+    code, out = run("push", "--consent")
+    assert code == 2 and "uncommitted" in out and fake.head() == before
+    git("checkout", "-q", "../one", cwd=repo / "sub")
+    (repo / ".superlite").mkdir(exist_ok=True)
+    (repo / ".superlite" / "note").write_text("ours")
+    assert run("push")[0] == 0 and fake.head() != before
+
+
+def test_reply_fixed_needs_the_base_branch_to_compare_with(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    git("update-ref", "-d", "refs/remotes/origin/main", cwd=repo)
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "git fetch origin main" in out and fake.replies == []
+
+
+def test_reply_fixed_compares_with_the_remote_of_the_pr_repo(run, repo, fake):
+    git("remote", "set-url", "origin", "git@github.com:me/r.git", cwd=repo)  # a fork's clone
+    git("remote", "add", "upstream", "git@github.com:o/r.git", cwd=repo)
+    fake.add()
+    run("show", "--open")
+    git("update-ref", "refs/remotes/upstream/main", fake.head(), cwd=repo)  # the PR's base already holds it
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "already on the base branch" in out and fake.replies == []
+
+
+@pytest.mark.parametrize("during", ["reply", "resolve"])
+def test_a_message_synced_while_replying_stays_open(run, repo, fake, monkeypatch, during):
+    fake.add()
+    run("show", "--open")
+    real = getattr(fake, during)
+
+    def then_someone_answers(*args):
+        got = real(*args)
+        fake.threads["thread:1"]["messages"].append(host.message("ann", "still broken", "2026-01-03T00:00:00Z"))
+        assert adversary.main(["sync", "--pr", "9"], adapter=fake) == 0
+        return got
+    monkeypatch.setattr(fake, during, then_someone_answers)
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "changed" in out and listed(repo).get("P1")["state"] == "open"
+    assert fake.resolved == ([] if during == "reply" else ["thread:1"])
+
+
+def test_sync_after_a_replied_comment_is_marked_open(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--answered", "--text", "breaks C1")
+    assert run("mark", "P1", "open", "--note", "look again")[0] == 0
+    code, out = run("sync")
+    assert code == 0 and listed(repo).get("P1")["state"] == "open"
+
+
+@pytest.mark.parametrize("rewrite", ["insteadOf", "pushInsteadOf"])
+def test_push_refused_when_git_rewrites_the_url_to_another_server(run, repo, fake, rewrite):
+    before = fake.head()
+    commit(repo, "two")
+    git("config", "branch.feat.pushRemote", "git@github.com:o/r.git", cwd=repo)
+    git("config", f"url.git@gitlab.com:.{rewrite}", "git@github.com:", cwd=repo)
+    code, out = run("push", "--consent")
+    assert code == 2 and "o/r on github.com" in out and fake.head() == before
+
+
+@pytest.mark.parametrize("url, key, prefix", [("gh:o/r.git", "insteadOf", "gh:"),
+                                              ("https://github.com/o/r.git", "pushInsteadOf", "https://github.com/")])
+def test_push_to_a_url_that_git_rewrites_to_the_pr_repo(run, repo, fake, url, key, prefix):
+    tip = commit(repo, "two")
+    git("config", "branch.feat.pushRemote", url, cwd=repo)
+    git("config", f"url.git@github.com:.{key}", prefix, cwd=repo)
+    run("push", "--consent")
+    assert fake.head() == tip

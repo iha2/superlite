@@ -150,7 +150,16 @@ def cmd_reviewers(args, adapter) -> int:
     return 0
 
 
-def _commit_in_pr(cwd: Path, sha: str, snap: dict) -> str:
+def _base_remote(cwd: Path, snap: dict, server: str) -> str:
+    """The remote that serves the PR's base repository; origin when none can be told to."""
+    for name in base.git("remote", cwd=cwd, check=False).stdout.split():
+        url = base.git("remote", "get-url", "--", name, cwd=cwd, check=False).stdout.strip()
+        if _on_server(url, server) and _repo_path(url) == snap["repo"].lower():
+            return name
+    return "origin"
+
+
+def _commit_in_pr(cwd: Path, sha: str, snap: dict, server: str) -> str:
     """The full id of `sha`, which must be a commit of the PR."""
     if not COMMIT.fullmatch(sha):
         raise Refused("--fixed takes a commit id")
@@ -158,9 +167,12 @@ def _commit_in_pr(cwd: Path, sha: str, snap: dict) -> str:
     full = got.stdout.strip()
     if got.returncode != 0 or base.git("merge-base", "--is-ancestor", full, snap["head"], cwd=cwd, check=False).returncode:
         raise Refused(f"{sha[:7]} is not a commit of this PR: push it first, or fetch the PR branch")
-    before = base.git("merge-base", "--is-ancestor", full, f"refs/remotes/origin/{snap['base']}", cwd=cwd, check=False)
+    remote = _base_remote(cwd, snap, server)
+    before = base.git("merge-base", "--is-ancestor", full, f"refs/remotes/{remote}/{snap['base']}", cwd=cwd, check=False)
     if before.returncode == 0:
         raise Refused(f"{sha[:7]} is already on the base branch, not part of this PR")
+    if before.returncode != 1:  # 1 is "not an ancestor"; anything else compared nothing
+        raise Refused(f"the base branch is not here to compare with: run git fetch {remote} {lst.clean(snap['base'], 80)}")
     return full
 
 
@@ -188,10 +200,15 @@ def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
     return not sha or bool(done["sha"]) and sha.startswith(done["sha"])
 
 
-def _set_item(pr: Pr, item_id: str, **values) -> None:
+def _set_item(pr: Pr, item_id: str, fp: str, **values) -> bool:
+    """Update a comment only while it is still the one replied to: another session may have synced a newer message."""
     with lst.edit(pr.path) as cl:
-        item_of(cl, item_id).update(values)
+        item = item_of(cl, item_id)
+        same = item["fp"] == fp
+        if same:
+            item.update(values)
         pr.keep_me(cl)
+    return same
 
 
 def cmd_reply(args, adapter) -> int:
@@ -204,7 +221,7 @@ def cmd_reply(args, adapter) -> int:
     if not comment:
         raise Refused(f"{item['id']} is no longer on the PR")
     wanted = "fixed" if args.fixed else "answered"
-    sha = _commit_in_pr(pr.cwd, args.fixed, snap) if args.fixed else ""
+    sha = _commit_in_pr(pr.cwd, args.fixed, snap, pr.target["server"]) if args.fixed else ""
     # only a retried resolve posts nothing and so needs no second read
     if not (_already_posted(item, comment, wanted, sha) and comment["done"]["fp"] == comment["fp"]):
         _need_shown(item, comment)
@@ -219,7 +236,9 @@ def cmd_reply(args, adapter) -> int:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
         url = pr.adapter.reply(pr.n, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
         print(f"{item['id']}: replied {url}")
-    _set_item(pr, item["id"], state=wanted, sha=sha, note="", again=False)
+    moved = f"{item['id']}: replied, but the comment changed meanwhile and stays open: run show {item['id']}"
+    if not _set_item(pr, item["id"], comment["fp"], state=wanted, sha=sha, note="", again=False):
+        raise Refused(moved)
     close = comment["resolvable"] and not comment["resolved"] and (wanted == "fixed" or comment["bot"])
     if not close:
         return 0
@@ -227,7 +246,8 @@ def cmd_reply(args, adapter) -> int:
         pr.adapter.resolve(pr.n, comment)
     except host.HostError as e:
         raise Refused(f"{item['id']}: replied, but the thread is still open ({e}): run reply again") from None
-    _set_item(pr, item["id"], closed=True)
+    if not _set_item(pr, item["id"], comment["fp"], closed=True):
+        raise Refused(f"{moved} (its thread was already resolved)")
     print(f"{item['id']}: thread resolved")
     return 0
 
@@ -315,12 +335,24 @@ def _on_server(url: str, server: str) -> bool:
 def _repo_of(cwd: Path, remote: str, server: str) -> str:
     """owner/name on `server` that a push to this remote name or URL writes, lower case; "" when it cannot be told,
     when it is on another server, or when its push URLs name more than one."""
-    urls = [remote]
-    if "://" not in remote and not host.SCP.fullmatch(remote):
-        urls = base.git("remote", "get-url", "--push", "--all", "--", remote, cwd=cwd, check=False).stdout.split("\n")
-    repos = {host.split_url(u)[1].strip("/").removesuffix(".git").lower() if _on_server(u, server) else ""
-             for u in urls if u}
+    repos = {_repo_path(u) if _on_server(u, server) else "" for u in _push_urls(cwd, remote)}
     return repos.pop() if len(repos) == 1 else ""
+
+
+def _repo_path(url: str) -> str:
+    return host.split_url(url)[1].strip("/").removesuffix(".git").lower()
+
+
+def _push_urls(cwd: Path, remote: str) -> list:
+    """Where `git push <remote>` really goes, after url.*.insteadOf and pushInsteadOf, for a name or a URL."""
+    # `remote show -n` takes a URL too and asks nobody; `remote get-url` takes only a configured name
+    try:
+        got = subprocess.run(["git", "remote", "show", "-n", "--", remote], cwd=cwd, capture_output=True, text=True,
+                             errors="replace", env={**os.environ, "LC_ALL": "C"}, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    label = "  Push  URL: "
+    return [x[len(label):] for x in got.stdout.split("\n") if got.returncode == 0 and x.startswith(label)]
 
 
 def _check_destination(cwd: Path, remote: str, snap: dict, server: str) -> None:
@@ -341,7 +373,7 @@ def _push_ref(cwd: Path, snap: dict, server: str) -> tuple:
     tracked = base.git("config", f"branch.{branch}.merge", cwd=cwd, check=False).stdout.strip() if branch else ""
     if not branch or (branch != target and tracked != f"refs/heads/{target}"):
         raise Refused(f"this checkout is not on the PR branch {lst.clean(target, 80)}")
-    if base.git("status", "--porcelain", "--", ".", f":(exclude){state.DIR_NAME}", cwd=cwd).stdout.strip():
+    if base.git("status", "--porcelain", "--", ":/", f":(top,exclude){state.DIR_NAME}", cwd=cwd).stdout.strip():
         raise Refused("the working tree has uncommitted changes")
     if base.git("merge-base", "--is-ancestor", snap["head"], "HEAD", cwd=cwd, check=False).returncode != 0:
         raise Refused("HEAD does not contain the PR's newest commit: fetch and merge it first")

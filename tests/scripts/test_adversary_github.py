@@ -412,3 +412,31 @@ def test_a_bot_reply_in_a_thread_is_a_reply_only_review():
     thread = fake.add_thread("use a constant", author=COPILOT, bot=True)
     fake.add_reply(thread["id"], "thanks", author=COPILOT, bot=True)
     assert [r["reply_only"] for r in a.snapshot(9)["reviews"]] == [True]
+
+
+@pytest.mark.parametrize("broken", [{"commits": {"nodes": []}}, {"other": 1}, {"commits": None}])
+def test_an_answer_of_another_shape_is_a_host_error(broken):
+    fake, a = make()
+    real = fake._read
+    fake._read = lambda q, c: broken if "statusCheckRollup" in q else real(q, c)
+    with pytest.raises(host.HostError, match="expected shape"):
+        a.snapshot(9)
+
+
+OPEN_TALK = "GitHub blocks the merge: a conversation is still unresolved"
+
+
+@pytest.mark.parametrize("why, want", [
+    (lambda f: None, [OPEN_TALK]),
+    (lambda f: f.set_check("one", "FAILURE"), []),
+    (lambda f: f.pr.update(reviewDecision="REVIEW_REQUIRED"), []),
+    (lambda f: f.pr.update(isDraft=True), ["the PR is a draft"]),
+    (lambda f: f.pr.update(mergeStateStatus="CLEAN"), []),
+    (lambda f: f.pr.update(state="CLOSED"), []),
+])
+def test_an_unresolved_thread_that_alone_explains_a_block_is_named(why, want):
+    fake, a = blocked()
+    fake.add_thread("I disagree")
+    why(fake)
+    snap = a.snapshot(9)
+    assert (snap["blocked"], snap["gaps"]) == (want, [])

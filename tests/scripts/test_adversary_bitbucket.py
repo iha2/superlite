@@ -276,3 +276,26 @@ def test_head_repo_and_draft(fake):
     fake.source_repo, fake.state = None, "MERGED"
     snap = adapter.snapshot(7)
     assert (snap["head_repo"], snap["blocked"]) == ("", [])
+
+
+def test_a_reply_to_our_standalone_answer_keeps_the_task_done(fake):
+    tid = fake.add_task("add docs")
+    adapter = make(fake)
+    task = by_key(adapter.snapshot(7))[f"task:{tid}"]
+    adapter.reply(7, task, "Added\n\n" + host.marker("answered", task["key"], task["fp"]))
+    answer = fake.comments[-1]["id"]
+    asked = fake.add_comment("and the changelog?", parent=answer)
+    snap = by_key(adapter.snapshot(7))
+    assert snap[task["key"]]["done"]["state"] == "answered"
+    thread = snap[f"thread:{answer}"]
+    assert (thread["body"], thread["done"], thread["resolved"]) == ("and the changelog?", None, False)
+    assert fake.comment(asked)["content"]["raw"] == thread["messages"][-1]["body"]
+
+
+def test_our_marker_inside_someone_elses_thread_answers_no_task(fake):
+    tid = fake.add_task("add docs")
+    adapter = make(fake)
+    task = by_key(adapter.snapshot(7))[f"task:{tid}"]
+    root = fake.add_comment("unrelated")
+    fake.add_comment("Added\n\n" + host.marker("answered", task["key"], task["fp"]), dict(fake.me), root)
+    assert by_key(adapter.snapshot(7))[task["key"]]["done"] is None

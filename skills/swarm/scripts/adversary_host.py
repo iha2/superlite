@@ -1,10 +1,11 @@
 """What every PR host adapter returns: one normalised snapshot, and the marker that names our own posts. Stdlib only.
 
-A snapshot is a dict: host, repo, pr, url, state (open|merged|closed), title, head, branch, base, conflict (True|False|None
-when the host does not say), decision (approved|changes_requested|review_required|none), pending_ai (names), checks
-[{name, state: pass|fail|pending, url}], comments [comment()], reviews [{author, head, at, bot}], gaps (what could not be
-read), head_repo (owner/name holding the PR branch, "" when gone or unreadable), blocked (why the host would not merge it
-now, [] when nothing).
+A snapshot is a dict: host, repo, pr, url, state (open|merged|closed), title, head, branch, base, me (our name as
+posts give it, "" when unknown), conflict (True|False|None when the host does not say), decision
+(approved|changes_requested|review_required|none), pending_ai (names), checks [{name, state: pass|fail|pending, url}],
+comments [comment()], reviews [{author, head, at, bot, reply_only (GitHub only: the wrapper of a thread reply)}], gaps
+(what could not be read), head_repo (owner/name holding the PR branch, "" when gone or unreadable), blocked (why the
+host would not merge it now, [] when nothing).
 """
 from __future__ import annotations
 

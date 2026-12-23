@@ -104,7 +104,7 @@ e.g. adversary_contract.items(Path("prose.md"), root) -> []
 e.g. adversary_github.GitHub("o/r", run=fake) -> adapter whose snapshot(9)["comments"] holds the fake PR's threads
 e.g. adversary_github.locate(cwd, 9) -> "https://github.com/o/r/pull/9"
 **Review Focus:** `test_pages_every_connection`; `test_latest_run_of_a_check_wins`; `test_head_moved_is_a_gap`; `test_long_thread_is_a_gap`; `test_reply_body_goes_by_stdin`; `test_ask_copilot_false_when_not_confirmed`; `test_ghes_never_asks_copilot`; `test_gh_missing_and_timeout_are_host_errors`; `test_seen_ai_returns_bots_only`
-**Notes:** .superlite/briefs/notes.md, section T4: read it first, it is binding.
+**Notes:** docs/plans/2026-12-23-adversary-native.notes.md, section T4: read it first, it is binding.
 **Steps:** 1 fake and failing tests, 2 port, 3 add writes, 4 run: PASS
 
 ### T5 Bitbucket Cloud adapter · Complexity 6 · Est. context 38k
@@ -118,7 +118,7 @@ e.g. adversary_github.locate(cwd, 9) -> "https://github.com/o/r/pull/9"
 e.g. adversary_bitbucket.Bitbucket("ws/r", {"BITBUCKET_TOKEN": "t"}, api=fake.url) -> adapter whose snapshot(7)["comments"] holds the fake PR's threads
 e.g. adversary_bitbucket.Bitbucket.find("feat/a") -> 7
 **Review Focus:** `test_no_token_says_which_variable`; `test_basic_with_email_bearer_without`; `test_token_not_sent_to_another_host`: a `next` link or redirect to another origin is refused; `test_token_never_in_errors`; `test_threads_from_parent_ids`; `test_deleted_and_pending_comments_skipped`; `test_tasks_are_comments_and_resolve`; `test_states_and_statuses`; `test_decision_from_participants`; `test_unknown_me_trusts_no_marker`; `test_resolve_409_already_resolved_is_ok`; `test_branch_name_is_quoted_in_q`
-**Notes:** .superlite/briefs/notes.md, section T5: read it first, it is binding.
+**Notes:** docs/plans/2026-12-23-adversary-native.notes.md, section T5: read it first, it is binding.
 **Steps:** 1 fake and failing tests, 2 implement, 3 run: PASS
 
 ### T6 AI reviewers · Complexity 4 · Est. context 24k
@@ -147,7 +147,7 @@ e.g. adversary_reviewers.is_trigger("@coderabbitai review") -> True
 **Produces:** adversary_watch.watch(read, load, say, every: float, limit: float, first: bool, clock=time.monotonic, sleep=time.sleep, now=time.time) -> str
 e.g. adversary_watch.watch(read, load, say, 60, None, True) -> "event"
 **Review Focus:** `test_restart_repeats_unsynced_and_not_synced`; `test_each_event_said_once_per_run`; `test_no_comment_text_in_lines`; `test_new_commit_check_failure_green_decision_conflict`; `test_merged_and_closed_end_it`; `test_five_failures_are_said_and_it_goes_on`; `test_recovery_is_said`; `test_limit_ends_with_timeout`; `test_late_ai_review_is_said_once`
-**Notes:** .superlite/briefs/notes.md, section T7: read it first, it is binding.
+**Notes:** docs/plans/2026-12-23-adversary-native.notes.md, section T7: read it first, it is binding.
 **Steps:** 1 failing tests, 2 port and extend, 3 run: PASS
 
 ### T8 the CLI · Complexity 6 · Est. context 44k
@@ -161,7 +161,7 @@ e.g. adversary_watch.watch(read, load, say, 60, None, True) -> "event"
 **Produces:** adversary.main(argv: list = None, adapter=None) -> int
 e.g. adversary.main(["ready", "--pr", "9"], adapter=fake) -> 1, printing "NOT READY" and one line per blocker
 **Review Focus:** `test_audit_needs_the_current_head_and_evidence`; `test_audit_finding_keeps_its_criterion_open`; `test_criterion_waived_only_with_user_said`; `test_mark_answered_refused_where_a_reply_is_due`; `test_reply_refused_when_the_comment_changed`; `test_reply_twice_posts_once`; `test_reply_fixed_needs_a_commit_in_the_pr`; `test_failed_resolve_is_reported_and_retried`; `test_push_refused_without_consent`; `test_push_is_never_forced_and_asks_reviewers_again`; `test_push_refused_off_the_pr_branch`; `test_status_works_offline`; `test_no_merge_verb`
-**Notes:** .superlite/briefs/notes.md, section T8: read it first, it is binding.
+**Notes:** docs/plans/2026-12-23-adversary-native.notes.md, section T8: read it first, it is binding.
 **Steps:** 1 failing tests with a fake adapter and a temp git repo, 2 implement, 3 run: PASS
 
 ### T9 the checklist survives finish and session switches · Complexity 2 · Est. context 22k
@@ -188,7 +188,7 @@ e.g. adversary.main(["ready", "--pr", "9"], adapter=fake) -> 1, printing "NOT RE
 **Consumes:** adversary.main(argv: list = None, adapter=None) -> int (T8)
 **Produces:** none
 **Review Focus:** `tests/scripts/test_doc_contract.py` passes: every CLI call in the skill parses
-**Notes:** The full text is drafted in `.superlite/briefs/t10-skill.md`: install it, then make every CLI call in it match the real `--help`. Delete test_adversary_bridge.py (the bridge is gone).
+**Notes:** The text shipped as `skills/adversary/SKILL.md`. Make every CLI call in it match the real `--help`. Delete test_adversary_bridge.py (the bridge is gone).
 **Steps:** 1 write, 2 run test_doc_contract.py and test_name_scan.py: PASS
 
 ### T11 docs and retiring the plugin · Complexity 3 · Est. context 30k
@@ -201,7 +201,7 @@ e.g. adversary.main(["ready", "--pr", "9"], adapter=fake) -> 1, printing "NOT RE
 **Consumes:** adversary.main(argv: list = None, adapter=None) -> int (T8)
 **Produces:** none
 **Review Focus:** `test_marketplace_retires_the_plugin`: parsed JSON has no plugin named adversary and `renames` is `{"adversary": null}`
-**Notes:** .superlite/briefs/notes.md, section T11: read it first, it is binding.
+**Notes:** docs/plans/2026-12-23-adversary-native.notes.md, section T11: read it first, it is binding.
 **Steps:** 1 failing test, 2 edit, 3 run it with test_doc_contract.py, test_name_scan.py, test_factory_commands_md.py: PASS
 
 ### T12 end to end on both hosts · Complexity 5 · Est. context 40k

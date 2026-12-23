@@ -2,6 +2,12 @@
 
 Each item is one line, `- [x] P3 fixed: text <!-- {json} -->`. The JSON is the truth; the words before it are its display.
 Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
+
+Header: host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
+had_checks, expected (checks awaited on this head), head_at, synced_at, synced; reviews (keys seen), asked {reviewer:
+{head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract), consent (to push); rows.
+Every item: id, state, text, note. Criterion: head (commit checked), evidence. Comment: key, fp, author, bot, kind,
+path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted).
 """
 from __future__ import annotations
 
@@ -163,7 +169,7 @@ def _update(item: dict, c: dict) -> None:
     item.update(fp=c["fp"], author=clean(c["author"], 40), bot=c["bot"], kind=c["kind"], path=clean(c["path"], 120),
                 line=c["line"], url=c["url"], text=clean(c["body"]), resolvable=c["resolvable"], closed=c["resolved"])
     # a note on an open item says why it is open (`mark ID open`): our earlier reply does not close it again
-    if item["state"] == "open" and c["done"] and not item["again"] and not item.get("note"):
+    if item["state"] == "open" and c["done"] and not item.get("again") and not item.get("note"):
         item.update(state=c["done"]["state"], sha=c["done"]["sha"], note="")
 
 

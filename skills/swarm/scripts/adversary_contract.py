@@ -22,7 +22,7 @@ ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[a-z]?[.)])\s+(?:\[([ xX])\](?:\s+|$))?(.*
 FIELD = re.compile(r"^\*\*[^*]+?(?::\*\*|\*\*:)")
 BOLD_LINE = re.compile(r"^(\*\*|__)[^*_]+\1:?$")
 CN = re.compile(r"^(?:\*\*|__)?C\d+(?:\*\*|__)?\s*[.:)](?:\*\*|__)?\s+(.*)$")
-CODE_OR_COMMENT = re.compile(r"(`+)(?:(?!\1).)+\1|<!--.*?-->")
+CODE_OR_COMMENT = re.compile(r"(`+)(?:(?!\1).)+\1|<!--.*?-->|(?P<opens><!--.*)")
 TASK = r"t\d+\b"  # a plan's task heading, as _name gives it
 PSEUDO = 7  # level of a heading written as a bold or plain line
 
@@ -36,22 +36,32 @@ class Block:
     box: bool = False
 
 
-def _uncomment(line: str, hidden: bool) -> tuple:
-    """(visible text, still inside a comment). Code spans keep what they quote."""
+def _uncomment(line: str, hidden: bool, closes_later: bool) -> tuple:
+    """(visible text, still inside a comment). Code spans keep what they quote. A `<!--` after text that no later
+    line closes is text itself."""
     if hidden:
         if "-->" not in line:
             return "", True
         line = line.split("-->", 1)[1]
-    line = CODE_OR_COMMENT.sub(lambda m: m.group(0) if m.group(1) else "", line)
-    if line.lstrip().startswith("<!--"):
+    if line.lstrip().startswith("<!--") and "-->" not in line:
         return "", True
-    return line, False
+    opened = []
+
+    def drop(m):
+        if m.group(1) or (m["opens"] and not closes_later):
+            return m.group(0)
+        opened.extend([True] if m["opens"] else [])
+        return ""
+    line = CODE_OR_COMMENT.sub(drop, line)
+    return line, bool(opened)
 
 
 def _lines(text: str):
     """The lines a reader sees: no fenced blocks, no HTML comments. A fence yields one blank line."""
     fence, hidden = "", False
-    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    last_close = max((n for n, row in enumerate(rows) if "-->" in row), default=-1)
+    for number, raw in enumerate(rows):
         m = FENCE.match(raw)
         if fence:
             if m and m.group(1).startswith(fence) and not m.group(2).strip():
@@ -61,7 +71,7 @@ def _lines(text: str):
             fence = m.group(1)
             yield ""
             continue
-        line, hidden = _uncomment(raw, hidden)
+        line, hidden = _uncomment(raw, hidden, number < last_close)
         yield line
 
 
