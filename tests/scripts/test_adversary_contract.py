@@ -1,3 +1,4 @@
+import random
 import re
 import sys
 from pathlib import Path
@@ -164,11 +165,102 @@ def test_task_bodies_below_global_constraints_are_not_constraints(tmp_path):
     assert read_items(tmp_path, plan) == ["Goal: g", "Constraint: stdlib only", "T1 engine: owns a.py"]
 
 
-def test_a_comment_opened_after_text_hides_what_follows(tmp_path):
+def test_a_comment_opened_after_text_stops_at_the_next_item(tmp_path):
     text = "## Requirements\n\n- real <!--\n- hidden\n-->\n- shown `<!--` here\n- also shown\n"
-    assert read_items(tmp_path, text) == ["real", "shown `<!--` here", "also shown"]
+    # the next list item ends the block, so the mark is text: a hidden bullet shown, never a criterion lost
+    assert read_items(tmp_path, text) == ["real <!--", "hidden -->", "shown `<!--` here", "also shown"]
 
 
 def test_a_comment_mark_that_never_closes_is_text(tmp_path):
     text = "## Requirements\n\n- strip every <!-- mark\n- and this stays\n"
     assert read_items(tmp_path, text) == ["strip every <!-- mark", "and this stays"]
+
+
+def test_a_comment_opened_after_text_closes_within_its_block(tmp_path):
+    text = "## Requirements\n\n- real <!--\n  hidden `-->` still\n  --> and shown\n- next\n"
+    assert read_items(tmp_path, text) == ["real and shown", "next"]
+
+
+def test_an_arrow_further_down_does_not_close_a_mark_in_a_constraint(tmp_path):
+    plan = ("**Goal:** g\n\n## Global constraints\n\n- strip every <!-- mark\n- second rule\n- third rule\n\n"
+            "```mermaid\nT1 --> T2\n```\n\n### T1 engine\n**Owns:** a.py\n")
+    assert read_items(tmp_path, plan)[1:4] == [
+        "Constraint: strip every <!-- mark", "Constraint: second rule", "Constraint: third rule"]
+
+
+def test_an_arrow_in_prose_does_not_close_a_mark_in_a_ticket(tmp_path):
+    text = "## Requirements\n\n- drop <!-- from titles\n- must not crash\n- keeps order\n\nFlow: a --> b\n"
+    assert read_items(tmp_path, text) == ["drop <!-- from titles", "must not crash", "keeps order"]
+
+
+@pytest.mark.parametrize("after", [
+    "", "\nFlow: a --> b\n", "\n```mermaid\nT1 -->\n```\n", "\n<!-- a note -->\n", "\nsee `-->`\n"])
+def test_a_comment_opening_a_line_and_never_closed_hides_nothing(tmp_path, after):
+    text = "## Requirements\n\n<!-- draft\n\n- must not crash\n- keeps order\n" + after
+    assert read_items(tmp_path, text)[-2:] == ["must not crash", "keeps order"]
+
+
+@pytest.mark.parametrize("close", ["-->", "  --> ", "```\ncode\n```\n-->"])
+def test_a_comment_opening_a_line_hides_across_blocks_until_it_closes(tmp_path, close):
+    text = f"## Requirements\n\n<!--\n\n- hidden\n\n{close}\n- shown\n"
+    assert read_items(tmp_path, text) == ["shown"]
+
+
+def test_an_archived_plan_reads_the_review_file_archived_with_it(tmp_path):
+    live, archive = tmp_path / ".superlite", tmp_path / ".superlite" / "runs" / "20260101-x"
+    archive.mkdir(parents=True)
+    plan = PLAN.replace("**Tech stack:**", "**Review plan:** .superlite/r.md\n**Tech stack:**")
+    write(archive, plan, "plan.md")
+    write(live, "## Acceptance checks\n\n- of a newer run\n", "r.md")
+    with pytest.raises(OSError):  # never the live file
+        adversary_contract.items(archive / "plan.md", tmp_path)
+    write(archive, "## Acceptance checks\n\n- of this run\n", "r.md")
+    assert adversary_contract.items(archive / "plan.md", tmp_path)[-1] == "Acceptance: of this run"
+
+
+@pytest.mark.parametrize("later", ["", "\n```\ncode\n```\n"])
+def test_a_fence_inside_a_comment_means_nothing(tmp_path, later):
+    text = "## Requirements\n\n<!--\n```\nfoo\n-->\n- one\n- two\n" + later
+    assert read_items(tmp_path, text) == ["one", "two"]
+
+
+def test_what_follows_a_comment_stays_in_its_item(tmp_path):
+    text = "## Requirements\n\n  - real <!--\n    hidden\n    --> and logs it\n  - next\n"
+    assert read_items(tmp_path, text) == ["real and logs it", "next"]
+
+
+def _closed(lines):
+    """The line numbers inside a comment that is certainly closed: opened on its own line, closed on its own line,
+    with no other mark between."""
+    hidden = set()
+    for start, line in enumerate(lines):
+        if not line.startswith("<!--"):
+            continue
+        end = next((n for n in range(start + 1, len(lines)) if "<!--" in lines[n] or "-->" in lines[n]), None)
+        if end is not None and lines[end].strip().startswith("-->"):
+            hidden.update(range(start, end + 1))
+    return hidden
+
+
+def test_no_bullet_outside_a_closed_comment_is_lost_or_cut(tmp_path):
+    noise = [["<!--"], ["<!-- draft"], ["-->"], ["Flow: a --> b"], ["```", "x --> y", "```"], [""], ["prose"],
+             ["- see <!--"], ["  --> tail"], ["- `<!--` quoted"]]
+    pick = random.Random(7)
+    for _ in range(400):
+        chunks = [[f"- b{n} keep" + pick.choice(["", "", " <!--", " <!-- x"])] for n in range(8)]
+        for extra in pick.choices(noise, k=pick.randint(1, 8)):
+            chunks.insert(pick.randint(0, len(chunks)), extra)
+        lines = [line for chunk in chunks for line in chunk]
+        text = "## Requirements\n\n" + "\n".join(lines) + "\n"
+        got = read_items(tmp_path, text)
+        hidden = _closed(lines)
+        for number, line in enumerate(lines):
+            name = re.match(r"- (b\d) keep", line)
+            if name and number not in hidden:
+                assert any(x.startswith(f"{name[1]} keep") for x in got), text
+
+
+def test_a_comment_over_blocks_ending_amid_a_line_is_shown(tmp_path):
+    text = "## Requirements\n\n<!--\n\n- maybe hidden\n\nold -->\n- shown\n"
+    assert read_items(tmp_path, text) == ["maybe hidden", "shown"]
+    assert read_items(tmp_path, "## Requirements\n\n<!-- Describe\nthe change -->\n- shown\n") == ["shown"]

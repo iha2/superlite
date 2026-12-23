@@ -192,3 +192,10 @@ def test_a_rerun_that_fails_again_is_said_although_the_list_has_the_failure(reru
 def test_an_outage_that_outlasts_the_limit_is_said():
     run = Run(synced(snapshot()), host.HostError("gh said no"), limit=540, first=True)
     assert (run.result, run.lines) == ("error", ["cannot read the PR (3 tries): gh said no"])
+
+
+def test_a_first_failure_the_list_already_holds_is_not_said():
+    running, failed = snapshot(checks=[("test", "pending")]), snapshot(checks=[("test", "fail")])
+    seen = {}
+    w.events(synced(running), running, 1000.0, seen)
+    assert [line for _, line in w.events(synced(failed), failed, 1060.0, seen)] == []  # synced before this poll

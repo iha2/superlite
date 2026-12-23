@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import planfile  # noqa: E402
+import state  # noqa: E402
 
 SECTION = r"(?:acceptance (?:checks|criteria)|definition of done|requirements|global constraints)"
 FENCE = re.compile(r"^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
@@ -22,6 +23,7 @@ ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[a-z]?[.)])\s+(?:\[([ xX])\](?:\s+|$))?(.*
 FIELD = re.compile(r"^\*\*[^*]+?(?::\*\*|\*\*:)")
 BOLD_LINE = re.compile(r"^(\*\*|__)[^*_]+\1:?$")
 CN = re.compile(r"^(?:\*\*|__)?C\d+(?:\*\*|__)?\s*[.:)](?:\*\*|__)?\s+(.*)$")
+CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+\1")
 CODE_OR_COMMENT = re.compile(r"(`+)(?:(?!\1).)+\1|<!--.*?-->|(?P<opens><!--.*)")
 TASK = r"t\d+\b"  # a plan's task heading, as _name gives it
 PSEUDO = 7  # level of a heading written as a bold or plain line
@@ -36,43 +38,76 @@ class Block:
     box: bool = False
 
 
-def _uncomment(line: str, hidden: bool, closes_later: bool) -> tuple:
-    """(visible text, still inside a comment). Code spans keep what they quote. A `<!--` after text that no later
-    line closes is text itself."""
-    if hidden:
-        if "-->" not in line:
-            return "", True
-        line = line.split("-->", 1)[1]
-    if line.lstrip().startswith("<!--") and "-->" not in line:
-        return "", True
-    opened = []
+def _masked(row: str) -> str:
+    """The row with its code spans blanked, same length: what a span quotes opens and closes nothing."""
+    return CODE_SPAN.sub(lambda m: "x" * len(m.group(0)), row)
+
+
+def _ends_block(row: str) -> bool:
+    bare = row.strip()
+    return not bare or bool(FENCE.match(row) or _start(row) or FIELD.match(bare) or CN.match(bare))
+
+
+def _closing_row(rows: list, number: int, leading: bool) -> int:
+    """The row that certainly closes a comment left open on row `number`, else -1 and its `<!--` is text: a hidden
+    line shown is a lesser mistake than a criterion lost. Within its own block any `-->` closes it. Past the block,
+    only one that started its line is still open, and only a `-->` starting a line closes it (others are arrows).
+    Fences mean nothing inside a comment."""
+    inside = True
+    for at in range(number + 1, len(rows)):
+        inside = inside and not _ends_block(rows[at])
+        if not (inside or leading):
+            return -1
+        seen = _masked(rows[at])
+        opens, closes = seen.find("<!--"), seen.find("-->")
+        if opens >= 0 and (closes < 0 or opens < closes):
+            return -1  # another comment opens first: this one never closed
+        if closes >= 0:
+            return at if inside or rows[at].strip().startswith("-->") else -1
+    return -1
+
+
+def _closes_fence(row: str, fence: str) -> bool:
+    m = FENCE.match(row)
+    return bool(m and m.group(1).startswith(fence) and not m.group(2).strip())
+
+
+def _uncomment(rows: list, number: int, before: str, line: str) -> tuple:
+    """(`before` plus what shows of `line`, the end of row `number`; the row closing a comment left open, or -1).
+    Code spans keep what they quote."""
+    until = -1
 
     def drop(m):
-        if m.group(1) or (m["opens"] and not closes_later):
-            return m.group(0)
-        opened.extend([True] if m["opens"] else [])
-        return ""
-    line = CODE_OR_COMMENT.sub(drop, line)
-    return line, bool(opened)
+        nonlocal until
+        if m["opens"]:
+            until = _closing_row(rows, number, not (before + line[:m.start()]).strip())
+            return "" if until >= 0 else m.group(0)
+        return m.group(0) if m.group(1) else ""
+    return before + CODE_OR_COMMENT.sub(drop, line), until
 
 
 def _lines(text: str):
-    """The lines a reader sees: no fenced blocks, no HTML comments. A fence yields one blank line."""
-    fence, hidden = "", False
+    """The lines a reader sees: no fenced blocks, no HTML comments. A fence yields one blank line. A line left open by a comment is joined to what follows its `-->`."""
     rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    last_close = max((n for n, row in enumerate(rows) if "-->" in row), default=-1)
+    fence, until, before = "", -1, ""  # `until`: the row that closes the comment we are in
     for number, raw in enumerate(rows):
-        m = FENCE.match(raw)
-        if fence:
-            if m and m.group(1).startswith(fence) and not m.group(2).strip():
-                fence = ""
+        if number < until:
             continue
-        if m and not hidden:
-            fence = m.group(1)
-            yield ""
+        if number == until:
+            raw = raw[_masked(raw).find("-->") + 3:]
+        elif fence:
+            fence = "" if _closes_fence(raw, fence) else fence
             continue
-        line, hidden = _uncomment(raw, hidden, number < last_close)
-        yield line
+        else:
+            m = FENCE.match(raw)
+            if m:
+                fence = m.group(1)
+                yield ""
+                continue
+        line, until = _uncomment(rows, number, before, raw)
+        before = line if until > number else ""
+        if not before.strip():
+            yield "" if until > number else line
 
 
 def _name(text: str) -> str:
@@ -184,7 +219,18 @@ def _task(task) -> str:
     return f"{head}: {'; '.join(parts)}" if parts else head
 
 
-def _plan(plan: planfile.Plan, blocks: list, root: Path) -> list:
+def _review_file(source: Path, root: Path, review: str) -> Path:
+    """Where the review plan is. A plan in an archived run still names the run folder it was written in, but the
+    archive moved that file beside it; the live file of that name belongs to a newer run."""
+    folder, parts = source.resolve().parent, Path(review).parts
+    archive = next((p for p in (folder, *folder.parents)
+                    if p.parent.name == "runs" and p.parent.parent.name == state.DIR_NAME), None)
+    if archive and len(parts) > 1 and parts[0] == state.DIR_NAME and parts[1] != "runs":
+        return archive.joinpath(*parts[1:])
+    return Path(root) / review
+
+
+def _plan(plan: planfile.Plan, blocks: list, source: Path, root: Path) -> list:
     goal = _field(blocks, "Goal")
     out = [f"Goal: {goal}"] if goal else []
     out += [f"Constraint: {b.text}" for b, inside in _marked(blocks, "global constraints", TASK)
@@ -192,7 +238,7 @@ def _plan(plan: planfile.Plan, blocks: list, root: Path) -> list:
     out += [_task(t) for t in plan.tasks.values()]
     review = _field(blocks, "Review plan").strip("`")
     if review and review.lower() not in ("none", "-"):
-        checks = _marked(_blocks(_read(Path(root) / review)), "acceptance (?:checks|criteria)")
+        checks = _marked(_blocks(_read(_review_file(source, root, review))), "acceptance (?:checks|criteria)")
         out += [f"Acceptance: {b.text}" for b, inside in checks if inside and b.kind == "item" and b.text]
     return out
 
@@ -210,5 +256,5 @@ def items(path: Path, root: Path) -> list:
     text = _read(path)
     plan = planfile.Plan(text, Path(path))
     blocks = _blocks(text)
-    found = _plan(plan, blocks, root) if plan.tasks else _generic(blocks)
+    found = _plan(plan, blocks, Path(path), root) if plan.tasks else _generic(blocks)
     return [line for line in dict.fromkeys(map(_one_line, found)) if line]

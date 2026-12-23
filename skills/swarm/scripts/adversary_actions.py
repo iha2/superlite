@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -152,9 +153,10 @@ def cmd_reviewers(args, adapter) -> int:
 
 def _base_remote(cwd: Path, snap: dict, server: str) -> str:
     """The remote that serves the PR's base repository; origin when none can be told to."""
+    looked: dict = {}
     for name in base.git("remote", cwd=cwd, check=False).stdout.split():
         url = base.git("remote", "get-url", "--", name, cwd=cwd, check=False).stdout.strip()
-        if _on_server(url, server) and _repo_path(url) == snap["repo"].lower():
+        if _on_server(url, server, looked) and _repo_path(url) == snap["repo"].lower():
             return name
     return "origin"
 
@@ -172,7 +174,10 @@ def _commit_in_pr(cwd: Path, sha: str, snap: dict, server: str) -> str:
     if before.returncode == 0:
         raise Refused(f"{sha[:7]} is already on the base branch, not part of this PR")
     if before.returncode != 1:  # 1 is "not an ancestor"; anything else compared nothing
-        raise Refused(f"the base branch is not here to compare with: run git fetch {remote} {lst.clean(snap['base'], 80)}")
+        # both sides named: a single-branch clone's plain `git fetch <remote> <branch>` fills only FETCH_HEAD
+        refspec = f"+refs/heads/{snap['base']}:refs/remotes/{remote}/{snap['base']}"
+        advised = lst.line(f"git fetch {shlex.quote(remote)} {shlex.quote(refspec)}")
+        raise Refused(f"the base branch is not here to compare with: run {advised}")
     return full
 
 
@@ -252,13 +257,14 @@ def cmd_reply(args, adapter) -> int:
     return 0
 
 
-def _check_answered(pr: Pr, item_id: str) -> None:
-    """A comment is answered without a reply only when none can be due."""
+def _check_answered(pr: Pr, item_id: str) -> dict:
+    """A comment is answered without a reply only when none can be due. Returns the post that was checked."""
     snap = pr.snapshot()
     _, comment = _read_item(pr, item_id, snap)
     if not comment or not (comment["resolved"] or comment["bot"] and not comment["resolvable"]):
         raise Refused(f"{item_id} is due a reply: use reply {item_id} --answered --text")
     _need_shown(item_of(lst.load(pr.path), item_id), comment)
+    return comment
 
 
 def _mark(item: dict, new: str, note: str, user_said: str) -> None:
@@ -278,14 +284,19 @@ def cmd_mark(args, adapter) -> int:
     if not note:
         raise Refused("--note must say why")
     pr = Pr(args.pr, adapter)
-    criterion = item_of(lst.load(pr.path), args.id)["id"][0] == "C"
+    before = item_of(lst.load(pr.path), args.id)
+    criterion = before["id"][0] == "C"
     if new == "answered" and criterion and not said:
         raise Refused("only the user can waive a criterion: --user-said with their words")
-    if new == "answered" and not criterion:
-        _check_answered(pr, args.id)
+    checked = _check_answered(pr, args.id) if new == "answered" and not criterion else None
     with lst.edit(pr.path) as cl:
         item = item_of(cl, args.id)
+        # another session may have written since: what was read or checked must still be what is listed
+        if criterion and item["text"] != before["text"] or checked and item["fp"] != checked["fp"]:
+            raise Refused(f"{item['id']} changed meanwhile, nothing marked: read it again")
         _mark(item, new, note, said)
+        if checked:
+            item["closed"] = checked["resolved"]  # so that a later reopening is noticed
     print(f"{item['id']} {new}")
     return 0
 
@@ -307,35 +318,49 @@ def _push_remote(cwd: Path, branch: str) -> str:
     return "origin"
 
 
+def _ssh_argv(args: list) -> list:
+    """The command line of the ssh git would run with `args`, in git's order of precedence."""
+    shell = os.environ.get("GIT_SSH_COMMAND") or \
+        base.git("config", "--get", "core.sshCommand", cwd=Path.cwd(), check=False).stdout.strip()
+    if shell:  # git's own shell runs it, as it does for a push: an alias gets the arguments the same way
+        return ["git", "-c", f"alias.sl-ssh=!{shell}", "sl-ssh", *args]
+    return [os.environ.get("GIT_SSH") or "ssh", *args]
+
+
 def ssh_hostname(name: str, run=subprocess.run) -> str:
-    """The host ssh would connect to for `name`, read from its own settings without connecting; "" when unknown."""
+    """The host git's ssh would connect to for `name`, asked with -G, so without connecting; "" when it cannot say."""
     if name.startswith("-"):
         return ""
     try:
-        got = run(["ssh", "-G", "--", name], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                  timeout=10)
+        got = run(_ssh_argv(["-G", "--", name]), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                  errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     lines = got.stdout.split("\n") if got.returncode == 0 else []
     return next((x.split()[1].lower() for x in lines if x.startswith("hostname ")), "")
 
 
-def _on_server(url: str, server: str) -> bool:
-    """Whether a push to this URL reaches `server`: by its name, a known other name, or an ssh alias of it."""
+def _on_server(url: str, server: str, looked: dict) -> bool:
+    """Whether this URL reaches `server`. An ssh host is what ssh's own settings make of it, also when it is spelled
+    like the server; `looked` keeps those answers so each host is asked once."""
     def known(name: str) -> bool:
         return host.ALIASES.get(name, name) == server or (server == "github.com" and name == "ssh.github.com")
 
-    name = host.split_url(url)[0]
-    if known(name):
-        return True
-    ssh = "://" not in url or url.startswith(("ssh://", "git+ssh://"))
-    return bool(name) and ssh and known(ssh_hostname(name))
+    if "://" in url and not url.startswith(("ssh://", "git+ssh://")):
+        return known(host.split_url(url)[0])
+    scp = None if "://" in url else host.SCP.fullmatch(url)
+    name = scp["host"] if scp else host.split_url(url)[0]  # as written: ssh config names are case-sensitive
+    if not name:
+        return False
+    if name not in looked:
+        looked[name] = ssh_hostname(name)
+    return known(looked[name])
 
 
-def _repo_of(cwd: Path, remote: str, server: str) -> str:
+def _repo_of(cwd: Path, remote: str, server: str, looked: dict) -> str:
     """owner/name on `server` that a push to this remote name or URL writes, lower case; "" when it cannot be told,
     when it is on another server, or when its push URLs name more than one."""
-    repos = {_repo_path(u) if _on_server(u, server) else "" for u in _push_urls(cwd, remote)}
+    repos = {_repo_path(u) if _on_server(u, server, looked) else "" for u in _push_urls(cwd, remote)}
     return repos.pop() if len(repos) == 1 else ""
 
 
@@ -357,9 +382,16 @@ def _push_urls(cwd: Path, remote: str) -> list:
 
 def _check_destination(cwd: Path, remote: str, snap: dict, server: str) -> None:
     """A push goes only to the repository that holds the PR's branch: not the base of a fork's PR, not a mirror."""
-    wanted, got = snap.get("head_repo", ""), _repo_of(cwd, remote, server)
+    looked: dict = {}
+    wanted, got = snap.get("head_repo", ""), _repo_of(cwd, remote, server, looked)
     if not wanted:
         raise Refused("the repository holding the PR's branch cannot be told: nothing is pushed")
+    unknown = [name for name, real in looked.items() if not real]
+    if got != wanted.lower() and unknown:
+        raise Refused(f"cannot tell whether this is {lst.clean(wanted, 100)} on {lst.clean(server, 100)}: the ssh git "
+                      f"uses did not answer -G for {lst.clean(unknown[0], 100)} (plink or a wrapper cannot). An https "
+                      "push URL works: git remote set-url --push <remote> "
+                      f"https://{lst.clean(server, 100)}/{lst.clean(wanted, 100)}.git")
     if got != wanted.lower():
         raise Refused(f"{_scrub(remote)} is not {lst.clean(wanted, 100)} on {lst.clean(server, 100)}, which holds the "
                       f"PR's branch: set a remote for it as branch.{lst.clean(current_branch(cwd), 80)}.pushRemote")

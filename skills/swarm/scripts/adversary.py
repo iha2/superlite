@@ -32,28 +32,38 @@ AUDIT_F = re.compile(r"(F\d+)\s+\[(C\d+)\]\s+(.+)")
 
 
 def _offline_path(cwd: Path, pr: str) -> Path:
-    """The list of a PR without asking the host: by address, else by number or branch among the saved lists."""
+    """The list of a PR without asking the host: by address, else by number or branch among the saved lists of this
+    checkout's repository, which is the PR's or the one holding its branch."""
     target = host.target(cwd, pr)
-    if target["pr"]:
-        path = lst.path_for(cwd, target)
-        if path.is_file() or "://" in pr:
-            return path
+    if "://" in pr:
+        return lst.path_for(cwd, target)
+    if target["pr"] and lst.path_for(cwd, target).is_file():
+        return lst.path_for(cwd, target)
+    repo, branch = target["repo"].lower(), current_branch(cwd)
     folder = lst.path_for(cwd, {**target, "pr": target["pr"] or 1}).parent
-    branch = current_branch(cwd)
-    found = []
+    found, others = [], 0
     for path in sorted(folder.glob(f"{target['server']}-*.md")):
-        header = lst.load(path).header
+        try:
+            header = lst.load(path).header
+        except (OSError, ValueError):  # another PR's damaged list stops nothing; one of this number may be this PR's
+            print(f"adversary: cannot read the checklist {path.name}", file=sys.stderr)
+            others += path.name.endswith(f"-{target['pr']}.md")
+            continue
         same = header.get("pr") == target["pr"] if target["pr"] else \
             header.get("branch") == branch and header.get("state") == "open"
-        if same:
+        if not same:
+            continue
+        if repo in (str(header.get(key, "")).lower() for key in ("repo", "head_repo")):
             found.append(path)
+        else:
+            others += 1
     if len(found) > 1:
         raise Refused("several checklists match: give --pr the pull request URL")
     if found:
         return found[0]
-    if target["pr"]:
+    if target["pr"] and not others:
         return lst.path_for(cwd, target)
-    raise Refused("no checklist for this branch: give --pr a number or a URL")
+    raise Refused(f"no checklist of {target['repo']} for this: give --pr the pull request URL")
 
 
 # ---- reading ------------------------------------------------------------------------------------------------------

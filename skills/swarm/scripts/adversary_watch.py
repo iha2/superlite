@@ -33,7 +33,11 @@ def _check_events(cl: lst.Checklist, snap: dict, awaited: bool, seen: dict) -> l
     head = snap["head"]
     was = cl.header.get("checks", {}) if head == cl.header.get("head") else {}
     # a saved failure seen running or passing since is a rerun: its next failure is news
-    seen.update({(head, c["name"]): True for c in snap["checks"] if c["state"] != "fail"})
+    for c in snap["checks"]:
+        if was.get(c["name"]) != "fail":
+            seen.pop((head, c["name"]), None)
+        elif c["state"] != "fail":
+            seen[(head, c["name"])] = True
     out = [(f"{head} fail {c['name']}", f"check failed: {lst.clean(c['name'], 80)}") for c in snap["checks"]
            if c["state"] == "fail" and (was.get(c["name"]) != "fail" or (head, c["name"]) in seen)]
     green = bool(snap["checks"]) and all(c["state"] == "pass" for c in snap["checks"]) and not awaited
@@ -64,7 +68,7 @@ def _late_reviews(cl: lst.Checklist, after: lst.Checklist, snap: dict, now: floa
 
 def events(cl: lst.Checklist, snap: dict, now: float, seen: dict) -> list:
     """[(key, line)]: what the snapshot and the clock have that the checklist does not. `seen` is this run's memory: when it
-    first saw each head the list has not synced, and which checks it saw not failing."""
+    first saw each head the list has not synced, and which saved failures it saw run again."""
     if snap["state"] != "open":
         return [(snap["state"], f"PR {snap['state']}")]
     head = snap["head"]
