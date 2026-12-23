@@ -4,8 +4,9 @@ Each item is one line, `- [x] P3 fixed: text <!-- {json} -->`. The JSON is the t
 Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
 
 Header: host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
-had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (raised by every merge of a reading); reviews (keys seen), asked {reviewer:
-{head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract), last_c (highest criterion id ever used), consent (to push); rows.
+had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (see `moved`); reviews (keys seen),
+asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
+last_c (highest criterion id ever used), consent (to push); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence. Comment: key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted).
 """
@@ -111,6 +112,11 @@ class Checklist:
         self.header["last_c"] = last
         self.items = rows + self.comments
 
+    def moved(self) -> None:
+        """Raise the revision: the list now records something the host shows too, so a reading taken earlier must not
+        be merged over it."""
+        self.header["rev"] = self.header.get("rev", 0) + 1
+
     def merge(self, snap: dict) -> None:
         """Bring the list up to the snapshot: new comments, comments that changed, the head and the checks."""
         known = {i["key"]: i for i in self.comments}
@@ -122,7 +128,7 @@ class Checklist:
             _update(item, c)
         if not snap["gaps"]:  # with gaps, a comment that is missing may only be unread
             _drop_deleted(self.comments, {c["key"] for c in snap["comments"]})
-        self.header["rev"] = self.header.get("rev", 0) + 1
+        self.moved()
         now = time.time()
         if self.header.get("head") not in (None, snap["head"]):
             # names still awaited from the head before are kept, so two quick pushes do not forget them

@@ -4,6 +4,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -912,3 +913,96 @@ def test_ssh_hostname_passes_user_and_port_and_refuses_options(repo, monkeypatch
     assert SSH_HOSTNAME("github.com", "git", 2222, run=ssh) == "gitlab.com"
     assert calls == [["-G", "-p", "2222", "--", "git@github.com"]]
     assert SSH_HOSTNAME("github.com", "-oProxyCommand=x", None, run=ssh) == "" and len(calls) == 1
+
+
+def test_a_reading_from_before_a_reply_never_reopens_it(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    real_snapshot, real_reply = fake.snapshot, fake.reply
+    read, replied = threading.Event(), threading.Event()
+    other = threading.Thread(target=adversary.main, args=(["sync", "--pr", "9"], fake))
+
+    def held(n):
+        got = real_snapshot(n)  # taken after the post and before the resolve, merged after the whole reply
+        monkeypatch.setattr(fake, "snapshot", real_snapshot)
+        read.set()
+        replied.wait(timeout=60)
+        return got
+
+    def post_then_another_session_reads(*args):
+        url = real_reply(*args)
+        monkeypatch.setattr(fake, "snapshot", held)
+        other.start()
+        assert read.wait(timeout=60)
+        return url
+    monkeypatch.setattr(fake, "reply", post_then_another_session_reads)
+    assert run("reply", "P1", "--fixed", fake.head(), "--text", "done")[0] == 0
+    replied.set()
+    other.join(timeout=60)
+    item = listed(repo).get("P1")
+    assert (item["state"], item["closed"], item.get("note")) == ("fixed", True, "")
+    assert "already replied" in run("reply", "P1", "--fixed", fake.head(), "--text", "done")[1]
+    assert len(fake.replies) == 1
+
+
+def test_marking_a_resolved_thread_moves_the_revision(run, repo, fake, monkeypatch):
+    fake.add()
+    fake.threads["thread:1"]["resolved"] = True
+    run("show", "--open")
+    real, seen = adversary_actions._need_shown, []
+
+    def note_revision(item, comment):
+        seen.append(listed(repo).header["rev"])  # after the merge of the reading, before the mark is written
+        real(item, comment)
+    monkeypatch.setattr(adversary_actions, "_need_shown", note_revision)
+    assert run("mark", "P1", "answered", "--note", "checked")[0] == 0
+    assert listed(repo).header["rev"] > seen[0]
+
+
+def answer(fake, item):
+    return adversary.main(["reply", item, "--fixed", fake.head(), "--text", "done", "--pr", "9"], adapter=fake)
+
+
+def five_comments(run, fake, count=5):
+    for n in range(1, count + 1):
+        fake.add(f"thread:{n}")
+    run("show", "--open")
+    return [f"P{n}" for n in range(1, count + 1)]
+
+
+def test_a_reply_outlasts_others_replying_during_each_of_its_reads(run, repo, fake, monkeypatch):
+    first, *others = five_comments(run, fake)
+    real = fake.snapshot
+
+    def interrupted(n):
+        got = real(n)
+        if others:
+            monkeypatch.setattr(fake, "snapshot", real)
+            assert answer(fake, others.pop()) == 0
+            monkeypatch.setattr(fake, "snapshot", interrupted)
+        return got
+    monkeypatch.setattr(fake, "snapshot", interrupted)
+    assert answer(fake, first) == 0
+    assert len(fake.replies) == 5 and len(set(fake.resolved)) == len(fake.resolved) == 5
+    assert all(i["state"] == "fixed" and i["closed"] for i in listed(repo).comments)
+
+
+def test_replies_in_parallel_all_land_once(run, repo, fake, monkeypatch):
+    items = five_comments(run, fake, 4)
+    real, together, waited = fake.snapshot, threading.Barrier(len(items)), threading.local()
+
+    def read_together(n):
+        got = real(n)
+        if not getattr(waited, "done", False):  # every thread holds the same reading before any merges
+            waited.done = True
+            together.wait(timeout=60)
+        return got
+    monkeypatch.setattr(fake, "snapshot", read_together)
+    codes = []
+    threads = [threading.Thread(target=lambda item=item: codes.append(answer(fake, item))) for item in items]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=120)
+    assert codes == [0] * 4 and len(fake.replies) == 4 and len(set(fake.resolved)) == len(fake.resolved) == 4
+    assert all(i["state"] == "fixed" and i["closed"] for i in listed(repo).comments)

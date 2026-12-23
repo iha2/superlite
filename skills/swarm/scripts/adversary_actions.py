@@ -26,7 +26,7 @@ import state  # noqa: E402
 
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 HEAD_TRIES = 3  # the host can lag a push by a moment
-READ_TRIES = 3  # other sessions of the same list can sync while the host is read
+READ_TRIES = 10  # each reply run beside this one moves the list up to 3 times while the host is read
 
 
 class Refused(Exception):
@@ -232,6 +232,7 @@ def _set_item(pr: Pr, item_id: str, fp: str, **values) -> bool:
         same = item["fp"] == fp
         if same:
             item.update(values)
+            cl.moved()  # the reply or the resolved thread is on the host now
         pr.keep_me(cl)
     return same
 
@@ -318,6 +319,7 @@ def cmd_mark(args, adapter) -> int:
         _mark(item, new, note, said)
         if checked:
             item["closed"] = checked["resolved"]  # so that a later reopening is noticed
+            cl.moved()
     print(f"{item['id']} {new}")
     return 0
 
@@ -355,8 +357,8 @@ def ssh_hostname(name: str, user: str = "", port: int | None = None, run=subproc
     # as git passes them: a `Match user` or `Match port` rule can send the same name elsewhere
     where = ["-p", str(port)] if port else []
     try:
-        got = run(_ssh_argv(["-G", *where, "--", f"{user}@{name}" if user else name]), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                  errors="replace", timeout=10)
+        argv = _ssh_argv(["-G", *where, "--", f"{user}@{name}" if user else name])
+        got = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     lines = got.stdout.split("\n") if got.returncode == 0 else []
