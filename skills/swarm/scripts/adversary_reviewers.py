@@ -115,10 +115,12 @@ def _epoch(stamp: str) -> float:
 
 def _posted(name: str, at: float, head: str, comments: list) -> bool:
     """A new inline post made after the ask, or any other late enough to be more than a receipt. Only a root post by
-    the bot counts: a reply in an older thread is talk. Review bodies are left out: a review answers for its own head. A post whose host
-    names the commit its review was for counts only for that commit; the time alone decides where none is named."""
+    the bot counts: a reply in an older thread is talk. Review bodies are left out: a review answers for its own head.
+    A post whose host names the commit its review was for counts only for that commit; the time alone decides where
+    none is named."""
+    threads = [c for c in comments if c["kind"] != "review" and c.get("review_head") in (None, "", head)]
     return any(_is(name, m["author"]) and m["bot"] and _epoch(m["at"]) >= at + (0 if c.get("path") else POST_DELAY_S)
-               for c in comments if c["kind"] != "review" and c.get("review_head") in (None, "", head) for m in c["messages"][:1] if not m["mark"])
+               for c in threads for m in c["messages"][:1] if not m["mark"])
 
 
 def settle(header: dict, snap: dict) -> None:

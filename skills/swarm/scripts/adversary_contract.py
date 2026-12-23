@@ -107,7 +107,7 @@ def _lines(text: str, fenced: bool = False):
         line, until = _uncomment(rows, number, before, raw)
         before = line if until > number else ""
         shown = "" if until > number else line
-        if not before.strip() and (not fenced or shown.strip() or not raw.strip()):
+        if not before.strip() and (not fenced or shown.strip() or not rows[number].strip()):
             yield shown
 
 

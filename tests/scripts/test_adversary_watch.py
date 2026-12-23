@@ -199,3 +199,10 @@ def test_a_first_failure_the_list_already_holds_is_not_said():
     seen = {}
     w.events(synced(running), running, 1000.0, seen)
     assert [line for _, line in w.events(synced(failed), failed, 1060.0, seen)] == []  # synced before this poll
+
+
+def test_a_reading_cut_now_and_then_says_nothing_of_a_listed_thread():
+    cl = synced(snapshot([post()]))
+    cl.get("P1").update(state="needs me", note="a choice")
+    cut = snapshot([post(fp="cut", incomplete=True)], gaps=["not every post could be read"])
+    assert Run(cl, cut, snapshot([post()]), cut, snapshot([post()])).lines == []

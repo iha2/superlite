@@ -178,6 +178,8 @@ def _drop_deleted(items: list, present: set) -> None:
 
 
 def _update(item: dict, c: dict) -> None:
+    if c.get("incomplete") and item["fp"] is not None:
+        return  # a cut reading has another fingerprint for the same posts: the gap blocks `ready` until a whole one
     if item.pop("gone", False):  # the note also keeps an old reply of ours from closing it again
         item.update(state="open", note="back on the host", sha="")
     changed = item["fp"] != c["fp"]

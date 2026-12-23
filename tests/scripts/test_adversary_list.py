@@ -376,3 +376,26 @@ def test_a_list_saved_without_the_counter_starts_after_its_highest_id():
     cl = lst.Checklist({}, [{"id": "C7", "text": "old", "state": "open"}])
     cl.set_criteria(["old", "new"])
     assert [c["id"] for c in cl.criteria] == ["C7", "C8"]
+
+
+@pytest.mark.parametrize("state, note", [("needs me", "a choice"), ("answered", "a summary"), ("fixed", "")])
+@pytest.mark.parametrize("new_post", [False, True])
+def test_a_cut_reading_changes_nothing_on_a_listed_thread(state, note, new_post):
+    cl = lst.Checklist({}, [])
+    cl.merge(snapshot([post(fp="whole", resolved=True)]))
+    cl.get("P1").update(state=state, note=note, again=False)
+    kept = dict(cl.get("P1"))
+    for _ in range(2):
+        cl.merge(snapshot([post(fp="cut", incomplete=True)], gaps=["not every post could be read"]))
+        assert cl.get("P1") == kept
+    later = post(fp="more" if new_post else "whole", resolved=True)
+    cl.merge(snapshot([later]))
+    assert (cl.get("P1")["state"], cl.get("P1")["note"]) == (("open", "") if new_post else (state, note))
+    cl.merge(snapshot([{**later, "resolved": False}]))  # a reopening after the cut is still noticed
+    assert cl.get("P1")["state"] == "open"
+
+
+def test_a_thread_first_seen_cut_is_listed_open():
+    cl = lst.Checklist({}, [])
+    cl.merge(snapshot([post(fp="cut", incomplete=True)], gaps=["not every post could be read"]))
+    assert cl.get("P1")["state"] == "open"

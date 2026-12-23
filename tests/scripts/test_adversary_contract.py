@@ -291,3 +291,14 @@ def test_the_tasks_of_the_plans_in_this_repo_are_unchanged():
             seen += 1
             assert adversary_contract._one_line(adversary_contract._task(task)) in got, path.name
     assert seen > 100
+
+
+@pytest.mark.parametrize("comment", ["<!-- a b -->\n", "<!-- a\nb -->\n", "<!-- a\nb\nc -->\n"])
+def test_a_comment_between_two_files_does_not_end_the_field(tmp_path, comment):
+    plan = f"### T1 engine\n**Owns:**\n- a.py\n{comment}- b.py\n"
+    assert read_items(tmp_path, plan) == ["T1 engine: owns a.py, b.py"]
+
+
+def test_text_after_the_closing_mark_of_a_plan_comment_stays(tmp_path):
+    plan = "### T1 engine\n**Owns:**\n- a.py\n<!-- a\nb --> - c.py\n- d.py\n"
+    assert read_items(tmp_path, plan) == ["T1 engine: owns a.py, c.py, d.py"]
