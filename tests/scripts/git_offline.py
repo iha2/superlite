@@ -20,7 +20,7 @@ def offline(monkeypatch):
     for key, value in (("GIT_CONFIG_GLOBAL", os.devnull), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_TERMINAL_PROMPT", "0"),
                        ("GIT_ALLOW_PROTOCOL", "ssh:file"), ("GIT_SSH", os.devnull)):
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name: name, raising=False)  # never the developer's
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: name, raising=False)  # never the developer's
 
 
 def stand_in_ssh(repo_dir):

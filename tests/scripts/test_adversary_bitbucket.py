@@ -299,3 +299,19 @@ def test_our_marker_inside_someone_elses_thread_answers_no_task(fake):
     root = fake.add_comment("unrelated")
     fake.add_comment("Added\n\n" + host.marker("answered", task["key"], task["fp"]), dict(fake.me), root)
     assert by_key(adapter.snapshot(7))[task["key"]]["done"] is None
+
+
+def test_find_never_takes_a_forks_pr_even_when_it_is_the_only_one(fake):
+    fake.source_repo = {"full_name": "eve/r"}
+    with pytest.raises(host.HostError, match="number or URL"):
+        make(fake).find("feat/a")
+    fake.source_repo = {"full_name": "WS/R"}
+    assert make(fake).find("feat/a") == 7
+
+
+def test_find_reads_every_page(fake):
+    adapter = make(fake)
+    fork = {"id": 8, "source": {"repository": {"full_name": "eve/r"}}}
+    pages = [{"values": [fork], "next": "second"}, {"values": [{"id": 7, "source": {"repository": {"full_name": "ws/r"}}}]}]
+    adapter._call = lambda *a, **k: pages.pop(0)
+    assert adapter.find("feat/a") == 7

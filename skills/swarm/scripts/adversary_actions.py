@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -25,6 +26,7 @@ import state  # noqa: E402
 
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 HEAD_TRIES = 3  # the host can lag a push by a moment
+READ_TRIES = 3  # other sessions of the same list can sync while the host is read
 
 
 class Refused(Exception):
@@ -89,14 +91,29 @@ class Pr:
         if me:
             cl.header["me"] = me
 
+    def merged(self, then=lambda cl, snap: None) -> tuple:
+        """Read the PR, merge it into the list and let `then` write under the same lock; returns (snapshot, list).
+        A reading taken before another merge was saved is dropped and taken again, outside the lock: a list never
+        goes backwards."""
+        for _ in range(READ_TRIES):
+            rev = lst.load(self.path).header.get("rev", 0)
+            snap = self.snapshot()
+            with lst.edit(self.path) as cl:
+                if cl.header.get("rev", 0) == rev:
+                    self.merge(cl, snap)
+                    then(cl, snap)
+                    return snap, cl
+        raise Refused("the checklist kept changing while the PR was read: run it again")
+
     def sync(self) -> tuple:
         """(snapshot, list, True on the first sync)."""
-        snap = self.snapshot()
-        with lst.edit(self.path) as cl:
-            first = not cl.header.get("synced")
+        first = []
+
+        def note_synced(cl, snap):
+            first.append(not cl.header.get("synced"))
             cl.header["synced"] = True
-            self.merge(cl, snap)
-        return snap, cl, first
+        snap, cl = self.merged(note_synced)
+        return snap, cl, first[0]
 
 
 def _our_trigger(comment: dict, me: str) -> bool:
@@ -188,13 +205,16 @@ def _need_shown(item: dict, comment: dict) -> None:
         raise Refused(f"{item['id']} {why}: run show {item['id']}")
 
 
-def _read_item(pr: Pr, item_id: str, snap: dict) -> tuple:
-    """(listed item, the post as it is now or None)."""
+def _listed_comment(pr: Pr, item_id: str) -> dict:
     item = item_of(lst.load(pr.path), item_id)
     if item["id"][0] != "P":
         raise Refused(f"{item['id']} is a criterion, not a comment")
-    comment = next((c for c in snap["comments"] if c["key"] == item["key"]), None)
-    return item, comment
+    return item
+
+
+def _post_of(snap: dict, item: dict) -> dict | None:
+    """The comment as the PR has it now, else None."""
+    return next((c for c in snap["comments"] if c["key"] == item["key"]), None)
 
 
 def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
@@ -221,8 +241,9 @@ def cmd_reply(args, adapter) -> int:
     if not text or "<!-- adversary" in text:
         raise Refused("--text needs words of its own, without our marker")
     pr = Pr(args.pr, adapter)
-    snap = pr.snapshot()
-    item, comment = _read_item(pr, args.id, snap)
+    item = _listed_comment(pr, args.id)  # as it was before this read: what the merge finds new shows against it
+    snap, cl = pr.merged()
+    comment = _post_of(snap, item)
     if not comment:
         raise Refused(f"{item['id']} is no longer on the PR")
     wanted = "fixed" if args.fixed else "answered"
@@ -230,8 +251,6 @@ def cmd_reply(args, adapter) -> int:
     # only a retried resolve posts nothing and so needs no second read
     if not (_already_posted(item, comment, wanted, sha) and comment["done"]["fp"] == comment["fp"]):
         _need_shown(item, comment)
-    with lst.edit(pr.path) as cl:
-        pr.merge(cl, snap)
     now = cl.get(item["id"])
     if now.get("again") and not item.get("again"):  # someone reopened it since it was read
         raise Refused(f"{item['id']} was reopened on the host: run show {item['id']}")
@@ -259,11 +278,12 @@ def cmd_reply(args, adapter) -> int:
 
 def _check_answered(pr: Pr, item_id: str) -> dict:
     """A comment is answered without a reply only when none can be due. Returns the post that was checked."""
-    snap = pr.snapshot()
-    _, comment = _read_item(pr, item_id, snap)
+    item = _listed_comment(pr, item_id)
+    snap, cl = pr.merged()
+    comment = _post_of(snap, item)
     if not comment or not (comment["resolved"] or comment["bot"] and not comment["resolvable"]):
         raise Refused(f"{item_id} is due a reply: use reply {item_id} --answered --text")
-    _need_shown(item_of(lst.load(pr.path), item_id), comment)
+    _need_shown(cl.get(item_id), comment)
     return comment
 
 
@@ -291,8 +311,9 @@ def cmd_mark(args, adapter) -> int:
     checked = _check_answered(pr, args.id) if new == "answered" and not criterion else None
     with lst.edit(pr.path) as cl:
         item = item_of(cl, args.id)
-        # another session may have written since: what was read or checked must still be what is listed
-        if criterion and item["text"] != before["text"] or checked and item["fp"] != checked["fp"]:
+        # another session may have written since: what was checked must still be what is listed. A criterion's id
+        # never takes another text, so finding it by id is enough
+        if checked and item["fp"] != checked["fp"]:
             raise Refused(f"{item['id']} changed meanwhile, nothing marked: read it again")
         _mark(item, new, note, said)
         if checked:
@@ -327,17 +348,31 @@ def _ssh_argv(args: list) -> list:
     return [os.environ.get("GIT_SSH") or "ssh", *args]
 
 
-def ssh_hostname(name: str, run=subprocess.run) -> str:
+def ssh_hostname(name: str, user: str = "", port: int | None = None, run=subprocess.run) -> str:
     """The host git's ssh would connect to for `name`, asked with -G, so without connecting; "" when it cannot say."""
-    if name.startswith("-"):
+    if name.startswith("-") or user.startswith("-"):
         return ""
+    # as git passes them: a `Match user` or `Match port` rule can send the same name elsewhere
+    where = ["-p", str(port)] if port else []
     try:
-        got = run(_ssh_argv(["-G", "--", name]), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        got = run(_ssh_argv(["-G", *where, "--", f"{user}@{name}" if user else name]), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                   errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     lines = got.stdout.split("\n") if got.returncode == 0 else []
     return next((x.split()[1].lower() for x in lines if x.startswith("hostname ")), "")
+
+
+def _ssh_target(url: str) -> tuple:
+    """(host, user, port) git would hand to ssh, the host as written: ssh config names are case-sensitive."""
+    if "://" not in url:
+        scp = host.SCP.fullmatch(url)
+        return (scp["host"], url[:scp.start("host")].rstrip("@"), None) if scp else ("", "", None)
+    try:
+        parts = urlsplit(url)
+        return parts.hostname or "", parts.username or "", parts.port
+    except ValueError:
+        return "", "", None
 
 
 def _on_server(url: str, server: str, looked: dict) -> bool:
@@ -348,13 +383,12 @@ def _on_server(url: str, server: str, looked: dict) -> bool:
 
     if "://" in url and not url.startswith(("ssh://", "git+ssh://")):
         return known(host.split_url(url)[0])
-    scp = None if "://" in url else host.SCP.fullmatch(url)
-    name = scp["host"] if scp else host.split_url(url)[0]  # as written: ssh config names are case-sensitive
-    if not name:
+    target = _ssh_target(url)
+    if not target[0]:
         return False
-    if name not in looked:
-        looked[name] = ssh_hostname(name)
-    return known(looked[name])
+    if target not in looked:
+        looked[target] = ssh_hostname(*target)
+    return known(looked[target])
 
 
 def _repo_of(cwd: Path, remote: str, server: str, looked: dict) -> str:
@@ -386,7 +420,7 @@ def _check_destination(cwd: Path, remote: str, snap: dict, server: str) -> None:
     wanted, got = snap.get("head_repo", ""), _repo_of(cwd, remote, server, looked)
     if not wanted:
         raise Refused("the repository holding the PR's branch cannot be told: nothing is pushed")
-    unknown = [name for name, real in looked.items() if not real]
+    unknown = [target[0] for target, real in looked.items() if not real]
     if got != wanted.lower() and unknown:
         raise Refused(f"cannot tell whether this is {lst.clean(wanted, 100)} on {lst.clean(server, 100)}: the ssh git "
                       f"uses did not answer -G for {lst.clean(unknown[0], 100)} (plink or a wrapper cannot). An https "

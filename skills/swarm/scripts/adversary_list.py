@@ -4,8 +4,8 @@ Each item is one line, `- [x] P3 fixed: text <!-- {json} -->`. The JSON is the t
 Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
 
 Header: host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
-had_checks, expected (checks awaited on this head), head_at, synced_at, synced; reviews (keys seen), asked {reviewer:
-{head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract), consent (to push); rows.
+had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (raised by every merge of a reading); reviews (keys seen), asked {reviewer:
+{head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract), last_c (highest criterion id ever used), consent (to push); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence. Comment: key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted).
 """
@@ -97,9 +97,18 @@ class Checklist:
         return item["state"]
 
     def set_criteria(self, texts: list) -> None:
-        """Replace the contract; a criterion whose text did not change keeps its state."""
+        """Replace the contract, in the order given. A criterion whose text did not change keeps its id and state; a
+        dropped id is never used again, so an audit made on an older contract cannot mark another criterion."""
         old = {i["text"]: i for i in self.criteria}
-        rows = [{**old.get(t, {"state": "open", "text": t}), "id": f"C{n}"} for n, t in enumerate(texts, 1)]
+        last = max([self.header.get("last_c", 0), *(int(i["id"][1:]) for i in self.criteria)])
+        rows = []
+        for text in dict.fromkeys(texts):
+            item = old.get(text)
+            if item is None:
+                last += 1
+                item = {"id": f"C{last}", "state": "open", "text": text}
+            rows.append(item)
+        self.header["last_c"] = last
         self.items = rows + self.comments
 
     def merge(self, snap: dict) -> None:
@@ -113,6 +122,7 @@ class Checklist:
             _update(item, c)
         if not snap["gaps"]:  # with gaps, a comment that is missing may only be unread
             _drop_deleted(self.comments, {c["key"] for c in snap["comments"]})
+        self.header["rev"] = self.header.get("rev", 0) + 1
         now = time.time()
         if self.header.get("head") not in (None, snap["head"]):
             # names still awaited from the head before are kept, so two quick pushes do not forget them

@@ -223,14 +223,13 @@ def _record(item: dict, head: str, result: str, why: str, found: list) -> None:
 def cmd_audit(args, adapter) -> int:
     results, findings = _audit_lines(sys.stdin.read())
     pr = Pr(args.pr, adapter)
-    snap = pr.snapshot()
-    if not COMMIT.fullmatch(args.head) or not snap["head"].startswith(args.head.lower()):
-        raise Refused(f"the PR is at {snap['head'][:7]}, not at the audited commit: audit again")
-    waived = []
-    with lst.edit(pr.path) as cl:
-        pr.merge(cl, snap)
+    waived, ids = [], []
+
+    def record(cl, snap):
+        if not COMMIT.fullmatch(args.head) or not snap["head"].startswith(args.head.lower()):
+            raise Refused(f"the PR is at {snap['head'][:7]}, not at the audited commit: audit again")
         known = {i["id"]: i for i in cl.criteria}
-        ids = list(dict.fromkeys([*results, *findings]))
+        ids.extend(dict.fromkeys([*results, *findings]))
         unknown = [x for x in ids if x not in known]
         if unknown:
             raise Refused(f"no criterion {', '.join(unknown)} in the contract: nothing recorded")
@@ -240,6 +239,7 @@ def cmd_audit(args, adapter) -> int:
                 waived.append(cid)
                 continue
             _record(item, snap["head"], *results.get(cid, ("gap", "")), findings.get(cid, []))
+    _, cl = pr.merged(record)
     for cid in waived:
         print(f"{cid} stays waived by the user")
     left = [i["id"] for i in cl.criteria if cl.state(i) not in ("fixed", "answered")]

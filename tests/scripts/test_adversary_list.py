@@ -359,3 +359,20 @@ def test_what_the_host_would_refuse_to_merge_blocks():
     snap = snapshot(blocked=["the PR is a draft", "two\nlines"])
     cl = met(snap)
     assert lst.blockers(cl, snap, 0) == ["the PR is a draft", "two lines"]
+
+
+def test_a_criterion_keeps_its_id_and_a_dropped_id_is_not_used_again(tmp_path):
+    path = tmp_path / "l.md"
+    with lst.edit(path) as cl:
+        cl.set_criteria(["a", "b", "c"])
+    with lst.edit(path) as cl:
+        cl.set_criteria(["c", "a"])
+    with lst.edit(path) as cl:
+        cl.set_criteria(["new", "c", "a"])
+    assert [(c["id"], c["text"]) for c in lst.load(path).criteria] == [("C4", "new"), ("C3", "c"), ("C1", "a")]
+
+
+def test_a_list_saved_without_the_counter_starts_after_its_highest_id():
+    cl = lst.Checklist({}, [{"id": "C7", "text": "old", "state": "open"}])
+    cl.set_criteria(["old", "new"])
+    assert [c["id"] for c in cl.criteria] == ["C7", "C8"]

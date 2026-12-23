@@ -121,12 +121,12 @@ class Bitbucket:
     def find(self, branch: str) -> int:
         name = branch.replace("\\", "\\\\").replace('"', '\\"')
         query = urlencode({"q": f'source.branch.name="{name}" AND state="OPEN"'})
-        rows = self._call("GET", self._pulls("?" + query)).get("values")
+        # a fork's branch can have the same name, and be the only one: only a PR from this repository is taken
+        rows = [r for r in self._all(self._pulls("?" + query))
+                if str(((r.get("source") or {}).get("repository") or {}).get("full_name")).lower() == self.repo.lower()]
         if not rows:
             raise host.HostError("no open pull request for this branch: give its number or URL")
-        if len(rows) > 1:  # a fork's branch can have the same name
-            rows = [r for r in rows if ((r.get("source") or {}).get("repository") or {}).get("full_name") == self.repo]
-        if len(rows) != 1:
+        if len(rows) > 1:
             raise host.HostError("this branch name has several open pull requests: give the number or URL")
         return int(rows[0]["id"])
 

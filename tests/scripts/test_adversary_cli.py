@@ -264,8 +264,9 @@ def test_contract_never_drops_a_criterion_silently(run, repo):
     assert [i["text"] for i in listed(repo).criteria] == ["a", "b", "c"]
     assert "approved" not in listed(repo).header
     assert run("contract", "--source", "-", stdin="c\nb\na\nd\n")[0] == 0
+    assert [i["id"] for i in listed(repo).criteria] == ["C3", "C2", "C1", "C4"]  # ids stay, the order is the contract's
     code, out = run("contract", "--source", "-", "--user-said", "only b now", stdin="b\n")
-    assert code == 0 and "dropped: C1 c" in out and "dropped: C4 d" in out
+    assert code == 0 and "dropped: C3 c" in out and "dropped: C4 d" in out
     assert [i["text"] for i in listed(repo).criteria] == ["b"]
 
 
@@ -564,7 +565,7 @@ SSH_HOSTNAME = adversary_actions.ssh_hostname  # taken before the guard replaces
     ("git@gitlab.com:o/r.git", "gitlab.com"), ("https://gitlab.com/o/r.git", "github.com"),
     ("git@github-work:o/r.git", "gitlab.com"), ("ssh://git@github-work/o/r.git", "")])
 def test_push_refused_to_the_same_name_on_another_server(run, repo, fake, monkeypatch, url, resolves):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name: resolves)
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: resolves)
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     before = fake.head()
     commit(repo, "two")
@@ -574,7 +575,7 @@ def test_push_refused_to_the_same_name_on_another_server(run, repo, fake, monkey
 
 @pytest.mark.parametrize("url", ["git@github-work:o/r.git", "git@ssh.github.com:o/r.git"])
 def test_push_through_another_name_of_the_server(run, repo, fake, monkeypatch, url):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name: {"github-work": "github.com"}.get(name, name))
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: {"github-work": "github.com"}.get(name, name))
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     tip = commit(repo, "two")
     run("push", "--consent")
@@ -737,14 +738,14 @@ def test_a_waiver_is_not_written_to_a_criterion_that_changed_under_it(run, repo,
         return real(path)
     monkeypatch.setattr(lst, "edit", replaced_first)
     code, out = run("mark", "C1", "answered", "--note", "later", "--user-said", "skip it")
-    assert code == 2 and "changed" in out and listed(repo).get("C1")["state"] == "open"
+    assert code == 2 and "no item C1" in out and listed(repo).get("C2")["state"] == "open"
 
 
 @pytest.mark.parametrize("url", ["git@github.com:o/r.git", "ssh://git@github.com/o/r.git"])
 @pytest.mark.parametrize("resolves", ["gitlab.com", ""])
 def test_push_refused_when_the_ssh_config_sends_the_server_name_elsewhere(run, repo, fake, monkeypatch, url,
                                                                           resolves):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name: resolves)
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: resolves)
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     before = fake.head()
     commit(repo, "two")
@@ -754,7 +755,7 @@ def test_push_refused_when_the_ssh_config_sends_the_server_name_elsewhere(run, r
 
 def test_a_host_is_looked_up_once(run, repo, fake, monkeypatch):
     asked = []
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name: asked.append(name) or name)
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: asked.append(name) or name)
     git("config", "--add", "remote.origin.pushurl", "git@github.com:o/r", cwd=repo)
     commit(repo, "two")
     run("push", "--consent")
@@ -792,28 +793,31 @@ def test_sync_records_the_repository_of_the_pr_branch(run, repo, fake):
 
 
 def answering(folder, name, hostname):
-    """An ssh stand-in that answers -G, only when its arguments arrive as git would pass them."""
+    """A script for git's shell that answers -G, only when its arguments arrive as git would pass them."""
     path = folder / f"{name}.sh"
-    path.write_text(f'#!/bin/sh\n[ "$1 $2 $3" = "-G -- alias" ] || [ "$2 $3 $4" = "-G -- alias" ] || exit 1\n'
+    path.write_text(f'[ "$1 $2 $3" = "-G -- alias" ] || [ "$2 $3 $4" = "-G -- alias" ] || exit 1\n'
                     f'echo "hostname {hostname}"\n', newline="\n")
-    path.chmod(0o755)
-    return path
+    return f'sh "{path.as_posix()}"'
 
 
 def test_the_ssh_asked_is_the_one_git_would_run(repo, monkeypatch):
-    folder = repo.parent
-    monkeypatch.setenv("GIT_SSH", str(answering(folder, "program", "from-git-ssh")))
+    calls = []
+
+    def program(argv, **kwargs):  # GIT_SSH is a program: a script cannot be started as one on every system
+        calls.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="hostname from-git-ssh\n")
+    monkeypatch.setenv("GIT_SSH", "C:/tools/my ssh.exe")
     git("config", "--unset", "core.sshCommand", cwd=repo)
-    assert SSH_HOSTNAME("alias") == "from-git-ssh"
-    configured = answering(folder, "configured", "from-config").as_posix()
-    git("config", "core.sshCommand", f'sh "{configured}" -F', cwd=repo)
+    assert SSH_HOSTNAME("alias", "git", 22, run=program) == "from-git-ssh"
+    assert calls == [["C:/tools/my ssh.exe", "-G", "-p", "22", "--", "git@alias"]]
+    git("config", "core.sshCommand", f'{answering(repo.parent, "configured", "from-config")} -F', cwd=repo)
     assert SSH_HOSTNAME("alias") == "from-config"
-    monkeypatch.setenv("GIT_SSH_COMMAND", f'sh "{answering(folder, "env", "from-env").as_posix()}"')
+    monkeypatch.setenv("GIT_SSH_COMMAND", answering(repo.parent, "env", "from-env"))
     assert SSH_HOSTNAME("alias") == "from-env"
 
 
 def test_push_says_to_use_https_when_ssh_cannot_say_where_it_goes(run, repo, fake, monkeypatch):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name: "")
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: "")
     commit(repo, "two")
     code, out = run("push", "--consent")
     assert code == 2 and "did not answer -G" in out and "https://github.com/o/r.git" in out
@@ -835,3 +839,76 @@ def test_status_is_not_stopped_by_another_prs_damaged_list(repo, fake, capsys, a
     assert got.err.count(damaged.name) == (1 if searched else 0)
     lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9}).write_text("- [ ] C1 cut", encoding="utf-8")
     assert adversary.main(["status", "--pr", "9"]) == 2  # its own damaged list still stops it
+
+
+def another_session_syncs_after_the_next_read(fake, monkeypatch, body):
+    real = fake.snapshot
+
+    def stale(n):
+        got = real(n)
+        monkeypatch.setattr(fake, "snapshot", real)
+        fake.add(body=body)
+        assert adversary.main(["sync", "--pr", "9"], adapter=fake) == 0
+        return got
+    monkeypatch.setattr(fake, "snapshot", stale)
+
+
+def test_sync_never_merges_a_reading_older_than_the_list(run, repo, fake, monkeypatch):
+    another_session_syncs_after_the_next_read(fake, monkeypatch, "new since the read")
+    assert run("sync")[0] == 0
+    item = listed(repo).get("P1")
+    assert item["state"] == "open" and not item.get("gone")
+
+
+def test_reply_never_acts_on_a_reading_older_than_the_list(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    another_session_syncs_after_the_next_read(fake, monkeypatch, "edited, unread")
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "changed since it was read" in out and fake.replies == [] and fake.resolved == []
+
+
+def test_a_list_that_keeps_changing_is_given_up_on(run, repo, fake, monkeypatch):
+    real, reads = fake.snapshot, []
+    path = lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9})
+
+    def busy(n):
+        reads.append(n)
+        with lst.edit(path) as cl:
+            cl.header["rev"] = len(reads) + 100
+        return real(n)
+    monkeypatch.setattr(fake, "snapshot", busy)
+    code, out = run("sync")
+    assert code == 2 and "kept changing" in out and len(reads) == adversary_actions.READ_TRIES
+
+
+def test_an_audit_of_a_dropped_criterion_is_refused(run, repo, fake):
+    run("contract", "--source", "-", stdin="a\nb\n")
+    run("contract", "--source", "-", "--user-said", "not a", stdin="b\nc\n")
+    assert [i["id"] for i in listed(repo).criteria] == ["C2", "C3"]
+    code, out = run("audit", "--head", fake.head(), stdin="C1 met a.py:1\n")
+    assert code == 2 and "no criterion C1" in out
+
+
+def test_ssh_is_asked_with_the_user_and_port_git_passes(run, repo, fake, monkeypatch):
+    asked = []
+    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda *a: asked.append(a) or "github.com")
+    git("config", "--add", "remote.origin.pushurl", "ssh://bot@github.com:2222/o/r.git", cwd=repo)
+    git("config", "--add", "remote.origin.pushurl", "me@github.com:o/r", cwd=repo)
+    commit(repo, "two")
+    run("push", "--consent")
+    assert sorted(asked, key=str) == sorted([("github.com", "git", None), ("github.com", "bot", 2222),
+                                             ("github.com", "me", None)], key=str)
+
+
+def test_ssh_hostname_passes_user_and_port_and_refuses_options(repo, monkeypatch):
+    calls = []
+
+    def ssh(argv, **kwargs):
+        calls.append(argv[1:])
+        return types.SimpleNamespace(returncode=0, stdout="hostname gitlab.com\n")
+    monkeypatch.delenv("GIT_SSH")
+    git("config", "--unset", "core.sshCommand", cwd=repo)
+    assert SSH_HOSTNAME("github.com", "git", 2222, run=ssh) == "gitlab.com"
+    assert calls == [["-G", "-p", "2222", "--", "git@github.com"]]
+    assert SSH_HOSTNAME("github.com", "-oProxyCommand=x", None, run=ssh) == "" and len(calls) == 1
