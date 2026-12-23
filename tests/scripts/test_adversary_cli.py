@@ -1025,3 +1025,102 @@ def test_a_thread_not_read_whole_is_neither_answered_nor_resolved(run, fake, mon
         argv = [*argv[:-1], fake.head(), "--text", "done"]
     code, out = run(*argv)
     assert code == 2 and "not every post" in out and fake.replies == [] and fake.resolved == []
+
+
+def sync_as_another_session(fake, *resolved):
+    """The host sets the thread's resolution to each value in turn, and another session syncs after each."""
+    for value in resolved:
+        fake.threads["thread:1"]["resolved"] = value
+        assert adversary.main(["sync", "--pr", "9"], adapter=fake) == 0
+
+
+def during_the_post(fake, monkeypatch, act):
+    real = fake.reply
+
+    def post_then_act(*args):
+        url = real(*args)
+        monkeypatch.setattr(fake, "reply", real)
+        act()
+        return url
+    monkeypatch.setattr(fake, "reply", post_then_act)
+
+
+@pytest.mark.parametrize("bot", [False, True])
+@pytest.mark.parametrize("resolved_at_read", [False, True])
+def test_a_reopening_synced_while_replying_stays_open(run, repo, fake, monkeypatch, bot, resolved_at_read):
+    fake.add(bot=bot)
+    fake.threads["thread:1"]["resolved"] = resolved_at_read
+    run("show", "P1")
+    argv = ["reply", "P1", "--fixed", fake.head(), "--text", "done"] if bot else \
+        ["reply", "P1", "--answered", "--text", "no"]
+    seen = (False,) if resolved_at_read else (True, False)
+    during_the_post(fake, monkeypatch, lambda: sync_as_another_session(fake, *seen))
+    code, out = run(*argv)
+    item = listed(repo).get("P1")
+    assert code == 2 and "changed" in out and fake.resolved == []
+    assert (item["state"], item["again"], item["note"]) == ("open", True, "reopened on the host")
+    run("show", "P1")
+    assert run(*argv)[0] == 0 and len(fake.replies) == 2  # the second reply answers the reopening
+    assert listed(repo).get("P1")["state"] == ("fixed" if bot else "answered")
+    assert fake.resolved == (["thread:1"] if bot else [])
+
+
+def test_a_reopening_known_before_the_resolve_is_not_resolved_over(run, repo, fake, monkeypatch):
+    fake.add(bot=True)
+    run("show", "P1")
+    real = adversary_actions._set_item
+
+    def write_then_reopen(*args, **values):
+        done = real(*args, **values)
+        monkeypatch.setattr(adversary_actions, "_set_item", real)
+        sync_as_another_session(fake, True, False)
+        return done
+    monkeypatch.setattr(adversary_actions, "_set_item", write_then_reopen)
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "not resolved" in out and fake.resolved == []
+    assert listed(repo).get("P1")["state"] == "open"
+
+
+@pytest.mark.parametrize("state, note", [("needs-me", "a choice"), ("answered", "a summary"), ("open", "look")])
+def test_a_reply_does_not_overwrite_another_sessions_mark(run, repo, fake, monkeypatch, state, note):
+    fake.add(bot=True, kind="comment")
+    run("show", "P1")
+    during_the_post(fake, monkeypatch,
+                    lambda: adversary.main(["mark", "P1", state, "--note", note, "--pr", "9"], adapter=fake))
+    code, out = run("reply", "P1", "--answered", "--text", "no")
+    item = listed(repo).get("P1")
+    assert code == 2 and "changed" in out
+    assert (item["state"], item["note"]) == ("needs me" if state == "needs-me" else state, note)
+
+
+@pytest.mark.parametrize("state", ["needs-me", "answered"])
+def test_a_mark_does_not_overwrite_a_reopening_it_did_not_see(run, repo, fake, monkeypatch, state):
+    fake.add()
+    fake.threads["thread:1"]["resolved"] = True
+    run("show", "P1")
+    real = lst.edit
+
+    def reopened_first(path):
+        monkeypatch.setattr(lst, "edit", real)
+        sync_as_another_session(fake, False)
+        return real(path)
+
+    def arm():
+        monkeypatch.setattr(lst, "edit", reopened_first)
+    if state == "answered":  # arm only after the mark has merged its own reading
+        checked = adversary_actions._need_shown
+        monkeypatch.setattr(adversary_actions, "_need_shown", lambda *args: checked(*args) or arm())
+    else:
+        arm()
+    code, out = run("mark", "P1", state, "--note", "seen")
+    item = listed(repo).get("P1")
+    assert code == 2 and "changed" in out
+    assert (item["state"], item["again"], item["note"]) == ("open", True, "reopened on the host")
+
+
+def test_a_list_saved_without_the_counter_takes_a_reply(run, repo, fake):
+    fake.add()
+    run("show", "P1")
+    assert "seq" not in listed(repo).get("P1")
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    assert listed(repo).get("P1")["state"] == "answered"

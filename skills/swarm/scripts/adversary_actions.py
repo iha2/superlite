@@ -230,11 +230,12 @@ def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
     return not sha or bool(done["sha"]) and sha.startswith(done["sha"])
 
 
-def _set_item(pr: Pr, item_id: str, fp: str, **values) -> bool:
-    """Update a comment only while it is still the one replied to: another session may have synced a newer message."""
+def _set_item(pr: Pr, item_id: str, seen: tuple, **values) -> bool:
+    """Update a comment only while it is as the reply took it: another session may have synced a newer message or a
+    reopening, or marked it. Refused, the item is left as it is."""
     with lst.edit(pr.path) as cl:
         item = item_of(cl, item_id)
-        same = item["fp"] == fp
+        same = lst.stamp(item) == seen
         if same:
             item.update(values)
             cl.moved()  # the reply or the resolved thread is on the host now
@@ -267,24 +268,28 @@ def cmd_reply(args, adapter) -> int:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
         url = pr.adapter.reply(pr.n, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
         print(f"{item['id']}: replied {url}")
-    moved = f"{item['id']}: replied, but the comment changed meanwhile and stays open: run show {item['id']}"
-    if not _set_item(pr, item["id"], comment["fp"], state=wanted, sha=sha, note="", again=False):
+    seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
+    moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
+    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False):
         raise Refused(moved)
     close = comment["resolvable"] and not comment["resolved"] and (wanted == "fixed" or comment["bot"])
     if not close:
         return 0
+    if lst.stamp(lst.load(pr.path).get(item["id"])) != seen:  # a reopening the list knows of is not resolved over
+        raise Refused(f"{moved} (the thread was not resolved)")
     try:
         pr.adapter.resolve(pr.n, comment)
     except host.HostError as e:
         raise Refused(f"{item['id']}: replied, but the thread is still open ({e}): run reply again") from None
-    if not _set_item(pr, item["id"], comment["fp"], closed=True):
+    if not _set_item(pr, item["id"], seen, closed=True):
         raise Refused(f"{moved} (its thread was already resolved)")
     print(f"{item['id']}: thread resolved")
     return 0
 
 
-def _check_answered(pr: Pr, item_id: str) -> dict:
-    """A comment is answered without a reply only when none can be due. Returns the post that was checked."""
+def _check_answered(pr: Pr, item_id: str) -> tuple:
+    """A comment is answered without a reply only when none can be due. Returns (the post that was checked, the
+    stamp of its item after this check's merge)."""
     item = _listed_comment(pr, item_id)
     snap, cl = pr.merged()
     comment = _post_of(snap, item)
@@ -292,7 +297,7 @@ def _check_answered(pr: Pr, item_id: str) -> dict:
     if not comment or not (comment["resolved"] or comment["bot"] and not comment["resolvable"]):
         raise Refused(f"{item_id} is due a reply: use reply {item_id} --answered --text")
     _need_shown(cl.get(item_id), comment)
-    return comment
+    return comment, (comment["fp"], lst.stamp(cl.get(item_id))[1])
 
 
 def _mark(item: dict, new: str, note: str, user_said: str) -> None:
@@ -316,14 +321,18 @@ def cmd_mark(args, adapter) -> int:
     criterion = before["id"][0] == "C"
     if new == "answered" and criterion and not said:
         raise Refused("only the user can waive a criterion: --user-said with their words")
-    checked = _check_answered(pr, args.id) if new == "answered" and not criterion else None
+    checked, seen = None, lst.stamp(before)
+    if new == "answered" and not criterion:
+        checked, seen = _check_answered(pr, args.id)
     with lst.edit(pr.path) as cl:
         item = item_of(cl, args.id)
-        # another session may have written since: what was checked must still be what is listed. A criterion's id
-        # never takes another text, so finding it by id is enough
-        if checked and item["fp"] != checked["fp"]:
+        # another session may have written since: the comment must still be what was checked or read. A criterion
+        # has neither mark, and its id never takes another text
+        if lst.stamp(item) != seen:
             raise Refused(f"{item['id']} changed meanwhile, nothing marked: read it again")
         _mark(item, new, note, said)
+        if not criterion:
+            lst.changed_outside(item)  # a reply under way must not write over this
         if checked:
             item["closed"] = checked["resolved"]  # so that a later reopening is noticed
             cl.moved()

@@ -8,7 +8,8 @@ had_checks, expected (checks awaited on this head), head_at, synced_at, synced, 
 asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
 last_c (highest criterion id ever used), consent (to push); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence. Comment: key, fp, author, bot, kind,
-path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted).
+path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
+seq (0 when missing; raised when the comment is changed, reopened, deleted, back, or marked: see `stamp`).
 """
 from __future__ import annotations
 
@@ -62,6 +63,16 @@ def summary(cl: Checklist, item: dict) -> str:
         note = f" ({clean(item['note'], 160)})" if item.get("note") else ""
         return f"{item['id']} {cl.state(item)}: {line(item['text'])}{note}"
     return f"{item['id']} {cl.state(item)}: {_about(item)}"
+
+
+def stamp(item: dict) -> tuple:
+    """What a command acted on: a comment's fingerprint and its counter. A write is saved only while both hold."""
+    return item.get("fp"), item.get("seq", 0)
+
+
+def changed_outside(item: dict) -> None:
+    """Count a change of a comment's state that a command already acting on it has not seen."""
+    item["seq"] = item.get("seq", 0) + 1
 
 
 def review_key(review: dict) -> str:
@@ -172,6 +183,8 @@ def _drop_deleted(items: list, present: set) -> None:
     for item in items:
         if item["key"] in present:
             continue
+        if not item.get("gone"):
+            changed_outside(item)
         item.update(gone=True, resolvable=False)  # no thread is left to resolve
         if item["state"] in ("open", "needs me"):
             item.update(state="answered", note="deleted on the host")
@@ -180,10 +193,13 @@ def _drop_deleted(items: list, present: set) -> None:
 def _update(item: dict, c: dict) -> None:
     if c.get("incomplete") and item["fp"] is not None:
         return  # a cut reading has another fingerprint for the same posts: the gap blocks `ready` until a whole one
-    if item.pop("gone", False):  # the note also keeps an old reply of ours from closing it again
+    back = item.pop("gone", False)
+    if back:  # the note also keeps an old reply of ours from closing it again
         item.update(state="open", note="back on the host", sha="")
     changed = item["fp"] != c["fp"]
     reopened = bool(item.get("closed")) and not c["resolved"]
+    if item["fp"] is not None and (back or changed or reopened):
+        changed_outside(item)
     if changed or reopened:
         item.update(state="open", again=reopened and not changed, note="reopened on the host" if reopened else "", sha="")
     item.update(fp=c["fp"], author=clean(c["author"], 40), bot=c["bot"], kind=c["kind"], path=clean(c["path"], 120),
