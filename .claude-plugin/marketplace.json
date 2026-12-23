@@ -8,7 +8,7 @@
     {
       "name": "superlite",
       "description": "Lightweight Claude Code skills for the build lifecycle: one approval gate, parallel waves, short reports",
-      "version": "4.5.2",
+      "version": "4.5.3",
       "source": {"source": "github", "repo": "iha2/superlite", "ref": "release"},
       "author": {
         "name": "Iheatu Chris Wogu"
@@ -28,6 +28,15 @@
       "description": "Warp factory kind for superlite: send and follow runs on Warp with /superlite:send",
       "version": "0.1.0",
       "source": {"source": "github", "repo": "iha2/superlite-warp"},
+      "author": {
+        "name": "Iheatu Chris Wogu"
+      }
+    },
+    {
+      "name": "adversary",
+      "description": "Optional: hold a PR to its plan, ticket or spec until merge with /superlite:adversary - fixes gaps and review-only comments",
+      "version": "0.1.0",
+      "source": {"source": "github", "repo": "iha2/adversary"},
       "author": {
         "name": "Iheatu Chris Wogu"
       }

@@ -57,6 +57,7 @@ Each run starts its own session automatically (`superlite-cli session ensure`): 
 | `/superlite:send <text>`, `/superlite:factory <verb>` | Send a run to the active factory (`--plan FILE`, `--superlite`) and manage factories: `list`, `add`, `use`, `login`, `logout`, `mcp`. superlite-cloud is built in; `superlite-warp` is an optional plugin: install it only if you use Warp Factories (`/plugin install superlite-warp@superlite-dev`) |
 | `/superlite:runs`, `/superlite:watch`, `/superlite:attach`, `/superlite:give`, `/superlite:detach` | Work with runs on a factory; `<factory>:<ref>` (for example `warp:1a2b3c4d`) names a run on that factory, a bare ref uses the active one |
 | `/superlite:review`, `/superlite:report`, `/superlite:finish` | Review a branch, read build reports, finish the branch |
+| `/superlite:adversary [plan\|ticket\|doc] [PR] [--push] [--check\|--status\|--stop]` | Hold the PR to its plan until it merges: audits the diff, acts on review-only comments (Copilot, CodeRabbit), pushes fixes, never merges. `adversary` is an optional plugin: install it only if you want this (`/plugin install adversary@superlite-dev`) |
 | `/superlite:merged [slug\|branch\|PR]` | After the PR merges: confirm it with `gh`, update local main, close the session, delete the local branch |
 | `/superlite:close [slug\|branch]` | End a session without a merge: archive its run, remove its worktree, keep or delete the local branch |
 | `/superlite:setup`, `/superlite:intro`, `/superlite:help [section]` | First-run check, the intro screen, the detailed help |
@@ -98,7 +99,7 @@ A read-only view, offered when you approve the plan (reply `approve map`), or op
 
 ### Runs pane
 
-`superlite-cli runs_tui` (or `/superlite:runs-tui`) opens a side pane in herdr or tmux that lists every run you can see on your factory, live: a symbol and a word per status (`⠋ running`, `? answer?`, `▤ approve?`, `✔ done`, `✘ failed`), a step bar, and the age of the last change. It opens by itself at session start and after `/superlite:send`.
+`superlite-cli runs_tui` (or `/superlite:runs-tui`) opens a side pane in herdr or tmux that lists every run you can see on your factory, live: a symbol and a word per status (`⠋ running`, `? answer?`, `▤ approve?`, `✔ done`, `✘ failed`), a step bar, and the age of the last change. It opens by itself after `/superlite:send` and `/superlite:attach`, never at session start.
 
 - Keys: `↑↓` move, `⏎` open a run (feed, plus a box to nudge, answer or `/approve`; `/cancel` asks `y/N` first), `p` plan, `t` time window, `l` live only, `w` needs-you, `s` status, `c` symbols only, `?` help, `q` quit. In a run, `Esc` goes back and `[` `]` switch runs.
 - It closes on: `q`; `superlite-cli runs_tui close`; the session ending; the owning session dying; 20 idle minutes with no live run; `auto off`.
