@@ -7,7 +7,8 @@ Header: host, repo, pr, url, state, head, branch, base, decision, conflict, me (
 had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (see `moved`); reviews (keys seen),
 asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
 last_c (highest criterion id ever used), consent (to push); rows.
-Every item: id, state, text, note. Criterion: head (commit checked), evidence. Comment: key, fp, author, bot, kind,
+Every item: id, state, text, note. Criterion: head (commit checked), evidence, marked (the head when marked).
+Comment: replied (the fp our last reply answered), key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, or marked: see `stamp`).
 
@@ -328,7 +329,13 @@ def path_for(cwd: Path, target: dict) -> Path:
     if not target.get("pr"):
         raise ValueError("no PR number for the checklist")
     name = f"{target['server']}-{target['repo'].replace('/', '__')}-{target['pr']}"
-    return state.hub_root(cwd) / state.DIR_NAME / "adversary" / (re.sub(r"[^\w.-]", "_", name) + ".md")
+    folder = state.hub_root(cwd) / state.DIR_NAME / "adversary"
+    path = folder / (re.sub(r"[^\w.-]", "_", name).lower() + ".md")  # hosts take a repository's name in any case
+    if path.is_file():
+        return path
+    # one saved under the spelling of its URL stays in use; of several, the one last written
+    older = [p for p in folder.glob("*.md") if p.name.lower() == path.name]
+    return max(older, key=lambda p: p.stat().st_mtime) if older else path
 
 
 def needs_resolve(item: dict) -> bool:

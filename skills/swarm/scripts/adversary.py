@@ -208,7 +208,7 @@ def _audit_lines(text: str) -> tuple:
 
 
 def _record(item: dict, head: str, result: str, why: str, found: list) -> None:
-    for key in ("evidence", "note"):
+    for key in ("evidence", "note", "marked"):
         item.pop(key, None)
     item["head"] = head
     if found:
@@ -220,10 +220,15 @@ def _record(item: dict, head: str, result: str, why: str, found: list) -> None:
         item.update(state=RESULTS[result], note=f"{label}: {why}")
 
 
+def _recorded_against(item: dict, head: str) -> bool:
+    """A gap or a mark recorded at this very commit. The auditor's start is not known, so its `met` may be older."""
+    return item["state"] in ("open", "needs me") and head in (item.get("head"), item.get("marked"))
+
+
 def cmd_audit(args, adapter) -> int:
     results, findings = _audit_lines(sys.stdin.read())
     pr = Pr(args.pr, adapter)
-    waived, ids = [], []
+    waived, ids, held = [], [], []
 
     def record(cl, snap):
         if not COMMIT.fullmatch(args.head) or not snap["head"].startswith(args.head.lower()):
@@ -238,13 +243,21 @@ def cmd_audit(args, adapter) -> int:
             if item["state"] == "answered" and not item.get("head"):
                 waived.append(cid)
                 continue
-            _record(item, snap["head"], *results.get(cid, ("gap", "")), findings.get(cid, []))
+            result, why = results.get(cid, ("gap", ""))
+            met = result == "met" and not findings.get(cid)
+            if met and not args.recheck and _recorded_against(item, snap["head"]):
+                held.append(cid)
+                continue
+            _record(item, snap["head"], result, why, findings.get(cid, []))
     _, cl = pr.merged(record)
     for cid in waived:
         print(f"{cid} stays waived by the user")
     left = [i["id"] for i in cl.criteria if cl.state(i) not in ("fixed", "answered")]
-    print(f"recorded {len(ids) - len(waived)}; criteria left: {', '.join(left) or 'none'}")
-    return 0
+    print(f"recorded {len(ids) - len(waived) - len(held)}; criteria left: {', '.join(left) or 'none'}")
+    if held:
+        print(f"{', '.join(held)} not recorded as met: a gap or mark was recorded at this commit. If this audit began "
+              "after it, send the lines again with --recheck")
+    return 2 if held else 0
 
 
 # ---- ready, watch -------------------------------------------------------------------------------------------------
@@ -302,7 +315,10 @@ def _parser() -> argparse.ArgumentParser:
     contract.add_argument("--add", action="store_true")
     contract.add_argument("--wait-approval", action="store_true")
     contract.add_argument("--user-said", help="the user's words that allow dropping a criterion")
-    verb("audit", cmd_audit).add_argument("--head", required=True)
+    audit = verb("audit", cmd_audit)
+    audit.add_argument("--head", required=True)
+    audit.add_argument("--recheck", action="store_true",
+                       help="this audit began after the gap or mark at this commit: its `met` replaces it")
     reply = verb("reply", cmd_reply)
     reply.add_argument("id")
     kind = reply.add_mutually_exclusive_group(required=True)

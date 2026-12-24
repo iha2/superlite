@@ -55,6 +55,10 @@ Two waits have limits:
 - A requested AI review holds `ready` for 30 minutes. After that it no longer blocks, and `ready` names it.
 - If the commit before had checks that have not started on the new one, `ready` waits 10 minutes for them.
 
+Sessions of one clone share the list and its locks. Two separate clones share nothing, so do not run both on one PR.
+
+`reply` reads a thread again just before it resolves it. A post or a reopening that arrives between that read and the resolve is missed, as is a thread reopened by hand that no sync saw resolved.
+
 ## Watching
 
 The watch runs while the PR is open. It reports events by id and name, never comment text. It ends when the PR merges or closes, or with `--stop`.

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import adversary  # noqa: E402
 import adversary_actions  # noqa: E402
+import adversary_remote  # noqa: E402
 import adversary_host as host  # noqa: E402
 import adversary_list as lst  # noqa: E402
 import base  # noqa: E402
@@ -91,6 +92,9 @@ class Fake:
         if item["kind"] == "thread":
             self.threads[item["key"]]["messages"].append(host.message("me", body, "2026-01-02T00:00:00Z", me=True))
         return URL + "#reply"
+
+    def thread(self, n, item):
+        return next((c for c in self.snapshot(n)["comments"] if c["key"] == item["key"]), None)
 
     def resolve(self, n, item):
         if self.fail_resolve:
@@ -559,14 +563,14 @@ def test_no_test_here_can_push_to_a_real_host(repo):
     assert got.returncode != 0 and "transport 'https' not allowed" in got.stderr
 
 
-SSH_HOSTNAME = adversary_actions.ssh_hostname  # taken before the guard replaces it
+SSH_HOSTNAME = adversary_remote.ssh_hostname  # taken before the guard replaces it
 
 
 @pytest.mark.parametrize("url, resolves", [
     ("git@gitlab.com:o/r.git", "gitlab.com"), ("https://gitlab.com/o/r.git", "github.com"),
     ("git@github-work:o/r.git", "gitlab.com"), ("ssh://git@github-work/o/r.git", "")])
 def test_push_refused_to_the_same_name_on_another_server(run, repo, fake, monkeypatch, url, resolves):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: resolves)
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: resolves)
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     before = fake.head()
     commit(repo, "two")
@@ -576,7 +580,7 @@ def test_push_refused_to_the_same_name_on_another_server(run, repo, fake, monkey
 
 @pytest.mark.parametrize("url", ["git@github-work:o/r.git", "git@ssh.github.com:o/r.git"])
 def test_push_through_another_name_of_the_server(run, repo, fake, monkeypatch, url):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: {"github-work": "github.com"}.get(name, name))
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: {"github-work": "github.com"}.get(name, name))
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     tip = commit(repo, "two")
     run("push", "--consent")
@@ -746,7 +750,7 @@ def test_a_waiver_is_not_written_to_a_criterion_that_changed_under_it(run, repo,
 @pytest.mark.parametrize("resolves", ["gitlab.com", ""])
 def test_push_refused_when_the_ssh_config_sends_the_server_name_elsewhere(run, repo, fake, monkeypatch, url,
                                                                           resolves):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: resolves)
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: resolves)
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     before = fake.head()
     commit(repo, "two")
@@ -756,7 +760,7 @@ def test_push_refused_when_the_ssh_config_sends_the_server_name_elsewhere(run, r
 
 def test_a_host_is_looked_up_once(run, repo, fake, monkeypatch):
     asked = []
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: asked.append(name) or name)
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: asked.append(name) or name)
     git("config", "--add", "remote.origin.pushurl", "git@github.com:o/r", cwd=repo)
     commit(repo, "two")
     run("push", "--consent")
@@ -818,7 +822,7 @@ def test_the_ssh_asked_is_the_one_git_would_run(repo, monkeypatch):
 
 
 def test_push_says_to_use_https_when_ssh_cannot_say_where_it_goes(run, repo, fake, monkeypatch):
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda name, *_: "")
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: "")
     commit(repo, "two")
     code, out = run("push", "--consent")
     assert code == 2 and "did not answer -G" in out and "https://github.com/o/r.git" in out
@@ -893,7 +897,7 @@ def test_an_audit_of_a_dropped_criterion_is_refused(run, repo, fake):
 
 def test_ssh_is_asked_with_the_user_and_port_git_passes(run, repo, fake, monkeypatch):
     asked = []
-    monkeypatch.setattr(adversary_actions, "ssh_hostname", lambda *a: asked.append(a) or "github.com")
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda *a: asked.append(a) or "github.com")
     git("config", "--add", "remote.origin.pushurl", "ssh://bot@github.com:2222/o/r.git", cwd=repo)
     git("config", "--add", "remote.origin.pushurl", "me@github.com:o/r", cwd=repo)
     commit(repo, "two")
@@ -1215,14 +1219,16 @@ def test_a_lock_left_by_a_killed_session_does_not_block(run, repo, fake, monkeyp
     code = (f"import sys; sys.path.insert(0, {scripts!r}); import adversary_list as l\n"
             f"with l.hold({str(path)!r}, 'P1', 'x'):\n    print('held', flush=True); sys.stdin.read()\n")
     holder = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    monkeypatch.setattr(lst, "WAIT_S", 0, raising=False)
     try:
         assert holder.stdout.readline() == "held\n"
-        assert run("reply", "P1", "--answered", "--text", "no")[0] == 2 and fake.replies == []  # a live holder keeps it
+        with monkeypatch.context() as m:
+            m.setattr(lst, "WAIT_S", 0)
+            assert run("reply", "P1", "--answered", "--text", "no")[0] == 2 and fake.replies == []  # a live one keeps it
     finally:
         holder.kill()
+        holder.stdin.close()  # a venv python can be a launcher whose child holds the lock: this ends the child too
         holder.wait(timeout=60)
-    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0  # with the real wait: the lock is freed in time
 
 
 def test_two_sessions_asking_the_reviewers_post_one_trigger(run, repo, fake, monkeypatch):
@@ -1230,3 +1236,166 @@ def test_two_sessions_asking_the_reviewers_post_one_trigger(run, repo, fake, mon
     finish = second_session_during(fake, monkeypatch, "post", ["reviewers"])
     assert run("reviewers")[0] == 0 and finish() == [0]
     assert fake.posts == ["@coderabbitai review"]
+
+
+def during_the_wait(repo, monkeypatch, act):
+    """Another session holds P1; `act` happens while the reply waits for it, then the lock is let go."""
+    held = held_for(repo, "P1")
+    held.__enter__()
+
+    def act_and_let_go(seconds):
+        act()
+        held.__exit__(None, None, None)
+    monkeypatch.setattr(lst, "_pause", act_and_let_go)
+
+
+@pytest.mark.parametrize("what, state", [("a reopening", "open"), ("needs me", "needs me")])
+def test_a_change_recorded_while_waiting_for_the_item_stops_the_reply(run, repo, fake, monkeypatch, what, state):
+    fake.add(bot=True)
+    run("show", "P1")
+    mark = ["mark", "P1", "needs-me", "--note", "ask ann", "--pr", "9"]
+    act = (lambda: sync_as_another_session(fake, True, False)) if what == "a reopening" else \
+        (lambda: adversary.main(mark, adapter=fake))
+    during_the_wait(repo, monkeypatch, act)
+    code, out = run("reply", "P1", "--answered", "--text", "no")
+    assert code == 2 and "changed meanwhile" in out and "show P1" in out
+    assert fake.replies == [] and fake.resolved == [] and listed(repo).get("P1")["state"] == state
+
+
+def not_shown_yet(fake, monkeypatch):
+    """The host accepts a reply, and no reading shows it yet."""
+    monkeypatch.setattr(fake, "reply", lambda n, item, body: fake.replies.append(body) or URL)
+
+
+@pytest.mark.parametrize("bot", [False, True])
+def test_a_reply_the_host_does_not_show_yet_is_not_posted_again(run, repo, fake, monkeypatch, bot):
+    fake.add(bot=bot)
+    run("show", "P1")
+    not_shown_yet(fake, monkeypatch)
+    argv = ["reply", "P1", "--answered", "--text", "no"]
+    fake.fail_resolve = bot  # a person's thread is not ours to resolve; a bot's is, and the first try fails
+    assert run(*argv)[0] == (2 if bot else 0)
+    fake.fail_resolve = False
+    code, out = run(*argv)
+    assert code == 0 and "already replied" in out and len(fake.replies) == 1
+    assert fake.resolved == (["thread:1"] if bot else [])
+
+
+def test_an_item_marked_answered_without_a_reply_can_still_be_replied_to(run, repo, fake):
+    fake.add()
+    fake.threads["thread:1"]["resolved"] = True
+    run("show", "P1")
+    assert run("mark", "P1", "answered", "--note", "settled")[0] == 0
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 1
+
+
+@pytest.mark.parametrize("what", ["a new post", "a reopening synced"])
+def test_a_thread_that_changed_just_before_the_resolve_is_left_open(run, repo, fake, monkeypatch, what):
+    fake.add(bot=True)
+    run("show", "P1")
+    real = fake.thread
+
+    def change_then_read(n, item):
+        if what == "a new post":
+            fake.threads["thread:1"]["messages"].append(host.message("ann", "still wrong", "2026-01-03T00:00:00Z"))
+        else:
+            sync_as_another_session(fake, True, False)
+        return real(n, item)
+    monkeypatch.setattr(fake, "thread", change_then_read)
+    code, out = run("reply", "P1", "--answered", "--text", "no")
+    assert code == 2 and "not resolved" in out and fake.resolved == []
+
+
+def test_a_thread_someone_resolved_meanwhile_is_not_resolved_again(run, repo, fake, monkeypatch):
+    fake.add(bot=True)
+    run("show", "P1")
+    during_the_post(fake, monkeypatch, lambda: fake.threads["thread:1"].update(resolved=True))
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    assert fake.resolved == [] and listed(repo).get("P1")["closed"] is True
+
+
+@pytest.mark.parametrize("older", ["gap", "needs me"])
+def test_an_older_met_does_not_clear_what_was_recorded_at_the_same_commit(run, repo, fake, older):
+    run("contract", "--source", "-", stdin="it works\nit is tested\n")
+    if older == "gap":
+        run("audit", "--head", fake.head(), stdin="C1 gap no guard\n")
+    else:
+        run("mark", "C1", "needs-me", "--note", "which one?")
+    lines = "C1 met a.py:1, test_a\nC2 met a.py:2, test_b\n"
+    code, out = run("audit", "--head", fake.head(), stdin=lines)
+    cl = listed(repo)
+    assert code == 2 and "C1" in out and "--recheck" in out
+    assert cl.state(cl.get("C1")) != "fixed" and cl.state(cl.get("C2")) == "fixed"
+    assert run("audit", "--head", fake.head(), "--recheck", stdin=lines)[0] == 0
+    assert listed(repo).get("C1")["state"] == "fixed"
+
+
+@pytest.mark.parametrize("older", ["gap", "needs me"])
+def test_a_new_commit_needs_no_recheck(run, repo, fake, older):
+    run("contract", "--source", "-", stdin="it works\n")
+    if older == "gap":
+        run("audit", "--head", fake.head(), stdin="C1 gap no guard\n")
+    else:
+        run("mark", "C1", "needs-me", "--note", "which one?")
+    commit(repo, "two")
+    git("push", "-q", "origin", "feat", cwd=repo)
+    assert run("audit", "--head", fake.head(), stdin="C1 met a.py:1, test_a\n")[0] == 0
+
+
+def test_a_repository_spelled_in_another_case_has_one_list(repo):
+    spelled = [lst.path_for(repo, {"server": "github.com", "repo": name, "pr": 9}) for name in ("O/R", "o/r")]
+    assert spelled[0] == spelled[1] and spelled[0].name == "github.com-o__r-9.md"
+
+
+def test_a_list_saved_under_the_old_spelling_is_still_the_list(repo):
+    target = {"server": "github.com", "repo": "Owner/Repo", "pr": 9}
+    folder = lst.path_for(repo, target).parent
+    folder.mkdir(parents=True)
+    old = folder / "github.com-Owner__Repo-9.md"
+    old.write_text("kept")
+    for name in ("Owner/Repo", "owner/repo", "OWNER/REPO"):
+        assert lst.path_for(repo, {**target, "repo": name}).samefile(old)
+    assert len(list(folder.glob("*.md"))) == 1
+
+
+def during_the_read(fake, monkeypatch, act):
+    """`act` is another session's work, done while this command reads the PR."""
+    real = fake.snapshot
+
+    def act_then_read(n):
+        monkeypatch.setattr(fake, "snapshot", real)
+        act()
+        return real(n)
+    monkeypatch.setattr(fake, "snapshot", act_then_read)
+
+
+def another_session(fake, what):
+    if what == "needs me":
+        assert adversary.main(["mark", "P1", "needs-me", "--note", "ask ann", "--pr", "9"], adapter=fake) == 0
+        return
+    fake.threads["thread:1"]["messages"][0]["body"] = "please fix this other thing"
+    assert adversary.main(["sync", "--pr", "9"], adapter=fake) == 0
+
+
+@pytest.mark.parametrize("what, state", [("needs me", "needs me"), ("an edit", "open")])
+@pytest.mark.parametrize("verb", ["reply", "mark"])
+def test_a_change_recorded_during_the_host_read_is_not_written_over(run, repo, fake, monkeypatch, verb, what, state):
+    fake.add(bot=True)
+    fake.threads["thread:1"]["resolved"] = verb == "mark"  # only a settled thread is marked answered without a reply
+    run("show", "P1")
+    during_the_read(fake, monkeypatch, lambda: another_session(fake, what))
+    argv = ["reply", "P1", "--answered", "--text", "no"] if verb == "reply" else \
+        ["mark", "P1", "answered", "--note", "settled"]
+    code, out = run(*argv)
+    assert code == 2 and "show P1" in out
+    assert fake.replies == [] and listed(repo).get("P1")["state"] == state
+
+
+@pytest.mark.parametrize("verb", ["reply", "mark"])
+def test_nothing_changed_since_show_goes_through(run, repo, fake, verb):
+    fake.add(bot=True)
+    fake.threads["thread:1"]["resolved"] = verb == "mark"
+    run("show", "P1")
+    argv = ["reply", "P1", "--answered", "--text", "no"] if verb == "reply" else \
+        ["mark", "P1", "answered", "--note", "settled"]
+    assert run(*argv)[0] == 0 and listed(repo).get("P1")["state"] == "answered"

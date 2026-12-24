@@ -315,3 +315,13 @@ def test_find_reads_every_page(fake):
     pages = [{"values": [fork], "next": "second"}, {"values": [{"id": 7, "source": {"repository": {"full_name": "ws/r"}}}]}]
     adapter._call = lambda *a, **k: pages.pop(0)
     assert adapter.find("feat/a") == 7
+
+
+@pytest.mark.parametrize("add, kind", [("add_comment", "thread"), ("add_task", "task")])
+def test_one_thread_or_task_is_read_as_the_snapshot_reads_it(fake, add, kind):
+    cid = getattr(fake, add)("fix this")
+    adapter = make(fake)
+    item = by_key(adapter.snapshot(7))[f"{kind}:{cid}"]
+    assert adapter.thread(7, item) == item
+    adapter.resolve(7, item)
+    assert adapter.thread(7, item)["resolved"] is True

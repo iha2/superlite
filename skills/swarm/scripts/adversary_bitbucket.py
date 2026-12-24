@@ -247,6 +247,15 @@ class Bitbucket:
             return self._post(n, body, _number(item))
         return self._post(n, f"{item['url']}\n\n{body}")
 
+    def thread(self, n: int, item: dict) -> dict | None:
+        """The one thread or task as it is now, for the look before it is resolved. A thread's posts have no list of
+        their own, so the PR's comments are read."""
+        if item["kind"] == "task":
+            task = self._call("GET", self._pulls(f"/{int(n)}/tasks/{_number(item)}"))
+            return self._task(task, self.me, item["url"])
+        threads, _ = self._threads(n, self.me, item["url"])
+        return next((c for c in threads if c["key"] == item["key"]), None)
+
     def resolve(self, n: int, item: dict) -> None:
         if item["kind"] == "task":
             self._call("PUT", self._pulls(f"/{int(n)}/tasks/{_number(item)}"), {"state": "RESOLVED"})

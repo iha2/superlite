@@ -467,3 +467,13 @@ def test_an_unresolved_thread_that_alone_explains_a_block_is_named(why, want):
     why(fake)
     snap = a.snapshot(9)
     assert (snap["blocked"], snap["gaps"]) == (want, [])
+
+
+def test_one_thread_is_read_as_the_snapshot_reads_it():
+    fake, a = make()
+    t = fake.add_thread("fix it")
+    item = a.snapshot(9)["comments"][0]
+    assert a.thread(9, item) == item
+    fake.add_reply(t["id"], "still wrong", "mallory")
+    before = len(fake.calls)
+    assert a.thread(9, item)["fp"] != item["fp"] and len(fake.calls) == before + 1  # one request, not a snapshot

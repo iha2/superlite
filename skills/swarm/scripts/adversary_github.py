@@ -25,6 +25,8 @@ PAGE = "pageInfo{hasNextPage endCursor}"
 POST = "url body createdAt lastEditedAt pullRequestReview{commit{oid}} " + WHO
 THREADS = PR % (",$c:String", "reviewThreads(first:50,after:$c){" + PAGE + """ nodes{id isResolved path line originalLine
  comments(first:100){totalCount """ + PAGE + " nodes{" + POST + "}}}}")
+ONE_THREAD = """query($id:ID!){viewer{login} node(id:$id){... on PullRequestReviewThread{id isResolved path line
+ originalLine comments(first:100){totalCount """ + PAGE + " nodes{" + POST + "}}}}}"
 MORE_POSTS = ("query($id:ID!,$c:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$c){"
               + PAGE + " nodes{" + POST + "}}}}}")
 REVIEWS = PR % (",$c:String", "reviews(first:100,after:$c){" + PAGE + """ nodes{id url body state submittedAt lastEditedAt commit{oid}
@@ -183,18 +185,31 @@ class GitHub:
         out, unresolved = [], False
         for t in self._all(THREADS, n, lambda p: p["reviewThreads"]):
             unresolved = unresolved or not t["isResolved"]
-            posts, whole = self._posts(t)
-            c = host.comment(f"thread:{t['id']}", "thread", [_message(p, p["createdAt"], me) for p in posts],
-                             posts[0]["url"], t["path"], t["line"] or t["originalLine"], t["isResolved"], True)
+            c, url, whole = self._thread_comment(t, me)
             if not whole:
-                gaps.append(f"thread {posts[0]['url']}: not every post could be read")
+                gaps.append(f"thread {url}: not every post could be read")
             if c:
-                review = posts[0].get("pullRequestReview") or {}
-                c["review_head"] = (review.get("commit") or {}).get("oid", "")
-                # its fingerprint misses posts: nothing may be answered or resolved on the strength of it
-                c.update({} if whole else {"incomplete": True, "done": None})
                 out.append(c)
         return out, unresolved
+
+    def _thread_comment(self, t: dict, me: str) -> tuple:
+        """(the comment of a thread or None, the URL of its first post, True when every post was read)."""
+        posts, whole = self._posts(t)
+        c = host.comment(f"thread:{t['id']}", "thread", [_message(p, p["createdAt"], me) for p in posts],
+                         posts[0]["url"], t["path"], t["line"] or t["originalLine"], t["isResolved"], True)
+        if c:
+            review = posts[0].get("pullRequestReview") or {}
+            c["review_head"] = (review.get("commit") or {}).get("oid", "")
+            # its fingerprint misses posts: nothing may be answered or resolved on the strength of it
+            c.update({} if whole else {"incomplete": True, "done": None})
+        return c, posts[0]["url"], whole
+
+    def thread(self, n: int, item: dict) -> dict | None:
+        """The one thread as it is now, for the look before it is resolved."""
+        got = self.graphql(ONE_THREAD, id=item["key"].partition(":")[2])
+        if not got.get("node"):
+            return None
+        return self._thread_comment(got["node"], got["viewer"]["login"])[0]
 
     def _posts(self, thread: dict) -> tuple[list, bool]:
         """(every post of the thread that could be read, True when that is all of them)."""

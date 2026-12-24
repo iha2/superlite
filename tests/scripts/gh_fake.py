@@ -160,7 +160,11 @@ class GhFake:
             return {"data": {"repository": {"pullRequests": {"nodes": [{"reviews": posts, "comments": {"nodes": []}}]}}}}
         if "node(id:$id)" in query:
             self._maybe_fail("thread posts")
-            return {"data": {"node": {"comments": self._posts(self._thread(v["id"]), v.get("c"))}}}
+            t = self._thread(v["id"])
+            if "isResolved" not in query:  # the further posts of a long thread
+                return {"data": {"node": {"comments": self._posts(t, v.get("c"))}}}
+            node = {**t, "comments": {"totalCount": len(t["posts"]), **self._posts(t, None)}}
+            return {"data": {"viewer": {"login": self.pr["viewer"]}, "node": node}}
         if v.get("n") != self.pr["number"]:
             return {"data": {"repository": {"pullRequest": None}}}
         data = {"viewer": {"login": self.pr["viewer"]},

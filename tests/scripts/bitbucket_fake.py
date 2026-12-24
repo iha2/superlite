@@ -148,6 +148,8 @@ class BitbucketFake:
             row["resolution"] = {"user": dict(self.me)}
             return 200, row["resolution"]
         task = re.fullmatch(r"/tasks/(\d+)", rest)
+        if method == "GET" and task:
+            return 200, next(t for t in self.tasks if t["id"] == int(task[1]))
         if method == "PUT" and task:
             row = next(t for t in self.tasks if t["id"] == int(task[1]))
             row["state"] = body["state"]
