@@ -5,6 +5,7 @@ import subprocess
 import pytest
 from test_adversary_cli import commit, fake, git, listed, repo, run, stand_in_ssh  # noqa: F401
 from git_offline import offline  # noqa: F401  (applies itself)
+import adversary_worktree  # noqa: E402  (test_adversary_cli sets the path)
 
 
 @pytest.fixture
@@ -142,3 +143,45 @@ def test_remove_after_the_folder_was_deleted_by_hand(run, repo, fake, tree):  # 
 def test_the_users_checkout_does_not_show_the_worktree(run, repo, fake, tree):  # noqa: F811
     run("worktree")
     assert tree.exists() and ".claude" not in git("status", "--porcelain", cwd=repo)
+
+
+@pytest.mark.parametrize("with_tree", [False, True], ids=["branch", "branch and worktree"])
+def test_remove_leaves_a_branch_it_did_not_make(run, repo, fake, tree, with_tree):  # noqa: F811
+    """Its commits are all on the PR, and it even follows the PR's branch: that does not make it ours."""
+    git("fetch", "-q", "origin", "+refs/heads/feat:refs/remotes/origin/feat", cwd=repo)
+    git("branch", "--track", "adversary-pr-9", "origin/feat", cwd=repo)
+    if with_tree:
+        git("worktree", "add", "-q", str(tree), "adversary-pr-9", cwd=repo)
+    code, out = run("worktree", "--remove")
+    assert code == 2 and "not made by" in out and tree.exists() == with_tree
+    assert git("rev-parse", "adversary-pr-9", cwd=repo) == fake.head()
+
+
+def test_a_commit_made_while_remove_is_checking_is_kept(run, repo, fake, tree, monkeypatch):  # noqa: F811
+    run("worktree")
+    real, made = adversary_worktree._pushed, []
+
+    def slow(*args):
+        got = real(*args)
+        made.append(commit(tree, "by another session"))
+        return got
+    monkeypatch.setattr(adversary_worktree, "_pushed", slow)
+    code, out = run("worktree", "--remove")
+    assert code == 2 and "kept" in out and git("rev-parse", "adversary-pr-9", cwd=repo) == made[0]
+    monkeypatch.setattr(adversary_worktree, "_pushed", real)
+    assert run("worktree")[0] == 0 and git("rev-parse", "HEAD", cwd=tree) == made[0]
+
+
+def test_remove_keeps_a_branch_that_another_worktree_uses(run, repo, fake, tree):  # noqa: F811
+    run("worktree")
+    git("worktree", "remove", str(tree), cwd=repo)
+    other = repo.parent / "other"
+    git("worktree", "add", "-q", str(other), "adversary-pr-9", cwd=repo)
+    code, out = run("worktree", "--remove")
+    assert code == 2 and "kept" in out and git("rev-parse", "HEAD", cwd=other) == fake.head()
+
+
+def test_nothing_of_the_branch_stays_in_the_config(run, repo, fake, tree):  # noqa: F811
+    run("worktree")
+    run("worktree", "--remove")
+    assert "adversary-pr-9" not in git("config", "--local", "--list", cwd=repo)

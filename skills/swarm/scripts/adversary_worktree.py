@@ -38,6 +38,16 @@ def _forget_missing(root: Path, path: Path) -> None:
         base.git("worktree", "remove", "--", str(path), cwd=root, check=False)  # fails when git does not list it
 
 
+def _mark(pr: Pr, snap: dict) -> str:
+    """What the branch's `adversaryPr` setting says: which PR this command made it for."""
+    return f"{pr.target['server']}/{snap['repo']}/{pr.n}".lower()
+
+
+def _ours(pr: Pr, snap: dict, root: Path, name: str) -> None:
+    if _ask(root, "config", f"branch.{name}.adversaryPr") != _mark(pr, snap):
+        raise Refused(f"the local branch {name} was not made by this command for this PR: rename it first")
+
+
 def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
     if snap["state"] != "open":
         raise Refused(f"PR is {snap['state']}: there is nothing to fix")
@@ -48,6 +58,8 @@ def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
         raise Refused("the PR branch name is not a valid ref")
     remote = remote_of(root, snap["head_repo"], pr.target["server"], "which holds the PR's branch")
     made = _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}")
+    if made:
+        _ours(pr, snap, root, name)
     if made and (_ask(root, "config", f"branch.{name}.merge"), _ask(root, "config", f"branch.{name}.remote")) != (ref, remote):
         raise Refused(f"the local branch {name} is not for this PR's branch: rename it first")
     if path.exists():
@@ -61,7 +73,7 @@ def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
         _run(root, "worktree", "add", "-q", "--", str(path), name)
     else:
         _fetch(root, remote, ref)
-        for key, value in (("remote", remote), ("pushRemote", remote), ("merge", ref)):
+        for key, value in (("remote", remote), ("pushRemote", remote), ("merge", ref), ("adversaryPr", _mark(pr, snap))):
             _run(root, "config", f"branch.{name}.{key}", value)
         _run(root, "worktree", "add", "-q", "--no-track", "-b", name, "--", str(path), snap["head"])
     print(f"worktree: {path}")
@@ -96,19 +108,31 @@ def _pushed(pr: Pr, snap: dict, root: Path, name: str, tip: str) -> bool:
     return base.git("merge-base", "--is-ancestor", tip, snap["head"], cwd=root, check=False).returncode == 0
 
 
+def _delete(root: Path, name: str, tip: str) -> None:
+    """The branch goes only while it is at `tip`, the commit found on the PR, and no worktree is on it."""
+    ref = f"refs/heads/{name}"
+    if f"branch {ref}" in _ask(root, "worktree", "list", "--porcelain").splitlines():
+        raise Refused(f"the branch {name} is kept: another worktree is on it")
+    if base.git("update-ref", "-d", ref, tip, cwd=root, check=False).returncode:
+        raise Refused(f"the branch {name} is kept: it got new commits meanwhile, run worktree to have them checked out")
+    base.git("config", "--remove-section", f"branch.{name}", cwd=root, check=False)
+
+
 def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
     if pr.cwd.resolve().is_relative_to(path):
         raise Refused("leave the worktree first, then remove it")
     tip = _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}")
-    if path.exists() and current_branch(path) != name:
-        raise Refused(f"{path} is not on the branch {name}: it is left as it is")
+    if tip:
+        _ours(pr, snap, root, name)
     if tip and not _pushed(pr, snap, root, name, tip):
         raise Refused(f"{name} holds commits that are not on the PR: push them, or ask the user")
+    if path.exists() and current_branch(path) != name:
+        raise Refused(f"{path} is not on the branch {name}: it is left as it is")
     if path.exists():
         _run(root, "worktree", "remove", "--", str(path))  # refuses when it holds changes
     _forget_missing(root, path)
     if tip:
-        _run(root, "branch", "-q", "-D", "--", name)
+        _delete(root, name, tip)
     print(f"removed {lst.line(str(path))}" if tip else "no worktree of this PR here")
     return 0
 
