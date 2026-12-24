@@ -59,7 +59,13 @@ def _said(text: str) -> str:
     return TOKEN.sub("***", text.strip())[:300]
 
 
-LOST = re.compile(r"HTTP 5\d\d|status code: 5\d\d|\bEOF\b|connection reset|timeout|timed out", re.I)
+LOST = re.compile(r"HTTP 5\d\d|status code: 5\d\d|\bEOF\b|connection reset|timeout|timed out|stream error|GOAWAY|"
+                  r"something went wrong", re.I)
+
+
+def _failed(said: str, message: str) -> host.HostError:
+    """Unsure when GitHub may have done it before it failed. `dial`: it was never reached."""
+    return (host.Unsure if LOST.search(said) and "dial " not in said else host.HostError)(message)
 
 
 def _gh(run, args: tuple, stdin: str | None = None, cwd: Path | None = None) -> str:
@@ -71,8 +77,7 @@ def _gh(run, args: tuple, stdin: str | None = None, cwd: Path | None = None) -> 
         raise kind(f"gh did not run: {type(e).__name__}") from None
     if r.returncode:
         said = r.stderr or r.stdout
-        kind = host.Unsure if LOST.search(said) and "dial " not in said else host.HostError  # dial: never connected
-        raise kind(f"gh {args[0]} {args[1]}: {_said(said)}")
+        raise _failed(said, f"gh {args[0]} {args[1]}: {_said(said)}")
     return r.stdout
 
 
@@ -82,7 +87,7 @@ def _answer(out: str) -> dict:
     except ValueError:
         parsed = None
     if not isinstance(parsed, dict):
-        raise host.HostError("github: the answer was not JSON")
+        raise host.Unsure("github: the answer was not JSON")
     return parsed
 
 
@@ -109,9 +114,10 @@ class GitHub:
         out = _answer(self.gh("api", "graphql", "--hostname", self.server, "--input", "-",
                               stdin=json.dumps({"query": query, "variables": variables})))
         if out.get("errors"):
-            raise host.HostError("github: " + _said(str(out["errors"][0].get("message"))))
+            said = str(out["errors"][0].get("message"))
+            raise _failed(said, "github: " + _said(said))
         if not out.get("data"):
-            raise host.HostError("github: the answer held no data")
+            raise host.Unsure("github: the answer held no data")
         return out["data"]
 
     def _pr(self, query: str, n: int, **more) -> tuple[str, dict]:

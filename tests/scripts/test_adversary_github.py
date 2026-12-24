@@ -576,3 +576,25 @@ def test_a_gh_that_was_stopped_may_have_posted(error, unsure):
     with pytest.raises(host.HostError) as e:
         gh.GitHub("o/r", run=run).post(9, "hi")
     assert isinstance(e.value, host.Unsure) is unsure
+
+
+@pytest.mark.parametrize("out, unsure", [
+    ("<html>502</html>", True), ("", True), ('{"data": null}', True), ("{}", True),
+    ('{"errors": [{"message": "Something went wrong while executing your query"}]}', True),
+    ('{"errors": [{"message": "Resource not accessible by integration"}]}', False)],
+    ids=["not json", "empty", "null data", "no data", "failed midway", "refused"])
+def test_a_reply_with_an_unusable_answer_may_have_arrived(out, unsure):
+    fake, a = make()
+    fake.add_thread("fix it")
+    item = a.snapshot(9)["comments"][0]
+    broken = gh.GitHub("o/r", run=lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, out, ""))
+    with pytest.raises(host.HostError) as e:
+        broken.reply(9, item, "done")
+    assert isinstance(e.value, host.Unsure) is unsure
+
+
+@pytest.mark.parametrize("said", ["stream error: stream ID 1; INTERNAL_ERROR", "http2: server sent GOAWAY",
+                                  "Something went wrong while executing your query"])
+def test_a_connection_lost_midway_may_have_posted(said):
+    with pytest.raises(host.Unsure):
+        gh.GitHub("o/r", run=lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", said)).post(9, "hi")
