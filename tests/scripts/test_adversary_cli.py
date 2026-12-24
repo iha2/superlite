@@ -1700,3 +1700,16 @@ def test_a_cut_reading_does_not_open_a_replied_item(run, repo, fake, monkeypatch
     monkeypatch.setattr(fake, "snapshot", cut)
     run("sync")
     assert listed(repo).get("P1")["state"] == "answered"
+
+
+@pytest.mark.parametrize("kind", ["thread", "comment"])
+def test_a_reply_its_own_reading_shows_again_is_not_posted_twice(run, repo, fake, kind):
+    replied_and_read(run, fake, kind)
+    replies, messages = list(fake.replies), list(fake.threads[f"{kind}:1"]["messages"])
+    delete_our_reply(fake)
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "open"
+    fake.replies[:], fake.threads[f"{kind}:1"]["messages"][:] = replies, messages
+    code, out = run("reply", "P1", "--answered", "--text", "no")
+    assert code == 0 and "already replied" in out and len(fake.replies) == 1
+    assert listed(repo).get("P1")["state"] == "answered"

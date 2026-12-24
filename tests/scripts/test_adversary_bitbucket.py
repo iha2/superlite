@@ -372,7 +372,7 @@ def standard(kind, status="FAILED", blocking=True, **more):
     (standard("minimum_approvals"), "minimum approvals"),
     (standard("require_all_comments_resolved", "UNKNOWN", False), "unknown: require all comments resolved"),
     (merge_check("custom_pre_merge_check", "FAILED", True, check={"name": "licence\nscan"}), "licence scan"),
-    (merge_check("custom_on_merge_check", "PENDING", False, check={"name": "deploy"}), "pending: deploy"),
+    (merge_check("custom_on_merge_check", "PENDING", True, check={"name": "deploy"}), "pending: deploy"),
     (merge_check("merge_queue_check", "FAILED", True, queued=False, merge_queue={"name": "q", "state": "DRAINING"}),
      "merge queue q"),
     (merge_check("merge_queue_check", "FAILED", True, queued=True, merge_queue={"name": "q", "state": "ACTIVE"}),
@@ -389,6 +389,10 @@ def test_each_check_that_blocks_the_merge_is_named(fake, row, words):
     standard("minimum_approvals", "FAILED", False),
     standard("minimum_approvals", "PENDING", False, required=False),
     merge_check("current_user_permission_check", "FAILED", True),
+    # these run or are decided only as part of the merge: nothing before it can clear them
+    merge_check("custom_on_merge_check", "PENDING", False, check={"name": "deploy"}),
+    merge_check("custom_on_merge_check", "UNKNOWN", False, check={"name": "deploy"}),
+    merge_check("merge_queue_check", "PENDING", False, queued=False, merge_queue={"name": "q", "state": "ACTIVE"}),
 ])
 def test_what_does_not_stop_the_user_from_merging_is_not_a_blocker(fake, row):
     assert merge_blockers(fake, row) == (False, [], [])
@@ -401,7 +405,7 @@ def test_what_is_already_a_blocker_is_not_said_again(fake):
     fake.participants.append({"user": user("ann"), "state": "changes_requested"})
     conflict, blocked, gaps = merge_blockers(
         fake, merge_check("pullrequest_state_check", "FAILED", True, state="DRAFT"),
-        standard("require_passing_builds_to_merge"), standard("require_tasks_to_be_completed"),
+        standard("require_passing_builds_to_merge"), standard("require_tasks_to_be_completed"), standard("resolved_tasks"),
         standard("require_no_changes_requested"))
     assert blocked == ["the PR is a draft"] and gaps == []
 

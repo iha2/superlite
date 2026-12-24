@@ -25,6 +25,9 @@ MERGE_GAP = "the merge checks could not be read"
 NO_CONFLICT_ANSWER = "Bitbucket has not worked out whether there are merge conflicts"
 BUILD_CHECKS = ("require_passing_builds_to_merge", "minimum_successful_builds")
 CHECK_WORDS = {"PENDING": "pending", "UNKNOWN": "unknown"}
+TASK_CHECKS = ("require_tasks_to_be_completed", "resolved_tasks")
+# decided only as part of the merge: not passed beforehand is their usual state, so only `blocking` counts
+AT_MERGE = ("custom_on_merge_check", "merge_queue_check")
 LIMITS = ("Bitbucket has no API to request Atlassian's Code Reviewer: set it to \"Every commit\", "
           "or the PR author presses \"Review code\"",
           "failed build logs are only reachable through their links")
@@ -307,8 +310,9 @@ def _verdict(rows: list, said: dict) -> tuple:
         if kind == "git_mergeability_check":
             conflict = {"PASSED": False, "FAILED": True}.get(status)
         # current_user_permission_check is left out: merging is the user's, and our token may be a bot's
+        # elsewhere a required check that is not evaluated yet is not a pass
         elif kind != "current_user_permission_check" and \
-                (row["blocking"] or row["required"] and status in CHECK_WORDS):  # not evaluated is not a pass
+                (row["blocking"] or kind not in AT_MERGE and row["required"] and status in CHECK_WORDS):
             lines.append(_blocker(row, {**said, "queue": queue}))
     return conflict, list(dict.fromkeys(x for x in lines if x))
 
@@ -321,7 +325,7 @@ def _blocker(row: dict, said: dict) -> str:
         return "" if shown else "Bitbucket will not merge the PR in its current state"
     if kind == "standard_merge_check":
         name = row["check"]["kind"]
-        shown = (name in BUILD_CHECKS and said["builds"]) or (name == "require_tasks_to_be_completed" and said["tasks"]) \
+        shown = (name in BUILD_CHECKS and said["builds"]) or (name in TASK_CHECKS and said["tasks"]) \
             or (name == "require_no_changes_requested" and said["changes"])
         return "" if shown else f"merge check {state}: {lst.clean(name.replace('_', ' '), 80)}"
     if kind in ("custom_pre_merge_check", "custom_on_merge_check"):

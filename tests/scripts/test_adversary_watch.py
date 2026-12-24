@@ -216,3 +216,9 @@ def test_a_deleted_reply_is_said_once():
     after = synced(snapshot([post(done=done)]))
     after.merge(snapshot([post()]))
     assert Run(after, snapshot([post()]), limit=100).lines == []
+
+
+def test_a_reading_that_cannot_tell_does_not_say_the_conflict_twice():
+    cl = synced(snapshot())
+    run = Run(cl, snapshot(conflict=True), snapshot(conflict=None), snapshot(conflict=True), limit=200)
+    assert run.lines == ["merge conflict with the base branch"]

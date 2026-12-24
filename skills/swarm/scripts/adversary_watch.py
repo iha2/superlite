@@ -87,7 +87,9 @@ def events(cl: lst.Checklist, snap: dict, now: float, seen: dict) -> list:
         out.append((f"{head} unstarted", f"checks that did not start: {len(missing)}"))
     if snap["decision"] != cl.header.get("decision"):
         out.append((f"decision {snap['decision']}", f"review decision: {snap['decision']}"))
-    if snap["conflict"] and not cl.header.get("conflict"):
+    if snap["conflict"] is not None:
+        seen["conflict", head] = snap["conflict"]
+    if seen.get(("conflict", head)) and not cl.header.get("conflict"):  # a reading that cannot tell changes nothing
         out.append((f"{head} conflict", "merge conflict with the base branch"))
     return out + _late_reviews(cl, after, snap, now)
 
