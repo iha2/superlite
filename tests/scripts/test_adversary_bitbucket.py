@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adversary_bitbucket as bb  # noqa: E402
 import adversary_host as host  # noqa: E402
-from bitbucket_fake import BitbucketFake, user  # noqa: E402
+from bitbucket_fake import merge_check, BitbucketFake, user  # noqa: E402
 
 TOKEN = "s3cret-token"
 
@@ -212,7 +212,7 @@ def test_seen_ai_and_limits(fake):
     adapter = make(fake)
     assert adapter.seen_ai() == ["coderabbitai"]
     assert adapter.ask_copilot(7) is False
-    assert sum("review" in x.lower() for x in adapter.limits) == 1 and len(adapter.limits) == 3
+    assert sum("review" in x.lower() for x in adapter.limits) == 1 and len(adapter.limits) == 2
 
 
 def test_a_list_without_values_is_an_error_not_an_empty_list(fake):
@@ -340,3 +340,92 @@ def test_an_answer_of_another_shape_is_a_host_error(fake, monkeypatch, key, erro
             adapter.thread(7, {"key": key, "kind": key.split(":")[0], "url": ""})
         else:
             adapter.snapshot(7)
+
+
+def merge_blockers(fake, *rows):
+    """(conflict, blocked, gaps) of a PR whose Git check passes, unless `rows` brings its own."""
+    own = any(r["type"] == "git_mergeability_check" for r in rows)
+    fake.merge_checks[:] = [] if own else [merge_check("git_mergeability_check")]
+    fake.merge_checks.extend(rows)
+    snap = make(fake).snapshot(7)
+    return snap["conflict"], snap["blocked"], snap["gaps"]
+
+
+@pytest.mark.parametrize("status, conflict, gaps", [("PASSED", False, 0), ("FAILED", True, 0), ("UNKNOWN", None, 1),
+                                                    ("PENDING", None, 1), ("SKIPPED", None, 1)])
+def test_the_git_check_says_whether_there_are_conflicts(fake, status, conflict, gaps):
+    got = merge_blockers(fake, merge_check("git_mergeability_check", status, status != "PASSED"))
+    assert (got[0], got[1], len(got[2])) == (conflict, [], gaps)
+
+
+def test_no_git_check_is_a_gap(fake):
+    fake.merge_checks.clear()
+    snap = make(fake).snapshot(7)
+    assert snap["conflict"] is None and "merge conflicts" in snap["gaps"][0]
+
+
+def standard(kind, status="FAILED", blocking=True, **more):
+    return merge_check("standard_merge_check", status, blocking, check={"kind": kind}, **more)
+
+
+@pytest.mark.parametrize("row, words", [
+    (standard("minimum_approvals"), "minimum approvals"),
+    (standard("require_all_comments_resolved", "UNKNOWN", False), "unknown: require all comments resolved"),
+    (merge_check("custom_pre_merge_check", "FAILED", True, check={"name": "licence\nscan"}), "licence scan"),
+    (merge_check("custom_on_merge_check", "PENDING", False, check={"name": "deploy"}), "pending: deploy"),
+    (merge_check("merge_queue_check", "FAILED", True, queued=False, merge_queue={"name": "q", "state": "DRAINING"}),
+     "merge queue q"),
+    (merge_check("merge_queue_check", "FAILED", True, queued=True, merge_queue={"name": "q", "state": "ACTIVE"}),
+     "queued"),
+    (merge_check("pullrequest_state_check", "FAILED", True, state="UNKNOWN"), "current state"),
+    (merge_check("something_new_check", "FAILED", True), "something new check"),
+])
+def test_each_check_that_blocks_the_merge_is_named(fake, row, words):
+    conflict, blocked, gaps = merge_blockers(fake, row)
+    assert conflict is False and gaps == [] and len(blocked) == 1 and words in blocked[0]
+
+
+@pytest.mark.parametrize("row", [
+    standard("minimum_approvals", "FAILED", False),
+    standard("minimum_approvals", "PENDING", False, required=False),
+    merge_check("current_user_permission_check", "FAILED", True),
+])
+def test_what_does_not_stop_the_user_from_merging_is_not_a_blocker(fake, row):
+    assert merge_blockers(fake, row) == (False, [], [])
+
+
+def test_what_is_already_a_blocker_is_not_said_again(fake):
+    fake.draft = True
+    fake.set_status("ci", "FAILED")
+    fake.add_task("add docs")
+    fake.participants.append({"user": user("ann"), "state": "changes_requested"})
+    conflict, blocked, gaps = merge_blockers(
+        fake, merge_check("pullrequest_state_check", "FAILED", True, state="DRAFT"),
+        standard("require_passing_builds_to_merge"), standard("require_tasks_to_be_completed"),
+        standard("require_no_changes_requested"))
+    assert blocked == ["the PR is a draft"] and gaps == []
+
+
+@pytest.mark.parametrize("kind", ["require_passing_builds_to_merge", "require_tasks_to_be_completed",
+                                  "require_no_changes_requested"])
+def test_a_restriction_nothing_else_shows_is_said(fake, kind):
+    assert len(merge_blockers(fake, standard(kind))[1]) == 1
+
+
+@pytest.mark.parametrize("status", [429, 500, 403])
+def test_merge_checks_that_cannot_be_read_hold_ready(fake, status):
+    fake.fail("GET", "/mergeability/checks", status, "slow down SECRET")
+    snap = make(fake).snapshot(7)
+    assert snap["conflict"] is None and snap["gaps"] == [f"the merge checks could not be read ({status})"]
+
+
+def test_an_odd_merge_check_is_a_gap(fake):
+    fake.merge_checks[:] = [{"status": "PASSED"}]
+    assert make(fake).snapshot(7)["gaps"] == ["the merge checks could not be read"]
+
+
+def test_a_merged_pr_is_not_asked_for_merge_checks(fake):
+    fake.state = "MERGED"
+    snap = make(fake).snapshot(7)
+    assert (snap["conflict"], snap["gaps"]) == (None, [])
+    assert not any("mergeability" in r[1] for r in fake.requests)

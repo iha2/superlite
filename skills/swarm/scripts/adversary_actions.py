@@ -301,7 +301,8 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         unshown = comment["fp"]  # what `replied` keeps: no reading shows this reply yet
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
     moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
-    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False, replied=unshown):
+    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False, replied=unshown,
+                     onhost=not unshown, lost=False, manual=False):
         raise Refused(moved)
     close = comment["resolvable"] and not comment["resolved"] and (wanted == "fixed" or comment["bot"])
     if not close:
@@ -343,7 +344,7 @@ def _check_answered(pr: Pr, before: dict) -> dict:
 
 
 def _mark(item: dict, new: str, note: str, user_said: str) -> None:
-    for key in ("evidence", "again", "replied"):
+    for key in ("evidence", "again", "replied", "onhost", "lost"):
         item.pop(key, None)
     if item["id"][0] == "C":
         item.pop("head", None)  # no commit on an answered criterion: the user's waiver
@@ -378,6 +379,7 @@ def cmd_mark(args, adapter) -> int:
         if criterion:
             item["marked"] = head
         else:
+            item["manual"] = True  # the user's state: a reply deleted later does not undo it
             lst.changed_outside(item)  # a reply under way must not write over this
         if checked:
             item["closed"] = checked["resolved"]  # so that a later reopening is noticed

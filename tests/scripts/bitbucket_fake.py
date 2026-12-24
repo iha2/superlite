@@ -22,6 +22,10 @@ def user(nickname: str, kind: str = "user") -> dict:
     return {"uuid": "{%s}" % nickname, "nickname": nickname, "type": kind}
 
 
+def merge_check(kind: str, status: str = "PASSED", blocking: bool = False, required: bool = True, **more) -> dict:
+    return {"type": kind, "status": status, "required": required, "blocking": blocking, **more}
+
+
 class BitbucketFake:
     def __init__(self):
         self.number, self.state, self.head, self.branch, self.base = 7, "OPEN", HEAD, "feat/a", "main"
@@ -29,6 +33,7 @@ class BitbucketFake:
         self.me, self.page, self.requests, self._fails, self._next = dict(ME), 100, [], [], 100
         self.lock = threading.Lock()
         self.draft, self.source_repo = False, {"full_name": "ws/r"}
+        self.merge_checks = [merge_check("git_mergeability_check")]
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -132,7 +137,8 @@ class BitbucketFake:
         return status, out if status < 400 else {"error": {"message": "not found" if status == 404 else "conflict"}}, ""
 
     def _pull(self, method: str, rest: str, path: str, query: dict, body) -> tuple:
-        lists = {"/comments": self.comments, "/tasks": self.tasks, "/statuses": self.statuses}
+        lists = {"/comments": self.comments, "/tasks": self.tasks, "/statuses": self.statuses,
+                 "/mergeability/checks": self.merge_checks}
         if method == "GET" and not rest:
             return 200, self._pr()
         if method == "GET" and rest in lists:

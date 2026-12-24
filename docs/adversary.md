@@ -75,7 +75,7 @@ GitHub works through `gh`, which must be signed in.
 | Reply and resolve | inline threads; review bodies and PR comments get a linked PR comment, which GitHub cannot resolve | every comment thread |
 | Request an AI review | Copilot by API; others by their trigger comment | no API for Atlassian's Code Reviewer: set it to "Every commit", or the PR author presses "Review code". CodeRabbit by comment |
 | Read failed check logs | GitHub Actions, through `gh` | link only |
-| Merge conflicts | yes | not reported |
+| Merge conflicts and other merge blocks | yes | yes, from its merge checks |
 
 GitHub Enterprise Server works through `gh`, without Copilot review. Bitbucket Data Center is not supported.
 

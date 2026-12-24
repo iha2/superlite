@@ -13,6 +13,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adversary_host as host  # noqa: E402
+import adversary_list as lst  # noqa: E402
 
 STATE = {"OPEN": "open", "MERGED": "merged", "DECLINED": "closed", "SUPERSEDED": "closed"}
 CHECK = {"SUCCESSFUL": "pass", "INPROGRESS": "pending", "FAILED": "fail", "STOPPED": "fail"}
@@ -20,9 +21,12 @@ BOT_NAME = re.compile(r"coderabbit|atlassian|rovo", re.I)
 SCOPES = "read:pullrequest:bitbucket, read:repository:bitbucket, read:user:bitbucket"
 MAX_PAGES = 200
 RECENT_PRS = 10
+MERGE_GAP = "the merge checks could not be read"
+NO_CONFLICT_ANSWER = "Bitbucket has not worked out whether there are merge conflicts"
+BUILD_CHECKS = ("require_passing_builds_to_merge", "minimum_successful_builds")
+CHECK_WORDS = {"PENDING": "pending", "UNKNOWN": "unknown"}
 LIMITS = ("Bitbucket has no API to request Atlassian's Code Reviewer: set it to \"Every commit\", "
           "or the PR author presses \"Review code\"",
-          "Bitbucket does not report merge conflicts",
           "failed build logs are only reachable through their links")
 
 
@@ -163,17 +167,40 @@ class Bitbucket:
         voted = [p for p in pr.get("participants") or [] if p.get("state") in ("approved", "changes_requested")]
         states = {p["state"] for p in voted}
         decision = next((s for s in ("changes_requested", "approved") if s in states), "none")
+        conflict, blocked = None, []
+        if pr["state"] == "OPEN":  # one more request a read, so about 60 an hour while watched
+            # what another blocker already says is not said again
+            said = {"draft": pr.get("draft"), "builds": any(c["state"] != "pass" for c in checks),
+                    "tasks": any(c["kind"] == "task" and not c["resolved"] and not c["done"] for c in comments),
+                    "changes": decision == "changes_requested"}
+            conflict, blocked = self._merge_checks(n, said, gaps)
+            blocked = (["the PR is a draft"] if pr.get("draft") else []) + blocked
         return {"host": self.name, "repo": self.repo, "pr": n, "url": url, "state": STATE.get(pr["state"], "closed"),
                 "title": pr.get("title") or "", "head": head, "branch": (source.get("branch") or {}).get("name") or "",
-                "base": ((pr.get("destination") or {}).get("branch") or {}).get("name") or "", "conflict": None,
+                "base": ((pr.get("destination") or {}).get("branch") or {}).get("name") or "", "conflict": conflict,
                 "head_repo": (source.get("repository") or {}).get("full_name") or "",
-                "blocked": ["the PR is a draft"] if pr.get("draft") and pr["state"] == "OPEN" else [],
+                "blocked": blocked,
                 "decision": decision, "pending_ai": [], "checks": checks, "comments": comments, "gaps": gaps,
                 # posts name their author, not the uuid: `me` must compare with those names
                 "me": self._name if me else "",
                 # Bitbucket does not say which commit a vote was for
                 "reviews": [{"author": _login(p.get("user")), "head": "", "at": p.get("participated_on") or "",
                              "bot": _bot(p.get("user"))} for p in voted]}
+
+    def _merge_checks(self, n: int, said: dict, gaps: list) -> tuple:
+        """(conflict, lines for `blocked`) from what Bitbucket says stops a merge. Unreadable is a gap: 429 when rate
+        limited, 500 when a custom check's result cannot be had."""
+        try:
+            conflict, lines = _verdict(self._all(self._pulls(f"/{n}/mergeability/checks")), said)
+        except _Refused as e:
+            gaps.append(f"{MERGE_GAP} ({e.status})")
+            return None, []
+        except (host.HostError, KeyError, TypeError, AttributeError):
+            gaps.append(MERGE_GAP)
+            return None, []
+        if conflict is None:
+            gaps.append(NO_CONFLICT_ANSWER)
+        return conflict, lines
 
     def _full_hash(self, source: dict, short: str, gaps: list) -> str:
         """The PR names its head by a short hash; a fork's commit lives in the fork."""
@@ -269,6 +296,42 @@ class Bitbucket:
 
     def ask_copilot(self, n: int) -> bool:
         return False
+
+
+def _verdict(rows: list, said: dict) -> tuple:
+    """(True/False/None for a conflict, the other checks that stop the merge now)."""
+    conflict, lines = None, []
+    queue = any(r["type"] == "merge_queue_check" and r["blocking"] for r in rows)
+    for row in rows:
+        kind, status = row["type"], row.get("status")
+        if kind == "git_mergeability_check":
+            conflict = {"PASSED": False, "FAILED": True}.get(status)
+        # current_user_permission_check is left out: merging is the user's, and our token may be a bot's
+        elif kind != "current_user_permission_check" and \
+                (row["blocking"] or row["required"] and status in CHECK_WORDS):  # not evaluated is not a pass
+            lines.append(_blocker(row, {**said, "queue": queue}))
+    return conflict, list(dict.fromkeys(x for x in lines if x))
+
+
+def _blocker(row: dict, said: dict) -> str:
+    """One blocking check in plain words; "" when another blocker says it already."""
+    kind, state = row["type"], CHECK_WORDS.get(row.get("status"), "not met")
+    if kind == "pullrequest_state_check":
+        shown = said["queue"] or said["draft"] and row.get("state") == "DRAFT"
+        return "" if shown else "Bitbucket will not merge the PR in its current state"
+    if kind == "standard_merge_check":
+        name = row["check"]["kind"]
+        shown = (name in BUILD_CHECKS and said["builds"]) or (name == "require_tasks_to_be_completed" and said["tasks"]) \
+            or (name == "require_no_changes_requested" and said["changes"])
+        return "" if shown else f"merge check {state}: {lst.clean(name.replace('_', ' '), 80)}"
+    if kind in ("custom_pre_merge_check", "custom_on_merge_check"):
+        return f"custom merge check {state}: {lst.clean(row['check'].get('name') or 'unnamed', 80)}"
+    if kind == "merge_queue_check":
+        if row.get("queued"):
+            return "the PR is queued to merge"
+        queue = row["merge_queue"]
+        return f"merge queue {lst.clean(queue.get('name') or '', 60)} is {lst.clean(queue.get('state') or 'unknown', 20)}"
+    return f"merge check {state}: {lst.clean(kind.replace('_', ' '), 80)}"
 
 
 def _number(item: dict) -> int:

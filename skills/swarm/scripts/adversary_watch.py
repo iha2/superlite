@@ -25,7 +25,9 @@ def _comment_events(cl: lst.Checklist, after: lst.Checklist) -> list:
         old = before.get(i["id"])
         if i["state"] == "open" and (old is None or old[0] != i["fp"] or old[1] != "open"):
             where = f" at {i['path']}:{i['line']}" if i["path"] else ""
-            out.append((f"{i['key']} {i['fp']} {i.get('again')}", f"{i['kind']} {i['id']} from @{i['author']}{where}"))
+            why = ": our reply was deleted" if i.get("lost") else ""
+            out.append((f"{i['key']} {i['fp']} {i.get('again')} {i.get('lost')}",
+                        f"{i['kind']} {i['id']} from @{i['author']}{where}{why}"))
     return out
 
 

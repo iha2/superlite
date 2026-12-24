@@ -1420,6 +1420,7 @@ def test_a_reply_seen_on_the_host_and_then_deleted_is_posted_again(run, repo, fa
     else:
         run("sync")
     delete_our_reply(fake)
+    run("show", "P1")
     code, out = run(*argv)
     assert code == 0 and "already replied" not in out and len(fake.replies) == 1
 
@@ -1519,6 +1520,7 @@ def test_an_old_reply_found_and_then_deleted_is_posted_again(run, repo, fake, ol
     argv = ["reply", "P1", "--fixed", head, "--text", "done"]
     assert "already replied" in run(*argv)[1] and fake.replies == []
     assert messages.pop()["mark"]
+    run("show", "P1")
     code, out = run(*argv)
     assert code == 0 and "already replied" not in out and len(fake.replies) == 1
 
@@ -1635,3 +1637,66 @@ def test_an_enterprise_server_with_its_own_list_asks_ssh_nothing(repo, monkeypat
     for argv in (["status"], ["status", "--pr", "9"]):
         assert adversary.main(argv) == 0 and "on the enterprise server" in capsys.readouterr().out
     assert asked == []
+
+
+def replied_and_read(run, fake, kind):
+    fake.add(f"{kind}:1", kind=kind)
+    run("show", "P1")
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    assert run("ready")[0] == 1  # no contract; the reading is saved
+
+
+@pytest.mark.parametrize("kind", ["thread", "comment", "review"])
+def test_a_reply_deleted_on_the_host_opens_the_item_again(run, repo, fake, kind):
+    replied_and_read(run, fake, kind)
+    seq = listed(repo).get("P1").get("seq", 0)
+    delete_our_reply(fake)
+    out = run("ready")[1]
+    assert "P1 open" in out
+    item = listed(repo).get("P1")
+    assert item["state"] == "open" and "deleted" in item["note"] and item["seq"] == seq + 1
+    run("sync")
+    assert listed(repo).get("P1")["seq"] == seq + 1
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 1
+    assert listed(repo).get("P1")["state"] == "answered"
+
+
+@pytest.mark.parametrize("kind", ["thread", "comment"])
+def test_a_reply_that_comes_back_closes_the_item_without_a_second_one(run, repo, fake, kind):
+    replied_and_read(run, fake, kind)
+    replies, messages = list(fake.replies), list(fake.threads[f"{kind}:1"]["messages"])
+    delete_our_reply(fake)
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "open"
+    fake.replies[:], fake.threads[f"{kind}:1"]["messages"][:] = replies, messages
+    run("sync")
+    item = listed(repo).get("P1")
+    assert (item["state"], item["note"]) == ("answered", "") and len(fake.replies) == 1
+
+
+@pytest.mark.parametrize("mark", ["answered", "needs-me"])
+def test_a_mark_stays_when_the_reply_is_deleted(run, repo, fake, mark):
+    fake.add(bot=True)
+    fake.threads["thread:1"]["resolved"] = True
+    run("show", "P1")
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    run("sync")
+    run("show", "P1")
+    assert run("mark", "P1", mark, "--note", "settled")[0] == 0
+    run("sync")
+    delete_our_reply(fake)
+    run("sync")
+    assert listed(repo).get("P1")["state"] == mark.replace("-", " ")
+
+
+def test_a_cut_reading_does_not_open_a_replied_item(run, repo, fake, monkeypatch):
+    replied_and_read(run, fake, "thread")
+    real = fake.snapshot
+
+    def cut(n):
+        snap = real(n)
+        snap["comments"][0].update(incomplete=True, done=None)
+        return {**snap, "gaps": ["not every post could be read"]}
+    monkeypatch.setattr(fake, "snapshot", cut)
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "answered"

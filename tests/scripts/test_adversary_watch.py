@@ -206,3 +206,13 @@ def test_a_reading_cut_now_and_then_says_nothing_of_a_listed_thread():
     cl.get("P1").update(state="needs me", note="a choice")
     cut = snapshot([post(fp="cut", incomplete=True)], gaps=["not every post could be read"])
     assert Run(cl, cut, snapshot([post()]), cut, snapshot([post()])).lines == []
+
+
+def test_a_deleted_reply_is_said_once():
+    done = {"state": "answered", "sha": "", "fp": "f1", "for": "thread:1"}
+    cl = synced(snapshot([post(done=done)]))
+    run = Run(cl, snapshot([post()]), limit=200)
+    assert [x for x in run.lines if "P1" in x] == ["thread P1 from @rev at a.py:3: our reply was deleted"]
+    after = synced(snapshot([post(done=done)]))
+    after.merge(snapshot([post()]))
+    assert Run(after, snapshot([post()]), limit=100).lines == []

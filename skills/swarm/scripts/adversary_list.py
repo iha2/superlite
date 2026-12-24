@@ -10,7 +10,8 @@ last_c (highest criterion id ever used), consent (to push); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence, marked (the head when marked).
 Comment: replied (the fp of our reply no reading has shown yet), key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
-seq (0 when missing; raised when the comment is changed, reopened, deleted, back, or marked: see `stamp`).
+seq (0 when missing; raised when the comment is changed, reopened, deleted, back, marked, or our reply is gone: see
+`stamp`), onhost (a reading showed our reply), lost (open because it was then deleted), manual (state set by `mark`).
 
 Locks, beside the list: `<list>.lock` for one read and write of the file, never held across a host call (`edit`);
 `<list>.P3.lock` and `<list>.ask.lock` held across the host calls of one reply or one asking of reviewers (`hold`).
@@ -208,23 +209,42 @@ def _update(item: dict, c: dict) -> None:
     if c.get("incomplete") and item["fp"] is not None:
         return  # a cut reading has another fingerprint for the same posts: the gap blocks `ready` until a whole one
     back = item.pop("gone", False)
+    lost = item.get("lost")  # open only because our reply was deleted: it closes it again if it comes back
     if back:  # the note also keeps an old reply of ours from closing it again
         item.update(state="open", note="back on the host", sha="")
     changed = item["fp"] != c["fp"]
     reopened = bool(item.get("closed")) and not c["resolved"]
     if item["fp"] is not None and (back or changed or reopened):
         changed_outside(item)
+    if back or changed or reopened:
+        for key in ("onhost", "lost", "manual"):
+            item.pop(key, None)
+        lost = False
     if changed or reopened:
         item.update(state="open", again=reopened and not changed, note="reopened on the host" if reopened else "", sha="")
     item.update(fp=c["fp"], author=clean(c["author"], 40), bot=c["bot"], kind=c["kind"], path=clean(c["path"], 120),
                 line=c["line"], url=c["url"], text=clean(c["body"]), resolvable=c["resolvable"], closed=c["resolved"])
     # a note on an open item says why it is open (`mark ID open`): our earlier reply does not close it again
-    if item["state"] == "open" and c["done"] and not item.get("again") and not item.get("note"):
+    if item["state"] == "open" and c["done"] and not item.get("again") and (lost or not item.get("note")):
         item.update(state=c["done"]["state"], sha=c["done"]["sha"], note="")
+        item.pop("lost", None)
     # `replied` stands in for our reply only until a reading shows that one: deleted later, it is posted again
     done = c["done"]
     if done and done["fp"] == c["fp"] and (done["state"], done["sha"]) == (item["state"], item.get("sha", "")):
         item.pop("replied", None)
+    _follow_reply(item, done)
+
+
+def _follow_reply(item: dict, done: dict | None) -> None:
+    """`onhost`: a reading showed our reply. One that no longer does, of the same posts, means it was deleted: the
+    item is open again. Not for a state set by hand, nor for a reply the host does not show yet (`replied`)."""
+    if item["state"] not in ("fixed", "answered") or item.get("manual") or item.get("replied"):
+        return
+    if done:
+        item["onhost"] = True
+    elif item.pop("onhost", False):
+        item.update(state="open", note="our reply was deleted on the host", sha="", lost=True)
+        changed_outside(item)
 
 
 def parse(text: str) -> Checklist:
