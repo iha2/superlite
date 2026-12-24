@@ -8,7 +8,7 @@ had_checks, expected (checks awaited on this head), head_at, synced_at, synced, 
 asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
 last_c (highest criterion id ever used), consent (to push); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence, marked (the head when marked).
-Comment: replied (the fp our last reply answered), key, fp, author, bot, kind,
+Comment: replied (the fp of our reply no reading has shown yet), key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, or marked: see `stamp`).
 
@@ -218,6 +218,10 @@ def _update(item: dict, c: dict) -> None:
     # a note on an open item says why it is open (`mark ID open`): our earlier reply does not close it again
     if item["state"] == "open" and c["done"] and not item.get("again") and not item.get("note"):
         item.update(state=c["done"]["state"], sha=c["done"]["sha"], note="")
+    # `replied` stands in for our reply only until a reading shows that one: deleted later, it is posted again
+    done = c["done"]
+    if done and done["fp"] == c["fp"] and (done["state"], done["sha"]) == (item["state"], item.get("sha", "")):
+        item.pop("replied", None)
 
 
 def parse(text: str) -> Checklist:

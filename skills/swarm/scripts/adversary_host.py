@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,6 +33,15 @@ ALIASES = {"altssh.bitbucket.org": "bitbucket.org"}
 
 class HostError(Exception):
     """The host said no, or could not be reached. The message never holds a token."""
+
+
+@contextmanager
+def shaped(host_name: str):
+    """A host's answer of another shape than the one expected ends as a HostError."""
+    try:
+        yield
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise HostError(f"{host_name}: an answer did not have the expected shape") from None
 
 
 def marker(state: str, key: str, fp: str, sha: str = "") -> str:

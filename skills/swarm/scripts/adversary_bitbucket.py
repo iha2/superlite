@@ -140,11 +140,9 @@ class Bitbucket:
                 raise
         return self.me
 
+    @host.shaped("bitbucket")
     def snapshot(self, n: int) -> dict:
-        try:
-            return self._snapshot(int(n))
-        except (KeyError, TypeError, AttributeError):
-            raise host.HostError("bitbucket: an answer did not have the expected shape") from None
+        return self._snapshot(int(n))
 
     def _snapshot(self, n: int) -> dict:
         pr = self._call("GET", self._pulls(f"/{n}"))
@@ -247,6 +245,7 @@ class Bitbucket:
             return self._post(n, body, _number(item))
         return self._post(n, f"{item['url']}\n\n{body}")
 
+    @host.shaped("bitbucket")
     def thread(self, n: int, item: dict) -> dict | None:
         """The one thread or task as it is now, for the look before it is resolved. A thread's posts have no list of
         their own, so the PR's comments are read."""

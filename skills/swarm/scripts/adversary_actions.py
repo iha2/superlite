@@ -289,7 +289,11 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
     if now.get("again") and not item.get("again"):  # someone reopened it since it was read
         raise Refused(f"{item['id']} was reopened on the host: run show {item['id']}")
     _need_unchanged(before, now)  # replies do not count, so the second of two still finds the first one's
+    unshown = comment["fp"]  # what `replied` keeps: no reading shows the reply yet
     if _already_posted(item, comment, wanted, sha):
+        done = comment["done"]
+        if done and (done["fp"], done["state"], done["sha"]) == (comment["fp"], wanted, sha):
+            unshown = ""
         print(f"{item['id']}: already replied")
     else:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
@@ -297,7 +301,7 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         print(f"{item['id']}: replied {url}")
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
     moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
-    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False, replied=comment["fp"]):
+    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False, replied=unshown):
         raise Refused(moved)
     close = comment["resolvable"] and not comment["resolved"] and (wanted == "fixed" or comment["bot"])
     if not close:

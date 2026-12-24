@@ -136,11 +136,9 @@ class GitHub:
                 return nodes
             cursor = conn["pageInfo"]["endCursor"]
 
+    @host.shaped("github")
     def snapshot(self, n: int) -> dict:
-        try:
-            return self._snapshot(n)
-        except (KeyError, IndexError, TypeError, AttributeError):
-            raise host.HostError("github: an answer did not have the expected shape") from None
+        return self._snapshot(n)
 
     def _snapshot(self, n: int) -> dict:
         me, pr = self._base(n)
@@ -204,6 +202,7 @@ class GitHub:
             c.update({} if whole else {"incomplete": True, "done": None})
         return c, posts[0]["url"], whole
 
+    @host.shaped("github")
     def thread(self, n: int, item: dict) -> dict | None:
         """The one thread as it is now, for the look before it is resolved."""
         got = self.graphql(ONE_THREAD, id=item["key"].partition(":")[2])

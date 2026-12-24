@@ -325,3 +325,18 @@ def test_one_thread_or_task_is_read_as_the_snapshot_reads_it(fake, add, kind):
     assert adapter.thread(7, item) == item
     adapter.resolve(7, item)
     assert adapter.thread(7, item)["resolved"] is True
+
+
+@pytest.mark.parametrize("error", [KeyError, IndexError, TypeError, AttributeError])
+@pytest.mark.parametrize("key", ["thread:1", "task:1", None], ids=["thread", "task", "snapshot"])
+def test_an_answer_of_another_shape_is_a_host_error(fake, monkeypatch, key, error):
+    adapter = make(fake)
+
+    def odd(*args, **kwargs):
+        raise error("x")
+    monkeypatch.setattr(adapter, "_call", odd)
+    with pytest.raises(host.HostError, match="shape"):
+        if key:
+            adapter.thread(7, {"key": key, "kind": key.split(":")[0], "url": ""})
+        else:
+            adapter.snapshot(7)

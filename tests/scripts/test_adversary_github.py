@@ -477,3 +477,17 @@ def test_one_thread_is_read_as_the_snapshot_reads_it():
     fake.add_reply(t["id"], "still wrong", "mallory")
     before = len(fake.calls)
     assert a.thread(9, item)["fp"] != item["fp"] and len(fake.calls) == before + 1  # one request, not a snapshot
+
+
+@pytest.mark.parametrize("error", [KeyError, IndexError, TypeError, AttributeError])
+@pytest.mark.parametrize("read", [lambda a, c: a.thread(9, c), lambda a, c: a.snapshot(9)], ids=["thread", "snapshot"])
+def test_an_answer_of_another_shape_is_a_host_error(monkeypatch, read, error):
+    fake, a = make()
+    fake.add_thread("fix it")
+    item = a.snapshot(9)["comments"][0]
+
+    def odd(*args, **kwargs):
+        raise error("x")
+    monkeypatch.setattr(a, "graphql", odd)
+    with pytest.raises(host.HostError, match="shape"):
+        read(a, item)

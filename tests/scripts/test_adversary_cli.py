@@ -1399,3 +1399,37 @@ def test_nothing_changed_since_show_goes_through(run, repo, fake, verb):
     argv = ["reply", "P1", "--answered", "--text", "no"] if verb == "reply" else \
         ["mark", "P1", "answered", "--note", "settled"]
     assert run(*argv)[0] == 0 and listed(repo).get("P1")["state"] == "answered"
+
+
+def delete_our_reply(fake):
+    fake.replies.pop()
+    messages = fake.threads.get("thread:1", {}).get("messages", [])
+    if messages and messages[-1]["mark"]:
+        messages.pop()
+
+
+@pytest.mark.parametrize("kind", ["thread", "comment", "review"])
+@pytest.mark.parametrize("asked_again", [False, True])
+def test_a_reply_seen_on_the_host_and_then_deleted_is_posted_again(run, repo, fake, kind, asked_again):
+    fake.add(f"{kind}:1", kind=kind)
+    run("show", "P1")
+    argv = ["reply", "P1", "--answered", "--text", "no"]
+    assert run(*argv)[0] == 0
+    if asked_again:  # a run that finds the reply on the host must not record it as not yet shown
+        assert "already replied" in run(*argv)[1]
+    else:
+        run("sync")
+    delete_our_reply(fake)
+    code, out = run(*argv)
+    assert code == 0 and "already replied" not in out and len(fake.replies) == 1
+
+
+def test_a_newer_reply_the_host_does_not_show_yet_is_not_posted_again(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "P1")
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    not_shown_yet(fake, monkeypatch)  # the older reply stays the last one any reading shows
+    argv = ["reply", "P1", "--fixed", fake.head(), "--text", "done"]
+    assert run(*argv)[0] == 0
+    run("sync")
+    assert "already replied" in run(*argv)[1] and len(fake.replies) == 2
