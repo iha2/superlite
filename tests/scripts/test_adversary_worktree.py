@@ -192,3 +192,25 @@ def test_a_failed_worktree_leaves_no_claim_on_the_name(run, repo, fake, tree, mo
     monkeypatch.setattr(fake, "snapshot", lambda n: snap)
     assert run("worktree")[0] == 2 and not tree.exists()
     assert "adversary-pr-9" not in git("config", "--local", "--list", cwd=repo)
+
+
+@pytest.mark.parametrize("remove", [(), ("--remove",)], ids=["make", "remove"])
+@pytest.mark.parametrize("branch_here", [False, True], ids=["no branch here", "our branch here"])
+def test_another_repository_at_the_path_is_not_taken_for_ours(run, repo, fake, tree, branch_here, remove):  # noqa: F811
+    if branch_here:
+        run("worktree")
+        shutil.rmtree(tree)
+    git("init", "-q", "-b", "adversary-pr-9", str(tree), cwd=repo)
+    (tree / "own.txt").write_text("someone's work")
+    code, out = run("worktree", *remove)
+    assert code == 2 and "not a worktree of this repository" in out
+    assert (tree / "own.txt").read_text() == "someone's work"
+
+
+@pytest.mark.parametrize("remove", [(), ("--remove",)], ids=["make", "remove"])
+def test_a_plain_folder_at_the_path_is_not_taken_for_ours(run, repo, fake, tree, monkeypatch, remove):  # noqa: F811
+    """Git answers for the checkout around it, here one on a branch of our name."""
+    git("switch", "-q", "-c", "adversary-pr-9", cwd=repo)
+    tree.mkdir(parents=True)
+    code, out = run("worktree", *remove)
+    assert code == 2 and tree.exists() and git("rev-parse", "adversary-pr-9", cwd=repo)

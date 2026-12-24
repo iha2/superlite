@@ -48,6 +48,20 @@ def _ours(pr: Pr, snap: dict, root: Path, name: str) -> None:
         raise Refused(f"the local branch {name} was not made by this command for this PR: rename it first")
 
 
+def _common(cwd: Path) -> Path:
+    return (cwd / _ask(cwd, "rev-parse", "--git-common-dir")).resolve()
+
+
+def _check_folder(root: Path, path: Path, name: str) -> None:
+    """What is at our path must be a worktree of this repository, on our branch: a clone can have a branch of that
+    name too, and for a plain folder git answers with the checkout around it."""
+    top = _ask(path, "rev-parse", "--show-toplevel")
+    if not top or Path(top).resolve() != path.resolve() or _common(path) != _common(root):
+        raise Refused(f"{path} is in the way: it is not a worktree of this repository")
+    if current_branch(path) != name:
+        raise Refused(f"{path} is in the way: it is not on the branch {name}")
+
+
 def _forget_settings(root: Path, name: str) -> None:
     base.git("config", "--remove-section", f"branch.{name}", cwd=root, check=False)
 
@@ -67,8 +81,9 @@ def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
     if made and (_ask(root, "config", f"branch.{name}.merge"), _ask(root, "config", f"branch.{name}.remote")) != (ref, remote):
         raise Refused(f"the local branch {name} is not for this PR's branch: rename it first")
     if path.exists():
-        if current_branch(path) != name:
-            raise Refused(f"{path} is in the way: it is not on the branch {name}")
+        _check_folder(root, path, name)
+        if not made:  # on a branch without a commit
+            raise Refused(f"{path} is in the way: the branch {name} was not made by this command")
         print(f"worktree: {path}\nit was there already: run git pull --no-rebase in it")
         return 0
     worktree_home.hide(root)
@@ -135,8 +150,8 @@ def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
         _ours(pr, snap, root, name)
     if tip and not _pushed(pr, snap, root, name, tip):
         raise Refused(f"{name} holds commits that are not on the PR: push them, or ask the user")
-    if path.exists() and current_branch(path) != name:
-        raise Refused(f"{path} is not on the branch {name}: it is left as it is")
+    if path.exists():
+        _check_folder(root, path, name)
     if path.exists():
         _run(root, "worktree", "remove", "--", str(path))  # refuses when it holds changes
     _forget_missing(root, path)
