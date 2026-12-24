@@ -263,7 +263,7 @@ def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
         made = item.get("sha", "")  # we posted it: a reading can lag behind our own reply
     else:
         done = comment["done"]
-        reopened = item["state"] == "open" and not item.get("lost") and (item.get("again") or item.get("note"))
+        reopened = item["state"] in lst.UNHANDLED and not item.get("lost") and (item.get("again") or item.get("note"))
         if not done or reopened and not _arrived(item, comment) or done["state"] != wanted:
             return False
         made = done["sha"]

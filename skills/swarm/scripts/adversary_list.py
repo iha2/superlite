@@ -41,6 +41,7 @@ else:
     import fcntl
 
 STATES = ("open", "fixed", "answered", "needs me")
+UNHANDLED = ("open", "needs me")  # a comment in one of these is still due an answer
 DATA = re.compile(r"<!-- (\{(?:(?!<!--).)*\}) -->\s*$")
 AI_WAIT_S = 1800  # a requested AI review holds `ready` this long
 LATE_CHECK_S = 600  # how long a new head waits for checks that were there before
@@ -203,7 +204,7 @@ def _drop_deleted(items: list, present: set) -> None:
         if not item.get("gone"):
             changed_outside(item)
         item.update(gone=True, resolvable=False)  # no thread is left to resolve
-        if item["state"] in ("open", "needs me"):
+        if item["state"] in UNHANDLED:
             item.update(state="answered", note="deleted on the host")
 
 
@@ -235,7 +236,7 @@ def _update(item: dict, c: dict) -> None:
     if done and done["fp"] == c["fp"] and (done["state"], done["sha"]) == (item["state"], item.get("sha", "")):
         item.pop("replied", None)
     sent = item.get("sent")
-    if sent and (back or changed or reopened or item["state"] != "open" and c["ours"] > sent["ours"]):
+    if sent and (back or changed or reopened or item["state"] not in UNHANDLED and c["ours"] > sent["ours"]):
         item.pop("sent")  # the reply it stood for is known to be there, or the next one answers something new
     _follow_reply(item, done)
 

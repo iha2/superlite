@@ -1834,13 +1834,16 @@ def wait_over(monkeypatch):
 
 
 @pytest.mark.parametrize("synced", [False, True])
-@pytest.mark.parametrize("why", ["marked", "reopened", "reopened after our reply"])
+@pytest.mark.parametrize("why", ["marked", "needs me after our reply", "reopened", "reopened after our reply"])
 def test_a_lost_answer_on_an_item_opened_again_is_found(run, repo, fake, monkeypatch, why, synced):
     fake.add()
     argv = ["reply", "P1", "--answered", "--text", "no"]
     run("show", "--open")
     if why == "marked":
         run("mark", "P1", "open", "--note", "look again")
+    elif why == "needs me after our reply":
+        run(*argv)
+        run("mark", "P1", "needs-me", "--note", "which one?")
     else:
         if why != "reopened":
             run(*argv)
@@ -2061,3 +2064,21 @@ def test_a_password_in_an_scp_remote_is_not_taken_for_its_user(monkeypatch):
     """git splits at the first colon, so it connects to `me`."""
     monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: name)
     assert not adversary_remote.on_server("me:secret@github.com:o/r.git", "github.com", {})
+
+
+@pytest.mark.parametrize("synced", [False, True])
+@pytest.mark.parametrize("state", ["open", "needs-me"])
+@pytest.mark.parametrize("kind", ["thread", "comment"])
+def test_an_answer_after_a_mark_is_posted_although_there_is_an_older_one(run, repo, fake, kind, state, synced):
+    """The user decided: the reviewer must get that answer, not only our list."""
+    replied_and_read(run, fake, kind)
+    before = len(fake.replies)
+    assert run("mark", "P1", state, "--note", "the user must choose")[0] == 0
+    if synced:
+        run("sync")
+    assert listed(repo).get("P1")["state"] == state.replace("-", " ")
+    run("show", "P1")
+    code, out = run("reply", "P1", "--answered", "--text", "the user chose B")
+    assert code == 0 and "already replied" not in out and len(fake.replies) == before + 1
+    assert "the user chose B" in str(fake.replies[-1]) and listed(repo).get("P1")["state"] == "answered"
+    assert "already replied" in run("reply", "P1", "--answered", "--text", "the user chose B")[1]
