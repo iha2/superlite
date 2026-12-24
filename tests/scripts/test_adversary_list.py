@@ -12,6 +12,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import adversary_host as host  # noqa: E402
 import adversary_list as lst  # noqa: E402
 
 HEAD, NEW = "a" * 40, "b" * 40
@@ -211,6 +212,17 @@ def test_two_quick_pushes_keep_the_awaited_checks():
     cl.merge(third)
     cl.get("C1")["head"], cl.header["ai_head"] = "d" * 40, "d" * 40
     assert lst.blockers(cl, third, time.time()) == ["check not started: test"]
+
+
+@pytest.mark.parametrize("half", [(), (("lint", "pass"),)])
+def test_a_reading_of_two_heads_does_not_forget_the_awaited_checks(half):
+    """The PR moved while it was read: the old head came with the checks of the new one."""
+    cl = met(snapshot(checks=[("lint", "pass"), ("test", "pass")]))
+    cl.merge(snapshot(checks=half, gaps=[host.MOVED]))
+    now = snapshot(checks=[("lint", "pass")], head=NEW)
+    cl.merge(now)
+    cl.get("C1")["head"], cl.header["ai_head"] = NEW, NEW
+    assert lst.blockers(cl, now, time.time()) == ["check not started: test"]
 
 
 def test_checks_are_still_expected_after_a_push_that_ran_none(monkeypatch):

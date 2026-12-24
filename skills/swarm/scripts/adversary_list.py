@@ -168,7 +168,8 @@ class Checklist:
         self.header.update({k: snap[k] for k in ("host", "url", "state", "head", "branch", "base", "decision", "conflict", "me")})
         # the repository of the PR's branch: a fork's checkout finds this list by it. Kept when a read cannot tell
         self.header["head_repo"] = snap.get("head_repo") or self.header.get("head_repo", "")
-        self.header["checks"] = {c["name"]: c["state"] for c in snap["checks"]}
+        if host.MOVED not in snap["gaps"]:  # else they can be the checks of a commit after this head
+            self.header["checks"] = {c["name"]: c["state"] for c in snap["checks"]}
         self.header["reviews"] = [review_key(r) for r in snap.get("reviews", [])]
         if snap["checks"]:
             self.header["had_checks"] = True

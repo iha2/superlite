@@ -488,3 +488,16 @@ def test_an_odd_answer_to_a_post_may_have_arrived(fake, monkeypatch):
     monkeypatch.setattr(adapter, "_call", lambda *_, **__: [])
     with pytest.raises(host.Unsure):
         adapter.post(7, "hi")
+
+
+@pytest.mark.parametrize("status, gap", [(403, True), (404, True), (429, False), (500, False), (503, False)])
+def test_a_head_that_cannot_be_read_just_now_is_not_another_head(fake, status, gap):
+    """With the short id as head, the next reading would look like a new commit, and reviewers would be asked again."""
+    adapter = make(fake)
+    fake.fail("GET", "/commit/" + "a" * 12, status)
+    if gap:
+        assert "the head commit could not be read" in adapter.snapshot(7)["gaps"]
+    else:
+        with pytest.raises(host.HostError):
+            adapter.snapshot(7)
+    assert adapter.snapshot(7)["head"] == "a" * 40

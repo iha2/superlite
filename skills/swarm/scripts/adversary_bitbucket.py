@@ -221,7 +221,9 @@ class Bitbucket:
         repo = (source.get("repository") or {}).get("full_name") or self.repo
         try:
             return self._call("GET", f"/repositories/{quote(repo)}/commit/{quote(short, safe='')}")["hash"]
-        except _Refused:
+        except _Refused as e:
+            if e.status not in (403, 404):
+                raise  # for a moment only: with the short id this reading would be of another head
             gaps.append("the head commit could not be read")
             return short
 
