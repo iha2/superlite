@@ -245,13 +245,13 @@ class GitHub:
                 gaps.append(host.MOVED)
             return (commit["statusCheckRollup"] or {}).get("contexts")
         found = [_check(c) for c in self._all(CHECKS, n, pick)]
-        newest: dict = {}
+        runs: dict = {}
         for key, at, batch, _ in found:
-            if key not in newest or at >= newest[key][0]:
-                newest[key] = (at, batch)
+            of = runs.setdefault(key, {})
+            of[batch] = max(at, of.get(batch, at))
         # only a newer run replaces a run: of the jobs of one name in it, and of same-named runs from another event or
         # app, the worst one shows
-        return host.by_name(row for key, _, batch, row in found if batch == newest[key][1])
+        return host.by_name(row for key, _, batch, row in found if not _replaced(batch, runs[key]))
 
     def post(self, n: int, body: str) -> str:
         return self.gh("pr", "comment", str(n), "--repo", self._slug, "--body-file", "-", stdin=body).strip()
@@ -313,13 +313,20 @@ def _decision(reviews: list) -> str:
     return next((s for s in ("CHANGES_REQUESTED", "APPROVED") if s in latest.values()), "none")
 
 
+def _replaced(batch, runs: dict) -> bool:
+    """Whether another run is newer both by its own id and by its last job's. A job is made once those it needs are
+    done, so an older run can make one later than a newer run: then both count."""
+    ran, at = runs[batch]
+    return any(other > (ran, at) and (other[0], b) > (ran, batch) for b, other in runs.items())
+
+
 def _check(c: dict) -> tuple:
     """(what a newer run replaces, its place among those, what it came with, the row). Jobs of one workflow run come
     together: GitHub lists only the newest attempt of each, so two of one name are two jobs."""
     if c["__typename"] == "StatusContext":
         state = "pass" if c["state"] in PASS else "pending" if c["state"] in WAIT else "fail"
         at = c["createdAt"] or ""
-        return (c["context"],), at, at, {"name": c["context"], "state": state, "url": c["targetUrl"] or ""}
+        return (c["context"],), (True, at), at, {"name": c["context"], "state": state, "url": c["targetUrl"] or ""}
     suite = c["checkSuite"] or {}
     ran = suite.get("workflowRun") or {}
     workflow = ran.get("workflow") or {}

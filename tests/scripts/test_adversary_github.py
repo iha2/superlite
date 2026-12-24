@@ -681,3 +681,19 @@ def test_jobs_whose_run_is_not_named_show_as_the_worst():
     assert states(fake, a, unnamed) == ["fail"]
     assert states(fake, a, unnamed[:1] + in_suite(5, check_run("test", "SUCCESS"))) == ["fail"]
     assert states(fake, a, unnamed[1:]) == ["pass"]
+
+
+@pytest.mark.parametrize("newer, older, want", [("FAILURE", "SUCCESS", "fail"), ("SUCCESS", "FAILURE", "fail"),
+                                                ("SUCCESS", "SUCCESS", "pass"), ("FAILURE", "SKIPPED", "fail")])
+def test_a_late_job_of_an_older_run_does_not_hide_the_newer_run(newer, older, want):
+    """GitHub makes a job once those it needs are done, so an older run can make its job after a newer run did."""
+    fake, a = make()
+    runs = in_suite(6, check_run("test", newer)) + in_suite(5, check_run("test", older))
+    assert states(fake, a, runs) == [want]
+
+
+def test_a_run_is_replaced_only_by_one_newer_in_both_ways():
+    fake, a = make()
+    newest_run, failed, latest_job = (in_suite(n, check_run("test", c)) for n, c in ((7, "SUCCESS"), (6, "FAILURE"), (5, "SUCCESS")))
+    assert states(fake, a, newest_run + failed + latest_job) == ["fail"]
+    assert states(fake, a, newest_run + failed + latest_job + in_suite(8, check_run("test", "SUCCESS"))) == ["pass"]
