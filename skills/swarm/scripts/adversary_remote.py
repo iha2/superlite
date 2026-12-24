@@ -17,7 +17,7 @@ import base  # noqa: E402
 
 SSH = ("ssh://", "git+ssh://", "ssh+git://")
 # the ssh URLs that git and urlsplit read alike: git decodes %xx first, and knows no ? or #
-PLAIN = re.compile(r"[a-z+]+://([\w.~+-]+@)?([\w.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/[^%?#\s]*", re.ASCII)
+PLAIN = re.compile(r"[a-z+]+://([\w.~+-]+@)?(?P<host>[\w.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/[^%?#\s]*", re.ASCII)
 
 
 def _ssh_argv(args: list) -> list:
@@ -49,11 +49,12 @@ def _ssh_target(url: str) -> tuple:
     if "://" not in url:
         scp = host.SCP.fullmatch(url)
         return (scp["host"], url[:scp.start("host")].rstrip("@"), None) if scp else ("", "", None)
-    if not PLAIN.fullmatch(url):
+    plain = PLAIN.fullmatch(url)
+    if not plain:
         return "", "", None
     try:
         parts = urlsplit(url)
-        return parts.hostname or "", parts.username or "", parts.port
+        return plain["host"].strip("[]"), parts.username or "", parts.port  # urlsplit would lower the name
     except ValueError:
         return "", "", None
 

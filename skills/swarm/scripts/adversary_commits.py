@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adversary_list as lst  # noqa: E402
 import base  # noqa: E402
-from adversary_actions import Pr, Refused, _scrub, remote_of  # noqa: E402
+from adversary_actions import COMMIT, Pr, Refused, _scrub, remote_of  # noqa: E402
 
 
 def ask(cwd: Path, *args: str) -> str:
@@ -52,14 +52,18 @@ def get_head(pr: Pr, snap: dict, cwd: Path, branch: tuple = ()) -> None:
 
 def _on_pr(cwd: Path, sha: str, head: str) -> bool:
     """Whether the commit, or after a rebase one with the same change, is on the PR."""
+    if not COMMIT.fullmatch(sha):  # it was read from a post
+        return False
     if base.git("merge-base", "--is-ancestor", sha, head, cwd=cwd, check=False).returncode == 0:
         return True
+    if ask(cwd, "rev-parse", "-q", "--verify", f"{sha}^2"):
+        return False  # of a merge, git cherry lists only the commits it brought in
     return ask(cwd, "cherry", head, sha, f"{sha}^").startswith("-")
 
 
 def missing_fixes(pr: Pr, snap: dict, cl: lst.Checklist) -> list:
     """What `ready` says of fixes that a force-push took off the PR after they were recorded."""
-    fixed = [i for i in cl.comments if cl.state(i) == "fixed" and i.get("sha")]
+    fixed = [i for i in cl.comments if cl.state(i) == "fixed" and i.get("sha") and not i.get("gone")]
     if not fixed or snap["state"] != "open":
         return []
     try:

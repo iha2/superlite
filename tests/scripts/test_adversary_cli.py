@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import adversary  # noqa: E402
 import adversary_actions  # noqa: E402
+import adversary_commits  # noqa: E402
 import adversary_remote  # noqa: E402
 import adversary_host as host  # noqa: E402
 import adversary_list as lst  # noqa: E402
@@ -2014,3 +2015,49 @@ def test_ready_waits_when_the_fixes_cannot_be_compared(run, repo, fake, monkeypa
     monkeypatch.setattr(fake, "snapshot", lambda n: {**real(n), "head": "1" * 40})
     code, out = run("ready")
     assert code == 1 and "whether the fixes are on the PR" in out
+
+
+def test_a_merge_is_not_on_the_pr_because_its_first_commit_is(repo):
+    """git cherry lists what a merge brought in, never the merge."""
+    start = git("rev-parse", "HEAD", cwd=repo)
+    git("checkout", "-q", "-b", "side", cwd=repo)
+    first = commit(repo, "one of two")
+    commit(repo, "two of two")
+    git("checkout", "-q", "-b", "merged", start, cwd=repo)
+    git("merge", "-q", "--no-ff", "-m", "merge", "side", cwd=repo)
+    merge = git("rev-parse", "HEAD", cwd=repo)
+    git("checkout", "-q", "-b", "other", start, cwd=repo)
+    git("commit", "-q", "--allow-empty", "-m", "other", cwd=repo)
+    git("cherry-pick", first, cwd=repo)
+    head = git("rev-parse", "HEAD", cwd=repo)
+    assert adversary_commits._on_pr(repo, first, head)
+    assert not adversary_commits._on_pr(repo, merge, head)
+
+
+def test_only_a_commit_id_is_given_to_git(repo, monkeypatch):
+    monkeypatch.setattr(adversary_commits.base, "git", lambda *a, **k: pytest.fail(f"asked git {a}"))
+    assert not adversary_commits._on_pr(repo, "--output=x", "a" * 40)
+
+
+def test_the_lost_fix_of_a_deleted_comment_does_not_hold_ready(run, repo, fake):
+    """Nobody can reply to it again."""
+    fixed_then(run, repo, fake, "gone")
+    assert "is not on the PR" in run("ready")[1]
+    fake.threads.clear()
+    assert "is not on the PR" not in run("ready")[1]
+
+
+@pytest.mark.parametrize("url, asked", [
+    ("ssh://git@Work/o/r.git", ("Work", "git", None)), ("ssh://git@[::1]:22/o/r.git", ("::1", "git", 22)),
+    ("ssh://GitHub.com/o/r.git", ("GitHub.com", "", None)), ("git@Work:o/r.git", ("Work", "git", None))])
+def test_ssh_is_asked_about_the_name_as_written(monkeypatch, url, asked):
+    """Its Host rules tell capitals apart."""
+    calls = []
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda *a: calls.append(a) or "github.com")
+    assert adversary_remote.on_server(url, "github.com", {}) and calls == [asked]
+
+
+def test_a_password_in_an_scp_remote_is_not_taken_for_its_user(monkeypatch):
+    """git splits at the first colon, so it connects to `me`."""
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: name)
+    assert not adversary_remote.on_server("me:secret@github.com:o/r.git", "github.com", {})
