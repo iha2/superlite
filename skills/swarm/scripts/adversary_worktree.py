@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adversary_list as lst  # noqa: E402
 import base  # noqa: E402
 import state  # noqa: E402
+import worktree_home  # noqa: E402
 from adversary_actions import Pr, Refused, _scrub, current_branch, remote_of  # noqa: E402
 
 
@@ -29,6 +30,12 @@ def _run(cwd: Path, *args: str) -> None:
 def _fetch(cwd: Path, remote: str, ref: str) -> None:
     """The commits of the PR's branch; no branch of the user's moves."""
     _run(cwd, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", remote, ref)
+
+
+def _forget_missing(root: Path, path: Path) -> None:
+    """Git still lists a worktree whose folder was deleted by hand, and gives its branch to no other."""
+    if not path.exists():
+        base.git("worktree", "remove", "--", str(path), cwd=root, check=False)  # fails when git does not list it
 
 
 def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
@@ -48,6 +55,8 @@ def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
             raise Refused(f"{path} is in the way: it is not on the branch {name}")
         print(f"worktree: {path}\nit was there already: run git pull --no-rebase in it")
         return 0
+    worktree_home.hide(root)
+    _forget_missing(root, path)
     if made:
         _run(root, "worktree", "add", "-q", "--", str(path), name)
     else:
@@ -59,12 +68,32 @@ def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
     return 0
 
 
-def _pushed(root: Path, name: str, tip: str, head: str) -> bool:
+def _have(root: Path, commit: str) -> bool:
+    return base.git("cat-file", "-e", f"{commit}^{{commit}}", cwd=root, check=False).returncode == 0
+
+
+def _get_head(pr: Pr, snap: dict, root: Path, name: str) -> None:
+    """The PR's last commit, from its branch or, when a merge deleted that, from the ref GitHub keeps for the PR."""
+    why = "it is on neither the PR's branch nor a ref of the PR"
+    for of_pr in (False, True):
+        if _have(root, snap["head"]):
+            return
+        try:
+            remote, ref = (_ask(root, "config", f"branch.{name}.{key}") for key in ("remote", "merge"))
+            if of_pr:
+                remote = remote_of(root, snap["repo"], pr.target["server"], "the PR's base repository")
+                ref = f"refs/pull/{pr.n}/head"
+            _fetch(root, remote, ref)
+        except Refused as e:
+            why = str(e)
+    if not _have(root, snap["head"]):
+        raise Refused(f"the PR's last commit cannot be read, so nothing is removed: ask the user ({why})")
+
+
+def _pushed(pr: Pr, snap: dict, root: Path, name: str, tip: str) -> bool:
     """Whether every commit of the local branch is on the PR."""
-    if base.git("cat-file", "-e", f"{head}^{{commit}}", cwd=root, check=False).returncode:
-        remote, ref = (_ask(root, "config", f"branch.{name}.{key}") for key in ("remote", "merge"))
-        _fetch(root, remote, ref)
-    return base.git("merge-base", "--is-ancestor", tip, head, cwd=root, check=False).returncode == 0
+    _get_head(pr, snap, root, name)
+    return base.git("merge-base", "--is-ancestor", tip, snap["head"], cwd=root, check=False).returncode == 0
 
 
 def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
@@ -73,10 +102,11 @@ def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
     tip = _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}")
     if path.exists() and current_branch(path) != name:
         raise Refused(f"{path} is not on the branch {name}: it is left as it is")
-    if tip and not _pushed(root, name, tip, snap["head"]):
+    if tip and not _pushed(pr, snap, root, name, tip):
         raise Refused(f"{name} holds commits that are not on the PR: push them, or ask the user")
     if path.exists():
         _run(root, "worktree", "remove", "--", str(path))  # refuses when it holds changes
+    _forget_missing(root, path)
     if tip:
         _run(root, "branch", "-q", "-D", "--", name)
     print(f"removed {lst.line(str(path))}" if tip else "no worktree of this PR here")

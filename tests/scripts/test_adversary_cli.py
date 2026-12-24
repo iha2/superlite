@@ -1869,3 +1869,26 @@ def test_a_found_reply_does_not_hold_up_the_next_one(run, repo, fake, monkeypatc
     fake.threads["thread:1"]["resolved"] = False
     run("show", "--open")
     assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 2
+
+
+def test_text_and_note_are_read_from_stdin(run, repo, fake):
+    """In an argument the shell would run what a reply quotes in backticks."""
+    fake.add()
+    fake.add("comment:2", kind="comment")
+    run("sync")
+    run("show", "P1", "P2")
+    assert run("reply", "P1", "--answered", "--text", "-", stdin="`f()` stays:\n$(id) is 'data'\n")[0] == 0
+    assert "`f()` stays:\n$(id) is 'data'" in fake.replies[0]
+    assert run("mark", "P2", "needs-me", "--note", "-", stdin="keep `f()`?\n")[0] == 0
+    assert "keep `f()`?" in run("status")[1]
+
+
+def test_empty_or_double_use_of_stdin_is_refused(run, fake):
+    fake.add()
+    run("sync")
+    run("show", "P1")
+    assert run("reply", "P1", "--answered", "--text", "-")[0] == 2
+    code, out = run("mark", "P1", "open", "--note", "-", "--user-said", "-", stdin="x")
+    assert code == 2 and "only one" in out
+    code, out = run("contract", "--source", "-", "--user-said", "-", stdin="x")
+    assert code == 2 and "only one" in out and fake.replies == []

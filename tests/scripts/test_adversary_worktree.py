@@ -1,4 +1,5 @@
 """adversary worktree: a second checkout of the PR's branch, with the CLI, the fake host and the repo of the CLI tests."""
+import shutil
 import subprocess
 
 import pytest
@@ -97,3 +98,47 @@ def test_remove_from_inside_is_refused(run, repo, fake, tree, monkeypatch):  # n
     monkeypatch.chdir(tree)
     code, out = run("worktree", "--remove")
     assert code == 2 and "leave" in out and tree.exists()
+
+
+def merged_elsewhere(fake, monkeypatch):  # noqa: F811
+    """The PR got a commit this clone never saw, was merged, and its branch was deleted."""
+    old, blob = fake.head(), git("rev-parse", "refs/heads/feat^{tree}", cwd=fake.bare)
+    new = git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", blob, "-p", old,
+              "-m", "elsewhere", cwd=fake.bare)
+    snap = {**fake.snapshot(9), "head": new, "state": "merged"}
+    git("update-ref", "-d", "refs/heads/feat", cwd=fake.bare)
+    monkeypatch.setattr(fake, "snapshot", lambda n: snap)
+    return new
+
+
+def test_remove_after_a_merge_that_deleted_the_branch(run, repo, fake, tree, monkeypatch):  # noqa: F811
+    run("worktree")
+    git("update-ref", "refs/pull/9/head", merged_elsewhere(fake, monkeypatch), cwd=fake.bare)
+    code, out = run("worktree", "--remove")
+    assert code == 0 and not tree.exists(), out
+
+
+def test_remove_says_when_the_last_commit_of_the_pr_cannot_be_read(run, repo, fake, tree, monkeypatch):  # noqa: F811
+    run("worktree")
+    merged_elsewhere(fake, monkeypatch)
+    code, out = run("worktree", "--remove")
+    assert code == 2 and "last commit cannot be read" in out and tree.exists()
+
+
+def test_a_worktree_folder_deleted_by_hand_is_made_again(run, repo, fake, tree):  # noqa: F811
+    run("worktree")
+    tip = commit(tree, "not pushed yet")
+    shutil.rmtree(tree)
+    assert run("worktree")[0] == 0 and git("rev-parse", "HEAD", cwd=tree) == tip
+
+
+def test_remove_after_the_folder_was_deleted_by_hand(run, repo, fake, tree):  # noqa: F811
+    run("worktree")
+    shutil.rmtree(tree)
+    assert run("worktree", "--remove")[0] == 0
+    assert str(tree) not in git("worktree", "list", cwd=repo) and not git("branch", "--list", "adversary-pr-9", cwd=repo)
+
+
+def test_the_users_checkout_does_not_show_the_worktree(run, repo, fake, tree):  # noqa: F811
+    run("worktree")
+    assert tree.exists() and ".claude" not in git("status", "--porcelain", cwd=repo)

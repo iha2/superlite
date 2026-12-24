@@ -22,7 +22,7 @@ The skill judges. The `adversary` tool of `superlite-cli` does the mechanical st
 | `reply` | Posts the answer or the fix commit, and resolves the thread where it should |
 | `mark` | Records a state on the checklist without posting |
 | `push` | Pushes to the PR's branch, never by force, only with your recorded yes |
-| `worktree` | Gives the PR's branch a checkout of its own when yours is in use; `--remove` takes it away, never with unpushed work |
+| `worktree` | Gives the PR's branch a checkout of its own when yours is in use; `--remove` takes it away, never with unpushed work (files that git ignores go with it) |
 | `ready` | Says whether the PR is ready, or lists what is left |
 | `watch` | Waits for a new comment, review, commit or check result |
 | `status` | Prints the checklist without using the network |

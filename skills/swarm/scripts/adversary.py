@@ -353,11 +353,11 @@ def _parser() -> argparse.ArgumentParser:
     kind = reply.add_mutually_exclusive_group(required=True)
     kind.add_argument("--fixed", metavar="SHA")
     kind.add_argument("--answered", action="store_true")
-    reply.add_argument("--text", required=True)
+    reply.add_argument("--text", required=True, help="the words, or - for stdin")
     mark = verb("mark", cmd_mark)
     mark.add_argument("id")
     mark.add_argument("state", choices=["open", "needs-me", "answered"])
-    mark.add_argument("--note", required=True)
+    mark.add_argument("--note", required=True, help="the words, or - for stdin")
     mark.add_argument("--user-said")
     verb("push", cmd_push).add_argument("--consent", action="store_true")
     verb("worktree", cmd_worktree).add_argument("--remove", action="store_true")
@@ -368,12 +368,22 @@ def _parser() -> argparse.ArgumentParser:
     return top
 
 
+def _from_stdin(args) -> None:
+    """`-` as a text means stdin: in an argument the shell would run what the text quotes in backticks."""
+    asked = [n for n in ("source", "text", "note", "user_said") if getattr(args, n, None) == "-"]
+    if len(asked) > 1:
+        raise Refused("only one of the values can be read from stdin")
+    if asked and asked[0] != "source":  # `contract` reads its own
+        setattr(args, asked[0], sys.stdin.read().replace("\r\n", "\n"))
+
+
 def main(argv: list = None, adapter=None) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
     try:
+        _from_stdin(args)
         return args.run(args, adapter)
     except (Refused, host.HostError, base.GitError, planfile.PlanError, OSError, ValueError) as e:
         print("adversary: " + " ".join(str(e).split()), file=sys.stderr)
