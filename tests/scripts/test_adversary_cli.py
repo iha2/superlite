@@ -2082,3 +2082,32 @@ def test_an_answer_after_a_mark_is_posted_although_there_is_an_older_one(run, re
     assert code == 0 and "already replied" not in out and len(fake.replies) == before + 1
     assert "the user chose B" in str(fake.replies[-1]) and listed(repo).get("P1")["state"] == "answered"
     assert "already replied" in run("reply", "P1", "--answered", "--text", "the user chose B")[1]
+
+
+@pytest.mark.parametrize("synced", [False, True])
+@pytest.mark.parametrize("state", ["open", "needs-me"])
+@pytest.mark.parametrize("marked_before", [False, True])
+def test_a_new_answer_is_not_taken_for_the_lost_one_before_the_mark(run, repo, fake, monkeypatch, marked_before, state, synced):
+    fake.add()
+    run("show", "--open")
+    if marked_before:
+        run("mark", "P1", "open", "--note", "look again")
+    lose_the_answer(fake, monkeypatch, arrives=True)
+    assert run("reply", "P1", "--answered", "--text", "A")[0] == 2
+    run("mark", "P1", state, "--note", "A or B?")
+    if synced:
+        run("sync")
+    run("show", "P1")
+    code, out = run("reply", "P1", "--answered", "--text", "B")
+    assert code == 0 and "already replied" not in out and len(fake.replies) == 2
+    assert "already replied" in run("reply", "P1", "--answered", "--text", "B")[1] and len(fake.replies) == 2
+
+
+def test_the_same_answer_after_a_mark_is_found_when_it_had_arrived(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    lose_the_answer(fake, monkeypatch, arrives=True)
+    run("reply", "P1", "--answered", "--text", "A")
+    run("mark", "P1", "needs-me", "--note", "did it arrive?")
+    assert "already replied" in run("reply", "P1", "--answered", "--text", "A")[1] and len(fake.replies) == 1
+    assert listed(repo).get("P1")["state"] == "answered"

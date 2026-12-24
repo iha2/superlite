@@ -7,6 +7,7 @@ checklist lock is never held across a host or git call.
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 import re
 import shlex
@@ -258,13 +259,23 @@ def _arrived(item: dict, comment: dict) -> bool:
     return sent.get("fp") == comment["fp"] and comment["ours"] > sent["ours"]
 
 
-def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _found(item: dict, comment: dict, text: str) -> bool:
+    """Whether the lost reply arrived and is this one: after a mark, only when the words are the same."""
+    sent = item.get("sent") or {}
+    return _arrived(item, comment) and (not sent.get("marked") or sent.get("text") == _digest(text))
+
+
+def _already_posted(item: dict, comment: dict, wanted: str, sha: str, text: str) -> bool:
     if item.get("replied") == comment["fp"] and item["state"] == wanted and not item.get("again"):
         made = item.get("sha", "")  # we posted it: a reading can lag behind our own reply
     else:
         done = comment["done"]
         reopened = item["state"] in lst.UNHANDLED and not item.get("lost") and (item.get("again") or item.get("note"))
-        if not done or reopened and not _arrived(item, comment) or done["state"] != wanted:
+        if not done or reopened and not _found(item, comment, text) or done["state"] != wanted:
             return False
         made = done["sha"]
     return not sha or bool(made) and sha.startswith(made)
@@ -308,21 +319,21 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         raise Refused(f"{host.MOVED}: run it again")
     sha = _commit_in_pr(pr.cwd, args.fixed, snap, pr.target["server"]) if args.fixed else ""
     # only a retried resolve posts nothing and so needs no second read
-    posted = _already_posted(item, comment, wanted, sha)
+    posted = _already_posted(item, comment, wanted, sha, text)
     if not (posted and comment["done"] and comment["done"]["fp"] == comment["fp"]):
         _need_shown(item, comment)
     now = cl.get(item["id"])
     if now.get("again") and not item.get("again"):  # someone reopened it since it was read
         raise Refused(f"{item['id']} was reopened on the host: run show {item['id']}")
     _need_unchanged(before, now)  # replies do not count, so the second of two still finds the first one's
-    if _already_posted(item, comment, wanted, sha):
+    if _already_posted(item, comment, wanted, sha, text):
         done = comment["done"]
         shown = bool(done) and (done["fp"], done["state"], done["sha"]) == (comment["fp"], wanted, sha)
         unshown = "" if shown else now.get("replied", "")  # nothing was posted: no more is remembered than before
         print(f"{item['id']}: already replied")
     else:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
-        url = _send(pr, now, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
+        url = _send(pr, now, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}", _digest(text))
         print(f"{item['id']}: replied {url}")
         unshown = comment["fp"]  # what `replied` keeps: no reading shows this reply yet
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
@@ -340,7 +351,7 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
     return 0
 
 
-def _send(pr: Pr, now: dict, comment: dict, body: str) -> str:
+def _send(pr: Pr, now: dict, comment: dict, body: str, digest: str) -> str:
     """Post one reply. It is on the list as `sent` before the host gets it, so one whose answer was lost, or that was
     cut off, is not posted a second time before the host can show the first."""
     item_id, sent = now["id"], now.get("sent") or {}
@@ -351,7 +362,7 @@ def _send(pr: Pr, now: dict, comment: dict, body: str) -> str:
     with lst.edit(pr.path) as cl:
         item = item_of(cl, item_id)
         _need_unchanged(now, item)
-        item["sent"] = {"fp": comment["fp"], "at": time.time(), "ours": comment["ours"]}
+        item["sent"] = {"fp": comment["fp"], "at": time.time(), "ours": comment["ours"], "text": digest}
     try:
         return pr.adapter.reply(pr.n, comment, body)
     except host.Unsure as e:
@@ -395,6 +406,8 @@ def _check_answered(pr: Pr, before: dict) -> dict:
 def _mark(item: dict, new: str, note: str, user_said: str) -> None:
     for key in ("evidence", "again", "replied", "onhost", "lost"):
         item.pop(key, None)
+    if item.get("sent"):
+        item["sent"]["marked"] = True  # the next reply can be another one than the lost one
     if item["id"][0] == "C":
         item.pop("head", None)  # no commit on an answered criterion: the user's waiver
         if new == "answered":
