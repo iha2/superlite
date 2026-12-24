@@ -636,6 +636,15 @@ def test_reply_fixed_compares_with_the_remote_of_the_pr_repo(run, repo, fake):
     assert code == 2 and "already on the base branch" in out and fake.replies == []
 
 
+def test_reply_fixed_in_a_fork_without_the_base_repository_is_refused(run, repo, fake):
+    """The fork's own base branch may be behind: a commit already on the real one would pass as a fix."""
+    git("remote", "set-url", "origin", "git@github.com:me/r.git", cwd=repo)
+    fake.add()
+    run("show", "--open")
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "git remote add upstream https://github.com/o/r.git" in out and fake.replies == []
+
+
 @pytest.mark.parametrize("during", ["reply", "resolve"])
 def test_a_message_synced_while_replying_stays_open(run, repo, fake, monkeypatch, during):
     fake.add()

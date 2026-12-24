@@ -402,18 +402,23 @@ def test_what_does_not_stop_the_user_from_merging_is_not_a_blocker(fake, row):
 def test_what_is_already_a_blocker_is_not_said_again(fake):
     fake.draft = True
     fake.set_status("ci", "FAILED")
-    fake.add_task("add docs")
     fake.participants.append({"user": user("ann"), "state": "changes_requested"})
     conflict, blocked, gaps = merge_blockers(
         fake, merge_check("pullrequest_state_check", "FAILED", True, state="DRAFT"),
-        standard("require_passing_builds_to_merge"), standard("require_tasks_to_be_completed"), standard("resolved_tasks"),
-        standard("require_no_changes_requested"))
+        standard("require_passing_builds_to_merge"), standard("require_no_changes_requested"))
     assert blocked == ["the PR is a draft"] and gaps == []
 
 
 @pytest.mark.parametrize("kind", ["require_passing_builds_to_merge", "require_tasks_to_be_completed",
                                   "require_no_changes_requested"])
 def test_a_restriction_nothing_else_shows_is_said(fake, kind):
+    assert len(merge_blockers(fake, standard(kind))[1]) == 1
+
+
+@pytest.mark.parametrize("kind", ["require_tasks_to_be_completed", "resolved_tasks"])
+def test_an_open_task_never_hides_the_check_that_needs_it_done(fake, kind):
+    """Our list may have the task as answered while Bitbucket still waits for it."""
+    fake.add_task("add docs")
     assert len(merge_blockers(fake, standard(kind))[1]) == 1
 
 

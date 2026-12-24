@@ -25,7 +25,6 @@ MERGE_GAP = "the merge checks could not be read"
 NO_CONFLICT_ANSWER = "Bitbucket has not worked out whether there are merge conflicts"
 BUILD_CHECKS = ("require_passing_builds_to_merge", "minimum_successful_builds")
 CHECK_WORDS = {"PENDING": "pending", "UNKNOWN": "unknown"}
-TASK_CHECKS = ("require_tasks_to_be_completed", "resolved_tasks")
 # decided only as part of the merge: not passed beforehand is their usual state, so only `blocking` counts
 AT_MERGE = ("custom_on_merge_check", "merge_queue_check")
 LIMITS = ("Bitbucket has no API to request Atlassian's Code Reviewer: set it to \"Every commit\", "
@@ -179,9 +178,8 @@ class Bitbucket:
         decision = next((s for s in ("changes_requested", "approved") if s in states), "none")
         conflict, blocked = None, []
         if pr["state"] == "OPEN":  # one more request a read, so about 60 an hour while watched
-            # what another blocker already says is not said again
+            # what another blocker already says is not said again; an open task may be handled on our list, so not that
             said = {"draft": pr.get("draft"), "builds": any(c["state"] != "pass" for c in checks),
-                    "tasks": any(c["kind"] == "task" and not c["resolved"] and not c["done"] for c in comments),
                     "changes": decision == "changes_requested"}
             conflict, blocked = self._merge_checks(n, said, gaps)
             blocked = (["the PR is a draft"] if pr.get("draft") else []) + blocked
@@ -335,7 +333,7 @@ def _blocker(row: dict, said: dict) -> str:
         return "" if shown else "Bitbucket will not merge the PR in its current state"
     if kind == "standard_merge_check":
         name = row["check"]["kind"]
-        shown = (name in BUILD_CHECKS and said["builds"]) or (name in TASK_CHECKS and said["tasks"]) \
+        shown = (name in BUILD_CHECKS and said["builds"]) \
             or (name == "require_no_changes_requested" and said["changes"])
         return "" if shown else f"merge check {state}: {lst.clean(name.replace('_', ' '), 80)}"
     if kind in ("custom_pre_merge_check", "custom_on_merge_check"):
