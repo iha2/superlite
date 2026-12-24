@@ -322,3 +322,15 @@ def test_a_rule_under_the_goal_of_a_plan_keeps_the_goal(tmp_path):
     plan = tmp_path / "plan.md"
     plan.write_text("**Goal:** ship it\n---\n\n### T1: Do it\n", encoding="utf-8")
     assert "Goal: ship it" in adversary_contract.items(plan, tmp_path)
+
+
+@pytest.mark.parametrize("above", [
+    "> a note", "> a note\ngoes on", "| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n--- | ---\n1 | 2", "Text\n\n    code",
+    "<details>x</details>", "[spec]: https://example.com"],
+    ids=["quote", "lazy quote", "table", "open table", "indented", "html", "link"])
+def test_a_rule_under_what_cannot_be_a_heading_loses_no_criterion(tmp_path, above):
+    assert read_items(tmp_path, f"## Requirements\n- must a\n\n{above}\n---\n- must b\n") == ["must a", "must b"]
+
+
+def test_a_rule_under_the_detail_of_a_numbered_line_keeps_the_detail(tmp_path):
+    assert read_items(tmp_path, "C1. one\n\n  and it must log\n---\nC2. two\n") == ["one and it must log", "two"]
