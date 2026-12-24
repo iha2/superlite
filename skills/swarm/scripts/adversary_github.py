@@ -42,6 +42,7 @@ SEEN = """query($o:String!,$r:String!){repository(owner:$o,name:$r){pullRequests
 REPLY = """mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(
  input:{pullRequestReviewThreadId:$id,body:$body}){comment{url}}}"""
 RESOLVE = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+JOB = re.compile(r"/actions/runs/\d+/job/\d+")  # what a step posts as a check has another link
 TOKEN = re.compile(r"gh[a-z]_\w+|github_pat_\w+")
 NO_THREAD = "review bodies and PR comments get a linked PR comment and cannot be resolved on GitHub"
 NO_COPILOT = "Copilot review is not available on GitHub Enterprise Server"
@@ -330,4 +331,6 @@ def _check(c: dict) -> tuple:
     key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name)
     if not at:  # nothing says which run replaces which: one of each result is kept, and the worst one wins
         key += (state,)
-    return key, at, (suite.get("databaseId") if ran else None) or at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}
+    job = bool(ran and JOB.search(c["detailsUrl"] or ""))
+    place = (not job or c["conclusion"] != "SKIPPED", at)  # a run that skips the job says nothing about its last result
+    return key, place, (suite.get("databaseId") if job else None) or at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}

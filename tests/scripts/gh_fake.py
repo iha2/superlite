@@ -14,8 +14,9 @@ def who(login: str, bot: bool = False) -> dict:
 
 def check_run(name: str, conclusion: str = "SUCCESS", status: str = "COMPLETED", at: str = T0, flow: str = "CI",
               event: str = "pull_request") -> dict:
-    return {"__typename": "CheckRun", "databaseId": next(RUN_IDS), "name": name, "status": status, "conclusion": conclusion,
-            "detailsUrl": f"https://ci.example/{name}", "startedAt": at,
+    n = next(RUN_IDS)
+    return {"__typename": "CheckRun", "databaseId": n, "name": name, "status": status, "conclusion": conclusion,
+            "detailsUrl": f"https://github.com/o/r/actions/runs/{n}/job/{n}", "startedAt": at,
             "checkSuite": {"workflowRun": {"event": event, "workflow": {"name": flow}}}}
 
 

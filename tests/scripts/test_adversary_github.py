@@ -646,3 +646,21 @@ def test_a_check_an_app_posts_again_replaces_its_last_one():
     for r in runs:
         r["checkSuite"]["workflowRun"] = None  # not GitHub Actions: an app keeps one suite per commit
     assert states(fake, a, runs) == ["pass"]
+
+
+def test_a_run_that_skips_the_job_does_not_replace_its_failure():
+    """A label starts the workflow again on the same commit, and its `if` skips the test that failed."""
+    fake, a = make()
+    failed, skipped = in_suite(5, check_run("test", "FAILURE")), in_suite(6, check_run("test", "SKIPPED"))
+    assert states(fake, a, failed + skipped) == ["fail"]
+    assert states(fake, a, skipped) == ["pass"]
+    assert states(fake, a, failed + skipped + in_suite(7, check_run("test", "SUCCESS"))) == ["pass"]
+
+
+def test_a_report_that_a_step_posts_again_replaces_its_last_one():
+    """It shares the suite of the workflow but is no job, so nothing says GitHub drops the one before a rerun."""
+    fake, a = make()
+    runs = in_suite(5, check_run("report", "FAILURE"), check_run("report", "SUCCESS"))
+    for r in runs:
+        r["detailsUrl"] = f"https://github.com/o/r/runs/{r['databaseId']}"
+    assert states(fake, a, runs) == ["pass"]
