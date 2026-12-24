@@ -48,6 +48,10 @@ def _ours(pr: Pr, snap: dict, root: Path, name: str) -> None:
         raise Refused(f"the local branch {name} was not made by this command for this PR: rename it first")
 
 
+def _forget_settings(root: Path, name: str) -> None:
+    base.git("config", "--remove-section", f"branch.{name}", cwd=root, check=False)
+
+
 def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
     if snap["state"] != "open":
         raise Refused(f"PR is {snap['state']}: there is nothing to fix")
@@ -75,7 +79,12 @@ def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
         _fetch(root, remote, ref)
         for key, value in (("remote", remote), ("pushRemote", remote), ("merge", ref), ("adversaryPr", _mark(pr, snap))):
             _run(root, "config", f"branch.{name}.{key}", value)
-        _run(root, "worktree", "add", "-q", "--no-track", "-b", name, "--", str(path), snap["head"])
+        try:
+            _run(root, "worktree", "add", "-q", "--no-track", "-b", name, "--", str(path), snap["head"])
+        except Refused:
+            if not _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}"):
+                _forget_settings(root, name)  # else a branch the user gives this name would count as ours
+            raise
     print(f"worktree: {path}")
     return 0
 
@@ -115,7 +124,7 @@ def _delete(root: Path, name: str, tip: str) -> None:
         raise Refused(f"the branch {name} is kept: another worktree is on it")
     if base.git("update-ref", "-d", ref, tip, cwd=root, check=False).returncode:
         raise Refused(f"the branch {name} is kept: it got new commits meanwhile, run worktree to have them checked out")
-    base.git("config", "--remove-section", f"branch.{name}", cwd=root, check=False)
+    _forget_settings(root, name)
 
 
 def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:

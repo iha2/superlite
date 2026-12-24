@@ -489,16 +489,18 @@ def _check_destination(cwd: Path, remote: str, snap: dict, server: str) -> None:
 
 
 def _push_ref(cwd: Path, snap: dict, server: str) -> tuple:
-    """(remote, refspec) for a plain push of HEAD to the PR branch, or a refusal."""
+    """(remote, commit) for a plain push to the PR branch, or a refusal. The commit is read once: what another
+    session commits or checks out here after the checks is not pushed."""
     if snap["state"] != "open":
         raise Refused(f"PR is {snap['state']}: nothing is pushed")
     branch, target = current_branch(cwd), snap["branch"]
     tracked = base.git("config", f"branch.{branch}.merge", cwd=cwd, check=False).stdout.strip() if branch else ""
     if not branch or (branch != target and tracked != f"refs/heads/{target}"):
         raise Refused(f"this checkout is not on the PR branch {lst.clean(target, 80)}")
+    tip = base.git("rev-parse", "--verify", f"refs/heads/{branch}", cwd=cwd).stdout.strip()
     if base.git("status", "--porcelain", "--", ":/", f":(top,exclude){state.DIR_NAME}", cwd=cwd).stdout.strip():
         raise Refused("the working tree has uncommitted changes")
-    if base.git("merge-base", "--is-ancestor", snap["head"], "HEAD", cwd=cwd, check=False).returncode != 0:
+    if base.git("merge-base", "--is-ancestor", snap["head"], tip, cwd=cwd, check=False).returncode != 0:
         raise Refused("HEAD does not contain the PR's newest commit: fetch and merge it first")
     remote = _push_remote(cwd, branch)
     if remote.startswith("-") or target.startswith("-"):
@@ -506,7 +508,7 @@ def _push_ref(cwd: Path, snap: dict, server: str) -> tuple:
     if base.git("check-ref-format", f"refs/heads/{target}", cwd=cwd, check=False).returncode != 0:
         raise Refused("the PR branch name is not a valid ref")
     _check_destination(cwd, remote, snap, server)
-    return remote, f"HEAD:refs/heads/{target}"
+    return remote, tip
 
 
 def _after_push(pr: Pr, tip: str) -> None:
@@ -538,13 +540,13 @@ def cmd_push(args, adapter) -> int:
     if header.get("consent") is not True or "pr" not in header:  # consent counts only for a PR it names
         raise Refused("no consent to push this PR yet: ask the user, then push --consent")
     snap = pr.snapshot()
-    remote, refspec = _push_ref(pr.cwd, snap, pr.target["server"])
-    tip = base.git("rev-parse", "HEAD", cwd=pr.cwd).stdout.strip()
+    remote, tip = _push_ref(pr.cwd, snap, pr.target["server"])
     if tip == snap["head"]:
         print("nothing to push")
         return 0
     # configuration must not add to what is pushed: the PR branch and nothing else
-    got = base.git("push", "--no-follow-tags", "--no-recurse-submodules", "--", remote, refspec, cwd=pr.cwd, check=False)
+    got = base.git("push", "--no-follow-tags", "--no-recurse-submodules", "--", remote,
+                   f"{tip}:refs/heads/{snap['branch']}", cwd=pr.cwd, check=False)
     if got.returncode != 0:
         raise Refused(f"git push failed: {_scrub(got.stderr)}")
     print(f"pushed {tip[:7]} to {lst.clean(snap['branch'], 80)}")

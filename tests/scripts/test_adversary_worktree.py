@@ -185,3 +185,10 @@ def test_nothing_of_the_branch_stays_in_the_config(run, repo, fake, tree):  # no
     run("worktree")
     run("worktree", "--remove")
     assert "adversary-pr-9" not in git("config", "--local", "--list", cwd=repo)
+
+
+def test_a_failed_worktree_leaves_no_claim_on_the_name(run, repo, fake, tree, monkeypatch):  # noqa: F811
+    snap = {**fake.snapshot(9), "head": "1" * 40}
+    monkeypatch.setattr(fake, "snapshot", lambda n: snap)
+    assert run("worktree")[0] == 2 and not tree.exists()
+    assert "adversary-pr-9" not in git("config", "--local", "--list", cwd=repo)

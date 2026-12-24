@@ -400,7 +400,8 @@ def test_push_is_never_forced_and_asks_reviewers_again(run, repo, fake, monkeypa
     code, out = run("push", "--consent")
     assert code == 0 and fake.head() == tip and fake.asked[-1] == tip and "asked Copilot" in out
     assert [a for a in calls if a[0] == "push"] == [
-        ("push", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", "HEAD:refs/heads/feat")]
+        ("push", "--no-follow-tags", "--no-recurse-submodules", "--", "origin",
+         f"{git('rev-parse', 'HEAD', cwd=repo)}:refs/heads/feat")]
     assert run("push", "--force")[0] == 2
     git("reset", "-q", "--hard", "HEAD~1", cwd=repo)
     commit(repo, "other")
@@ -1903,3 +1904,18 @@ def test_a_missing_text_on_stdin_is_refused(run, repo, fake, stdin):
     assert run("mark", "C1", "answered", "--note", "-", "--user-said", "-", stdin=stdin)[0] == 2
     assert run("contract", "--source", "-", "--user-said", "-", stdin=stdin)[0] == 2
     assert fake.replies == [] and listed(repo).state(listed(repo).criteria[0]) == "open"
+
+
+@pytest.mark.parametrize("what", ["switch", "commit"])
+def test_only_the_checked_commit_is_pushed(run, repo, fake, monkeypatch, what):
+    """Another session changes the checkout while push looks up where the push goes."""
+    tip, real = commit(repo, "fix"), adversary_actions._check_destination
+
+    def meanwhile(*args):
+        real(*args)
+        if what == "switch":
+            git("switch", "-q", "-c", "stacked", cwd=repo)
+        commit(repo, "not for this PR")
+    monkeypatch.setattr(adversary_actions, "_check_destination", meanwhile)
+    code, out = run("push", "--consent")
+    assert code == 0 and f"pushed {tip[:7]}" in out and fake.head() == tip
