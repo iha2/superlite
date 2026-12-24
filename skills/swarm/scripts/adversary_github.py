@@ -328,9 +328,9 @@ def _check(c: dict) -> tuple:
     state = "pending" if c["status"] != "COMPLETED" else "pass" if c["conclusion"] in PASS else "fail"
     # each new run, a rerun too, gets a higher id; start times tie, and a run cancelled before it began has none
     at = c.get("databaseId") or 0
-    key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name)
+    job = bool(ran and JOB.search(c["detailsUrl"] or ""))
+    key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name, job)
     if not at:  # nothing says which run replaces which: one of each result is kept, and the worst one wins
         key += (state,)
-    job = bool(ran and JOB.search(c["detailsUrl"] or ""))
     place = (not job or c["conclusion"] != "SKIPPED", at)  # a run that skips the job says nothing about its last result
     return key, place, (suite.get("databaseId") if job else None) or at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}

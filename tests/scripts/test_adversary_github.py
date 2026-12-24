@@ -664,3 +664,12 @@ def test_a_report_that_a_step_posts_again_replaces_its_last_one():
     for r in runs:
         r["detailsUrl"] = f"https://github.com/o/r/runs/{r['databaseId']}"
     assert states(fake, a, runs) == ["pass"]
+
+
+@pytest.mark.parametrize("job, report, want", [("FAILURE", "SUCCESS", "fail"), ("SUCCESS", "FAILURE", "fail"),
+                                               ("SUCCESS", "SUCCESS", "pass")])
+def test_a_posted_report_never_hides_a_job_of_its_name(job, report, want):
+    fake, a = make()
+    runs = in_suite(5, check_run("test", job), check_run("test", report))
+    runs[1]["detailsUrl"] = "https://github.com/o/r/runs/1"
+    assert states(fake, a, runs) == [want]
