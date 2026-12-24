@@ -433,3 +433,14 @@ def test_a_merged_pr_is_not_asked_for_merge_checks(fake):
     snap = make(fake).snapshot(7)
     assert (snap["conflict"], snap["gaps"]) == (None, [])
     assert not any("mergeability" in r[1] for r in fake.requests)
+
+
+@pytest.mark.parametrize("act", [
+    lambda a: a.find("feat"), lambda a: a.seen_ai(), lambda a: a.post(9, "hi"),
+    lambda a: a.reply(9, {"kind": "thread", "key": "thread:1", "url": "u"}, "hi")],
+    ids=["find", "seen_ai", "post", "reply"])
+def test_every_adapter_method_reports_a_list_for_an_object(fake, monkeypatch, act):
+    adapter = make(fake)
+    monkeypatch.setattr(adapter, "_call", lambda *_, **__: [])
+    with pytest.raises(host.HostError, match="shape"):
+        act(adapter)

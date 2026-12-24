@@ -532,3 +532,27 @@ def test_runs_without_an_id_that_look_alike_keep_the_worst_result():
     for run in runs:
         run["databaseId"] = None
     assert states(fake, a, runs) == ["fail"]
+
+
+@pytest.mark.parametrize("act", [
+    lambda a, c: a.reply(9, c, "done"), lambda a, c: a.resolve(9, c), lambda a, c: a.ask_copilot(9),
+    lambda a, c: a.seen_ai()], ids=["reply", "resolve", "ask_copilot", "seen_ai"])
+def test_every_adapter_method_reports_an_odd_answer(monkeypatch, act):
+    fake, a = make()
+    fake.add_thread("fix it")
+    item = a.snapshot(9)["comments"][0]
+
+    def odd(*args, **kwargs):
+        raise TypeError("x")
+    monkeypatch.setattr(a, "graphql", odd)
+    with pytest.raises(host.HostError, match="shape"):
+        act(a, item)
+
+
+def test_a_reply_answered_without_a_comment_is_a_host_error(monkeypatch):
+    fake, a = make()
+    fake.add_thread("fix it")
+    item = a.snapshot(9)["comments"][0]
+    monkeypatch.setattr(a, "graphql", lambda *_, **__: {"addPullRequestReviewThreadReply": {"comment": None}})
+    with pytest.raises(host.HostError, match="shape"):
+        a.reply(9, item, "done")

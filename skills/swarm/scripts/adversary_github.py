@@ -242,6 +242,7 @@ class GitHub:
     def post(self, n: int, body: str) -> str:
         return self.gh("pr", "comment", str(n), "--repo", self._slug, "--body-file", "-", stdin=body).strip()
 
+    @host.shaped("github")
     def reply(self, n: int, item: dict, body: str) -> str:
         """Answer in the thread; anything else has none, so a PR comment that links to it."""
         if item["kind"] != "thread":
@@ -249,10 +250,12 @@ class GitHub:
         out = self.graphql(REPLY, id=item["key"].partition(":")[2], body=body)
         return out["addPullRequestReviewThreadReply"]["comment"]["url"]
 
+    @host.shaped("github")
     def resolve(self, n: int, item: dict) -> None:
         if item["kind"] == "thread":
             self.graphql(RESOLVE, id=item["key"].partition(":")[2])
 
+    @host.shaped("github")
     def ask_copilot(self, n: int) -> bool:
         """True only when a fresh read shows the request: gh can exit 0 and do nothing."""
         if self.server != "github.com":
@@ -261,6 +264,7 @@ class GitHub:
         asked = self._base(n)[1]["reviewRequests"]["nodes"]
         return any("copilot" in (q["requestedReviewer"] or {}).get("login", "").lower() for q in asked)
 
+    @host.shaped("github")
     def seen_ai(self) -> list:
         """Bot logins that reviewed or commented on the last 20 PRs."""
         owner, name = self.repo.split("/")

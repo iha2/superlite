@@ -125,6 +125,7 @@ class Bitbucket:
 
     # --- reading
 
+    @host.shaped("bitbucket")
     def find(self, branch: str) -> int:
         name = branch.replace("\\", "\\\\").replace('"', '\\"')
         query = urlencode({"q": f'source.branch.name="{name}" AND state="OPEN"'})
@@ -248,6 +249,7 @@ class Bitbucket:
         return host.comment(f"task:{task['id']}", "task", [post], _href(task) or pr_url,
                             resolved=task.get("state") == "RESOLVED", resolvable=True)
 
+    @host.shaped("bitbucket")
     def seen_ai(self) -> list:
         """AI reviewers that commented on the most recently updated PRs."""
         query = urlencode([("state", "OPEN"), ("state", "MERGED"), ("sort", "-updated_on"), ("pagelen", RECENT_PRS)])
@@ -259,6 +261,7 @@ class Bitbucket:
 
     # --- writing
 
+    @host.shaped("bitbucket")
     def _post(self, n: int, body: str, parent: int | None = None) -> str:
         payload: dict = {"content": {"raw": body}}
         if parent:
@@ -285,6 +288,7 @@ class Bitbucket:
         threads, _ = self._threads(n, self.me, item["url"])
         return next((c for c in threads if c["key"] == item["key"]), None)
 
+    @host.shaped("bitbucket")
     def resolve(self, n: int, item: dict) -> None:
         if item["kind"] == "task":
             self._call("PUT", self._pulls(f"/{int(n)}/tasks/{_number(item)}"), {"state": "RESOLVED"})
