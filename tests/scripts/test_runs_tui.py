@@ -318,7 +318,7 @@ def test_innomd_handoff_restores():
 
     r.run_cmd = run_cmd
     assert r.run() == 0
-    assert ran == [["innomd", "/tmp/p.md"]]
+    assert ran == [["innomd", "-W", "/tmp/p.md"]]
     i = log.index("cmd")
     assert log[i - 1] == "raw-"
     assert log[i + 1] == "raw+"

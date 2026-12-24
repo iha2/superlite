@@ -288,7 +288,7 @@ class Runtime:
             import plan_view
             return list(plan_view.innomd_cmd(path))
         except ImportError:
-            return ["innomd", path]
+            return ["innomd", "-W", path]
 
     @staticmethod
     def _install_cmd() -> list:
