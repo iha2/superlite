@@ -222,3 +222,24 @@ def test_a_reading_that_cannot_tell_does_not_say_the_conflict_twice():
     cl = synced(snapshot())
     run = Run(cl, snapshot(conflict=True), snapshot(conflict=None), snapshot(conflict=True), limit=200)
     assert run.lines == ["merge conflict with the base branch"]
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_a_rerun_that_passes_again_is_said_although_the_list_has_all_passing(first):
+    passed, running = snapshot(checks=[("test", "pass")]), snapshot(checks=[("test", "pending")])
+    run = Run(synced(passed), running, passed, first=first)
+    assert run.lines == ["all checks passed"] and run.result == ("event" if first else "timeout")
+    assert Run(synced(passed), passed, first=first).lines == []
+
+
+def test_the_recovery_from_a_failure_that_was_not_synced_is_said():
+    passed, failed = snapshot(checks=[("test", "pass")]), snapshot(checks=[("test", "fail")])
+    assert Run(synced(passed), failed, passed).lines == ["check failed: test", "all checks passed"]
+
+
+def test_a_recovery_the_list_already_holds_is_not_said():
+    passed, running = snapshot(checks=[("test", "pass")]), snapshot(checks=[("test", "pending")])
+    seen = {}
+    w.events(synced(passed), running, 1000.0, seen)
+    w.events(synced(running), running, 1060.0, seen)
+    assert w.events(synced(passed), passed, 1120.0, seen) == []  # synced before this poll
