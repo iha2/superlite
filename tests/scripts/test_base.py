@@ -348,3 +348,21 @@ def test_win_retry_runs_once_off_windows(monkeypatch):
     with pytest.raises(PermissionError):
         base._win_retry(denied)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["separate git dir", "submodule"])
+def test_hub_root_from_a_worktree_of_a_checkout_that_git_lists_by_its_git_dir(tmp_path, kind):
+    def git(cwd, *args):
+        base.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", *args, cwd=cwd)
+    work, other = tmp_path / "work", tmp_path / "other"
+    for folder, extra in ((work, ("--separate-git-dir", str(tmp_path / "gitdir"))), (other, ())):
+        folder.mkdir()
+        git(folder, "init", "-q", *extra)
+        git(folder, "commit", "-q", "--allow-empty", "-m", "x")
+    if kind == "submodule":
+        git(other, "submodule", "add", "-q", str(work), "sub")
+        work = other / "sub"
+    linked = work / ".claude" / "worktrees" / "one"
+    git(work, "worktree", "add", "-q", "-b", "one", str(linked))
+    (linked / "deep").mkdir()
+    assert state.hub_root(linked).resolve() == state.hub_root(linked / "deep").resolve() == work.resolve()

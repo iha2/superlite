@@ -6,6 +6,8 @@ an argument of git, never text for a shell.
 """
 from __future__ import annotations
 
+import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -56,7 +58,8 @@ def _check_folder(root: Path, path: Path, name: str) -> None:
     """What is at our path must be a worktree of this repository, on our branch: a clone can have a branch of that
     name too, and for a plain folder git answers with the checkout around it."""
     top = _ask(path, "rev-parse", "--show-toplevel")
-    if not top or Path(top).resolve() != path.resolve() or _common(path) != _common(root):
+    # samefile: a disk that ignores case has several spellings of one folder
+    if not top or not os.path.samefile(top, path) or not os.path.samefile(_common(path), _common(root)):
         raise Refused(f"{path} is in the way: it is not a worktree of this repository")
     if current_branch(path) != name:
         raise Refused(f"{path} is in the way: it is not on the branch {name}")
@@ -143,7 +146,7 @@ def _delete(root: Path, name: str, tip: str) -> None:
 
 
 def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
-    if pr.cwd.resolve().is_relative_to(path):
+    if pr.cwd.resolve().is_relative_to(path.resolve()):
         raise Refused("leave the worktree first, then remove it")
     tip = _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}")
     if tip:
@@ -152,6 +155,9 @@ def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
         raise Refused(f"{name} holds commits that are not on the PR: push them, or ask the user")
     if path.exists():
         _check_folder(root, path, name)
+        if (path / _ask(path, "rev-parse", "--git-dir") / "modules").is_dir():
+            raise Refused("git removes no worktree with checked-out submodules: the user must look for work in it, then run "
+                          f"git worktree remove --force {shlex.quote(str(path))} and this command again")
     if path.exists():
         _run(root, "worktree", "remove", "--", str(path))  # refuses when it holds changes
     _forget_missing(root, path)

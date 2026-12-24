@@ -214,3 +214,40 @@ def test_a_plain_folder_at_the_path_is_not_taken_for_ours(run, repo, fake, tree,
     tree.mkdir(parents=True)
     code, out = run("worktree", *remove)
     assert code == 2 and tree.exists() and git("rev-parse", "adversary-pr-9", cwd=repo)
+
+
+def test_remove_with_checked_out_submodules_says_what_to_do(run, repo, fake, tree, monkeypatch):  # noqa: F811
+    lib = repo.parent / "lib"
+    git("init", "-q", str(lib), cwd=repo)
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    git(*who, "commit", "-q", "--allow-empty", "-m", "x", cwd=lib)
+    run("worktree")
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib", cwd=tree)
+    commit(tree, "with a submodule")
+    monkeypatch.chdir(tree)
+    assert run("push", "--consent")[0] == 0
+    monkeypatch.chdir(repo)
+    code, out = run("worktree", "--remove")
+    assert code == 2 and "submodules" in out and "git worktree remove --force" in out and (tree / "lib" / ".git").exists()
+
+
+def test_remove_from_inside_is_refused_through_a_symlink(run, repo, fake, tree, monkeypatch):  # noqa: F811
+    elsewhere = repo.parent / "elsewhere"
+    elsewhere.mkdir()
+    tree.parent.parent.mkdir(exist_ok=True)
+    try:
+        tree.parent.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    assert run("worktree")[0] == 0
+    monkeypatch.chdir(elsewhere / "adversary-pr-9")
+    code, out = run("worktree", "--remove")
+    assert code == 2 and "leave" in out and tree.exists()
+
+
+def test_another_spelling_of_the_path_is_the_same_folder(run, repo, fake, tree):  # noqa: F811
+    run("worktree")
+    other = tree.with_name("ADVERSARY-PR-9")
+    if not other.exists():
+        pytest.skip("this disk tells upper from lower case")
+    adversary_worktree._check_folder(repo, other, "adversary-pr-9")
