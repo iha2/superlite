@@ -10,6 +10,9 @@ last_c (highest criterion id ever used), consent (to push); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence. Comment: key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, or marked: see `stamp`).
+
+Locks, beside the list: `<list>.lock` for one read and write of the file, never held across a host call (`edit`);
+`<list>.P3.lock` and `<list>.ask.lock` held across the host calls of one reply or one asking of reviewers (`hold`).
 """
 from __future__ import annotations
 
@@ -27,10 +30,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base  # noqa: E402
 import state  # noqa: E402
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 STATES = ("open", "fixed", "answered", "needs me")
 DATA = re.compile(r"<!-- (\{(?:(?!<!--).)*\}) -->\s*$")
 AI_WAIT_S = 1800  # a requested AI review holds `ready` this long
 LATE_CHECK_S = 600  # how long a new head waits for checks that were there before
+WAIT_S = 60  # how long a second session waits for the first to be done with the host
+_pause = time.sleep
 
 
 def line(text: str) -> str:
@@ -257,6 +267,60 @@ def edit(path: Path):
             _write(path, cl.render())
         finally:
             base._unlock(lock)
+
+
+def _try_lock(path: Path):
+    """The open, locked file at `path`, or None while another holds it. The system frees it when a holder dies."""
+    try:
+        f = open(path, "a+b")
+    except PermissionError:  # Windows: the last holder is just deleting it
+        return None
+    try:
+        if os.name == "nt":
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # the holder before may have removed the file we opened: a lock on that one keeps nobody out
+        if os.path.samestat(os.fstat(f.fileno()), os.stat(path)):
+            return f
+    except OSError:
+        pass
+    f.close()
+    return None
+
+
+def _let_go(f, path: Path) -> None:
+    """Unlock and remove the file. Windows removes no open file, so there it goes after the close, unless wanted."""
+    if os.name != "nt":
+        path.unlink(missing_ok=True)
+        f.close()
+        return
+    base._unlock(f)
+    f.close()
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+@contextmanager
+def hold(path: Path, what: str, busy: str):
+    """One session at a time does `what` for the list at `path`, host calls included. A live holder is never robbed:
+    after WAIT_S the others get ValueError(busy), before they have done anything."""
+    lock = Path(f"{path}.{what}.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + WAIT_S
+    f = _try_lock(lock)
+    while f is None:
+        if time.monotonic() >= end:
+            raise ValueError(busy)
+        _pause(0.2)
+        f = _try_lock(lock)
+    try:
+        yield
+    finally:
+        _let_go(f, lock)
 
 
 def path_for(cwd: Path, target: dict) -> Path:

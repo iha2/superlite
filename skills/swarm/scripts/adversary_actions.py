@@ -158,13 +158,19 @@ def _ask_reviewers(pr: Pr, snap: dict, cl) -> list:
     return lines
 
 
+def _asking(pr: Pr):
+    """Held from the read to the saved record, so two sessions never post the same trigger comment."""
+    return lst.hold(pr.path, "ask", "another session is asking the reviewers: try again")
+
+
 def cmd_reviewers(args, adapter) -> int:
     pr = Pr(args.pr, adapter)
-    snap, cl, _ = pr.sync()
-    if snap["state"] != "open":
-        print(f"PR is {snap['state']}: no review to ask for")
-    for line in _ask_reviewers(pr, snap, cl):
-        print(line)
+    with _asking(pr):
+        snap, cl, _ = pr.sync()
+        if snap["state"] != "open":
+            print(f"PR is {snap['state']}: no review to ask for")
+        for line in _ask_reviewers(pr, snap, cl):
+            print(line)
     return 0
 
 
@@ -248,7 +254,14 @@ def cmd_reply(args, adapter) -> int:
     if not text or "<!-- adversary" in text:
         raise Refused("--text needs words of its own, without our marker")
     pr = Pr(args.pr, adapter)
-    item = _listed_comment(pr, args.id)  # as it was before this read: what the merge finds new shows against it
+    item_id = _listed_comment(pr, args.id)["id"]
+    # one reply to an item at a time: a second session reads after the first has posted, and finds the reply
+    with lst.hold(pr.path, item_id, f"another session is replying to {item_id}: try again"):
+        return _reply(args, pr, item_id, text)
+
+
+def _reply(args, pr: Pr, item_id: str, text: str) -> int:
+    item = _listed_comment(pr, item_id)  # as it was before this read: what the merge finds new shows against it
     snap, cl = pr.merged()
     comment = _post_of(snap, item)
     if not comment:
@@ -471,6 +484,12 @@ def _push_ref(cwd: Path, snap: dict, server: str) -> tuple:
 
 
 def _after_push(pr: Pr, tip: str) -> None:
+    with _asking(pr):
+        _ask_about(pr, tip)
+
+
+def _ask_about(pr: Pr, tip: str) -> None:
+    """Ask the reviewers about the pushed commit, once the PR shows it."""
     snap, cl, _ = pr.sync()
     for _ in range(HEAD_TRIES - 1):
         if snap["head"] == tip:

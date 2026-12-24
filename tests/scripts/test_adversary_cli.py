@@ -1124,3 +1124,109 @@ def test_a_list_saved_without_the_counter_takes_a_reply(run, repo, fake):
     assert "seq" not in listed(repo).get("P1")
     assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
     assert listed(repo).get("P1")["state"] == "answered"
+
+
+def second_session_during(fake, monkeypatch, name, argv):
+    """With the first session about to make its host write `name`, run `argv` in another thread until it either finishes
+    or waits for a lock; returns a function that lets it go on and gives its exit code."""
+    real, waiting, released, codes = getattr(fake, name), threading.Event(), threading.Event(), []
+    other = threading.Thread(target=lambda: codes.append(adversary.main([*argv, "--pr", "9"], adapter=fake)))
+
+    def pause(seconds):
+        waiting.set()
+        assert released.wait(timeout=60)
+
+    def write_while_another_starts(*args):
+        monkeypatch.setattr(fake, name, real)
+        monkeypatch.setattr(lst, "_pause", pause, raising=False)
+        other.start()
+        while other.is_alive() and not waiting.wait(timeout=0.01):
+            pass
+        return real(*args)  # the other one has read, or waits, and the host does not have this write yet
+    monkeypatch.setattr(fake, name, write_while_another_starts)
+
+    def finish():
+        released.set()
+        other.join(timeout=60)
+        return codes
+    return finish
+
+
+def test_two_sessions_replying_to_one_item_post_once(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "P1")
+    argv = ["reply", "P1", "--answered", "--text", "no"]
+    finish = second_session_during(fake, monkeypatch, "reply", argv)
+    assert run(*argv)[0] == 0 and finish() == [0]
+    assert len(fake.replies) == 1 and listed(repo).get("P1")["state"] == "answered"
+
+
+def test_replies_to_two_items_do_not_wait_for_each_other(run, repo, fake, monkeypatch):
+    fake.add("thread:1")
+    fake.add("thread:2")
+    run("show", "--open")
+    monkeypatch.setattr(lst, "WAIT_S", 0, raising=False)
+    codes = []
+    during_the_post(fake, monkeypatch, lambda: codes.append(adversary.main(
+        ["reply", "P2", "--answered", "--text", "no", "--pr", "9"], adapter=fake)))
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+    assert codes == [0] and len(fake.replies) == 2
+
+
+def held_for(repo, what):
+    return lst.hold(lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9}), what, "held elsewhere")
+
+
+def test_a_held_item_is_refused_before_anything_is_posted(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "P1")
+    monkeypatch.setattr(lst, "WAIT_S", 0)
+    with held_for(repo, "P1"):
+        code, out = run("reply", "P1", "--answered", "--text", "no")
+    assert code == 2 and "another session is replying to P1: try again" in out and fake.replies == []
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+
+
+def test_the_lock_is_let_go_after_a_refusal_and_after_a_host_error(run, repo, fake, monkeypatch):
+    fake.add()
+    monkeypatch.setattr(lst, "WAIT_S", 0, raising=False)
+    argv = ["reply", "P1", "--answered", "--text", "no"]
+    run("sync")
+    assert "read it first" in run(*argv)[1]
+    run("show", "P1")
+    real = fake.reply
+
+    def down(*args):
+        monkeypatch.setattr(fake, "reply", real)
+        raise host.HostError("502")
+    monkeypatch.setattr(fake, "reply", down)
+    assert run(*argv)[0] == 2
+    assert run(*argv)[0] == 0 and len(fake.replies) == 1
+    folder = lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9}).parent
+    assert sorted(p.name for p in folder.iterdir()) == ["github.com-o__r-9.md", "github.com-o__r-9.md.lock"]
+    assert "P1 answered" in run("status")[1]
+
+
+def test_a_lock_left_by_a_killed_session_does_not_block(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "P1")
+    path = lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9})
+    scripts = str(Path(adversary.__file__).parent)
+    code = (f"import sys; sys.path.insert(0, {scripts!r}); import adversary_list as l\n"
+            f"with l.hold({str(path)!r}, 'P1', 'x'):\n    print('held', flush=True); sys.stdin.read()\n")
+    holder = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    monkeypatch.setattr(lst, "WAIT_S", 0, raising=False)
+    try:
+        assert holder.stdout.readline() == "held\n"
+        assert run("reply", "P1", "--answered", "--text", "no")[0] == 2 and fake.replies == []  # a live holder keeps it
+    finally:
+        holder.kill()
+        holder.wait(timeout=60)
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0
+
+
+def test_two_sessions_asking_the_reviewers_post_one_trigger(run, repo, fake, monkeypatch):
+    fake.add("comment:1", body="summary", author="coderabbit", bot=True, kind="comment")
+    finish = second_session_during(fake, monkeypatch, "post", ["reviewers"])
+    assert run("reviewers")[0] == 0 and finish() == [0]
+    assert fake.posts == ["@coderabbitai review"]
