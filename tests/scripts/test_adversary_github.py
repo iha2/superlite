@@ -616,3 +616,33 @@ def test_a_proven_refusal_can_be_tried_again_at_once(said):
 def test_a_gh_killed_by_a_signal_may_have_posted():
     with pytest.raises(host.Unsure):
         gh.GitHub("o/r", run=lambda cmd, **_: subprocess.CompletedProcess(cmd, -9, "", "gh: Not Found (HTTP 404)")).post(9, "hi")
+
+
+def in_suite(suite, *runs):
+    for r in runs:
+        r["checkSuite"]["databaseId"] = suite
+    return list(runs)
+
+
+def test_two_jobs_of_one_name_in_one_run_show_as_the_worst():
+    """GitHub lists only the newest attempt of a workflow run, so these are two jobs and not a rerun."""
+    fake, a = make()
+    for one, two, want in (("FAILURE", "SUCCESS", "fail"), ("SUCCESS", "FAILURE", "fail"), ("SUCCESS", "SUCCESS", "pass")):
+        assert states(fake, a, in_suite(5, check_run("test", one), check_run("test", two))) == [want]
+
+
+def test_a_newer_run_of_the_workflow_replaces_all_jobs_of_that_name():
+    fake, a = make()
+    old = in_suite(5, check_run("test", "FAILURE"), check_run("test", "SUCCESS"))
+    new = in_suite(6, check_run("test", "SUCCESS"), check_run("test", "SUCCESS"))
+    assert states(fake, a, new + old) == ["pass"]
+    new[0]["conclusion"] = "FAILURE"
+    assert states(fake, a, old + new) == ["fail"]
+
+
+def test_a_check_an_app_posts_again_replaces_its_last_one():
+    fake, a = make()
+    runs = in_suite(5, check_run("scan", "FAILURE"), check_run("scan", "SUCCESS"))
+    for r in runs:
+        r["checkSuite"]["workflowRun"] = None  # not GitHub Actions: an app keeps one suite per commit
+    assert states(fake, a, runs) == ["pass"]

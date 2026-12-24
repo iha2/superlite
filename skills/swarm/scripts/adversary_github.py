@@ -35,7 +35,7 @@ REVIEWS = PR % (",$c:String", "reviews(first:100,after:$c){" + PAGE + """ nodes{
 COMMENTS = PR % (",$c:String", "comments(first:100,after:$c){" + PAGE + " nodes{id url body createdAt lastEditedAt isMinimized " + WHO + "}}")
 CHECKS = PR % (",$c:String", "commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$c){" + PAGE + """
  nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl startedAt
- checkSuite{app{slug} workflowRun{event workflow{id name}}}}
+ checkSuite{databaseId app{slug} workflowRun{event workflow{id name}}}}
  ... on StatusContext{context state targetUrl createdAt}}}}}}}""")
 SEEN = """query($o:String!,$r:String!){repository(owner:$o,name:$r){pullRequests(last:20){nodes{
  reviews(last:20){nodes{""" + WHO + "}} comments(last:20){nodes{" + WHO + "}}}}}}"
@@ -243,13 +243,14 @@ class GitHub:
             if commit["oid"] != head and "the PR moved while it was read" not in gaps:
                 gaps.append("the PR moved while it was read")
             return (commit["statusCheckRollup"] or {}).get("contexts")
-        latest: dict = {}
-        for c in self._all(CHECKS, n, pick):
-            key, at, row = _check(c)
-            if key not in latest or at >= latest[key][0]:
-                latest[key] = (at, row)
-        # only a rerun replaces a run: of same-named runs from another event or app, the worst one shows
-        return host.by_name(row for _, row in latest.values())
+        found = [_check(c) for c in self._all(CHECKS, n, pick)]
+        newest: dict = {}
+        for key, at, batch, _ in found:
+            if key not in newest or at >= newest[key][0]:
+                newest[key] = (at, batch)
+        # only a newer run replaces a run: of the jobs of one name in it, and of same-named runs from another event or
+        # app, the worst one shows
+        return host.by_name(row for key, _, batch, row in found if batch == newest[key][1])
 
     def post(self, n: int, body: str) -> str:
         return self.gh("pr", "comment", str(n), "--repo", self._slug, "--body-file", "-", stdin=body).strip()
@@ -311,11 +312,13 @@ def _decision(reviews: list) -> str:
     return next((s for s in ("CHANGES_REQUESTED", "APPROVED") if s in latest.values()), "none")
 
 
-def _check(c: dict) -> tuple[tuple, str, dict]:
-    """(what a rerun replaces, its place among the runs it replaces, the row)."""
+def _check(c: dict) -> tuple:
+    """(what a newer run replaces, its place among those, what it came with, the row). Jobs of one workflow run come
+    together: GitHub lists only the newest attempt of each, so two of one name are two jobs."""
     if c["__typename"] == "StatusContext":
         state = "pass" if c["state"] in PASS else "pending" if c["state"] in WAIT else "fail"
-        return (c["context"],), c["createdAt"] or "", {"name": c["context"], "state": state, "url": c["targetUrl"] or ""}
+        at = c["createdAt"] or ""
+        return (c["context"],), at, at, {"name": c["context"], "state": state, "url": c["targetUrl"] or ""}
     suite = c["checkSuite"] or {}
     ran = suite.get("workflowRun") or {}
     workflow = ran.get("workflow") or {}
@@ -327,4 +330,4 @@ def _check(c: dict) -> tuple[tuple, str, dict]:
     key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name)
     if not at:  # nothing says which run replaces which: one of each result is kept, and the worst one wins
         key += (state,)
-    return key, at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}
+    return key, at, (suite.get("databaseId") if ran else None) or at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}
