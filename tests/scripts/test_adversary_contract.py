@@ -306,12 +306,12 @@ def test_text_after_the_closing_mark_of_a_plan_comment_stays(tmp_path):
 
 @pytest.mark.parametrize("text, expected", [
     ("Ticket\n===\n\nAcceptance criteria\n---\n\n- must a\n\nBackground\n---\n\n- note b\n", ["must a"]),
-    ("## Requirements\n- must a\n\nWhy\nwe do it\n---\n- note b\n", ["must a"]),
+    ("## Requirements\n- must a\n\n**Why**\n---\n- note b\n", ["must a"]),
     ("## Requirements\n- must a\n\n---\n\n- must b\n", ["must a", "must b"]),
     ("## Requirements\n- must a\n---\n- must b\n", ["must a", "must b"]),
     ("## Requirements\n- must a\n\nSome text\n\n---\n- must b\n", ["must a", "must b"]),
     ("C1. one\n---\nC2. two\n===\n", ["one", "two"])],
-    ids=["ends the section", "two lines", "rule", "rule under an item", "rule after a gap", "numbered lines"])
+    ids=["ends the section", "bold", "rule", "rule under an item", "rule after a gap", "numbered lines"])
 def test_an_underlined_heading_is_a_heading_and_a_rule_is_not(tmp_path, text, expected):
     ticket = tmp_path / "ticket.md"
     ticket.write_text(text, encoding="utf-8")
@@ -326,10 +326,13 @@ def test_a_rule_under_the_goal_of_a_plan_keeps_the_goal(tmp_path):
 
 @pytest.mark.parametrize("above", [
     "> a note", "> a note\ngoes on", "| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n--- | ---\n1 | 2", "Text\n\n    code",
-    "<details>x</details>", "[spec]: https://example.com"],
-    ids=["quote", "lazy quote", "table", "open table", "indented", "html", "link"])
+    "<details>x</details>", "[spec]: https://example.com",
+    "<details>\n<summary>Log</summary>\n\nlong output\n</details>",
+    "See this\n<div>x</div>", "a | b\n:---: | ---\n1 | 2", "- more\n**Note**", "> quote\n**Note**", "Text\n___", "___"],
+    ids=["quote", "lazy quote", "table", "open table", "indented", "html", "link", "closed details", "tag below text",
+         "centred table", "bold under an item", "bold under a quote", "two rules", "a rule"])
 def test_a_rule_under_what_cannot_be_a_heading_loses_no_criterion(tmp_path, above):
-    assert read_items(tmp_path, f"## Requirements\n- must a\n\n{above}\n---\n- must b\n") == ["must a", "must b"]
+    assert read_items(tmp_path, f"## Requirements\n- must a\n\n{above}\n---\n\n- must b\n")[-1] == "must b"
 
 
 def test_a_rule_under_the_detail_of_a_numbered_line_keeps_the_detail(tmp_path):

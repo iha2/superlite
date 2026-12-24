@@ -26,8 +26,8 @@ CN = re.compile(r"^(?:\*\*|__)?C\d+(?:\*\*|__)?\s*[.:)](?:\*\*|__)?\s+(.*)$")
 CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+\1")
 CODE_OR_COMMENT = re.compile(r"(`+)(?:(?!\1).)+\1|<!--.*?-->|(?P<opens><!--.*)")
 TASK = r"t\d+\b"  # a plan's task heading, as _name gives it
-UNDERLINE = re.compile(r"^\s{0,3}(?:(=+)|-+)\s*$")
-NO_TITLE = re.compile(r"[>|<]|\[[^\]]+\]:|.*-\s*\|\s*:?-")  # quote, table, HTML, link: a line under it is a rule
+UNDERLINE = re.compile(r"^\s{0,3}(?:(={2,})|-{2,})\s*$")
+TITLE = re.compile(r"^(?:\*\*|__)?[^\W_][^|<]*$")
 PSEUDO = 7  # level of a heading written as a bold or plain line
 
 
@@ -145,24 +145,26 @@ def _continues(line: str, last: Block, gap: bool) -> bool:
     return not bare.startswith(("|", ">"))
 
 
-def _underlined(line: str, last: Block, gap: bool) -> int:
-    """The level this line gives the text right above it as its underline, else 0. A field, a `Cn` line and
-    indented text stay what they are: a heading too many loses criteria, one too few only adds some."""
-    m = UNDERLINE.match(line)
-    if not m or gap or last is None or last.kind == "item" or last.kind == "heading" and last.level != PSEUDO:
+def _underlined(lines: list, n: int) -> int:
+    """The level that line `n` gives the line above it as its underline, else 0. Only a plain line standing on its own
+    counts: a heading too many loses the criteria after it, one too few only adds some."""
+    m = UNDERLINE.match(lines[n])
+    title, above = (lines[n - 1] if n else ""), (lines[n - 2] if n > 1 else "")
+    if not m or not TITLE.match(title) or above.strip() and not ATX.match(above):
         return 0
-    if last.indent or any(p.match(last.text) for p in (FIELD, CN, NO_TITLE)):
+    if any(p.match(title) for p in (FIELD, CN, ITEM)):
         return 0
     return 1 if m.group(1) else 2
 
 
 def _blocks(text: str) -> list:
     out, last, gap = [], None, False
-    for line in _lines(text):
+    lines = list(_lines(text))
+    for n, line in enumerate(lines):
         if not line.strip():
             gap = True
             continue
-        level = _underlined(line, last, gap)
+        level = _underlined(lines, n)
         if level:
             last.kind, last.level = "heading", level
             continue
