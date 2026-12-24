@@ -183,38 +183,18 @@ def _replace_contract(cl, found: list, add: bool, user_said: str) -> list:
     return dropped
 
 
-def _ids(cl) -> str:
-    return ",".join(sorted((i["id"] for i in cl.criteria), key=lambda x: int(x[1:])))
-
-
 def cmd_contract(args, adapter) -> int:
     pr = Pr(args.pr, adapter)
-    found, dropped = [], []
     said = " ".join(visible(args.user_said or "").split())
-    if args.approve is None:
-        found = _criteria(args.source, pr.cwd)
-        if not found:
-            raise Refused("no criteria found: pass them one per line with --source -")
+    found = _criteria(args.source, pr.cwd)
+    if not found:
+        raise Refused("no criteria found: pass them one per line with --source -")
     with lst.edit(pr.path, pr.target) as cl:
-        was = {i["id"] for i in cl.criteria}
-        if args.approve is not None:
-            if not was:
-                raise Refused("there is no contract to approve")
-            if set(re.findall(r"C\d+", args.approve)) != was:  # ids are never reused: these are the criteria shown
-                raise Refused(f"the contract is now {_ids(cl)}, not {lst.clean(args.approve, 100)}: show it to the user again")
-            cl.header["approved"] = True
-        else:
-            dropped = _replace_contract(cl, found, args.add, said)
-            if "approved" in cl.header and {i["id"] for i in cl.criteria} != was:
-                cl.header["approved"] = False  # the user approved other criteria
-        if args.wait_approval:
-            cl.header["approved"] = False
+        dropped = _replace_contract(cl, found, args.add, said)
     for item in dropped:
         print(f"dropped: {item['id']} {lst.line(item['text'])}")
     for item in cl.criteria:
         print(f"{item['id']} {cl.state(item)}: {lst.line(item['text'])}")
-    if cl.header.get("approved") is False:
-        print(f"waiting for the user's approval: contract --approve {_ids(cl)}")
     return 0
 
 
@@ -340,11 +320,8 @@ def _parser() -> argparse.ArgumentParser:
     show.add_argument("ids", nargs="*")
     show.add_argument("--open", action="store_true")
     contract = verb("contract", cmd_contract)
-    what = contract.add_mutually_exclusive_group(required=True)
-    what.add_argument("--source", help="a file, or - for one criterion per stdin line")
-    what.add_argument("--approve", metavar="IDS", help="the user's yes to the criteria shown, by their ids: C1,C2")
+    contract.add_argument("--source", required=True, help="a file, or - for one criterion per stdin line")
     contract.add_argument("--add", action="store_true")
-    contract.add_argument("--wait-approval", action="store_true")
     contract.add_argument("--user-said", help="the user's words that allow dropping a criterion")
     audit = verb("audit", cmd_audit)
     audit.add_argument("--head", required=True)
@@ -355,13 +332,14 @@ def _parser() -> argparse.ArgumentParser:
     kind = reply.add_mutually_exclusive_group(required=True)
     kind.add_argument("--fixed", metavar="SHA")
     kind.add_argument("--answered", action="store_true")
+    kind.add_argument("--unsure", action="store_true", help="post the doubt; the item stays `needs me`, its thread open")
     reply.add_argument("--text", required=True, help="the words, or - for stdin")
     mark = verb("mark", cmd_mark)
     mark.add_argument("id")
     mark.add_argument("state", choices=["open", "needs-me", "answered"])
     mark.add_argument("--note", required=True, help="the words, or - for stdin")
     mark.add_argument("--user-said")
-    verb("push", cmd_push).add_argument("--consent", action="store_true")
+    verb("push", cmd_push)
     verb("worktree", cmd_worktree).add_argument("--remove", action="store_true")
     watch = verb("watch", cmd_watch)
     watch.add_argument("--every", type=float, default=60)

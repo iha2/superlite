@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import base  # noqa: E402
 
-MARK = re.compile(r"<!-- adversary(?::(?P<state>fixed|answered))?(?P<rest>[^>]*)-->")
+MARK = re.compile(r"<!-- adversary(?::(?P<state>fixed|answered|unsure))?(?P<rest>[^>]*)-->")
 FIELD = re.compile(r"\b(sha|for|fp)=(\S+)")
 SHA = re.compile(r"\bFixed in ([0-9a-f]{7,40})\b")
 NUMBER = re.compile(r"#?([0-9]+)")
@@ -50,6 +50,7 @@ def shaped(host_name: str):
 
 
 def marker(state: str, key: str, fp: str, sha: str = "") -> str:
+    state = "unsure" if state == "needs me" else state
     return f"<!-- adversary:{state} for={key} fp={fp}" + (f" sha={sha}" if sha else "") + " -->"
 
 
@@ -59,6 +60,8 @@ def read_marker(body: str) -> dict | None:
     if not m:
         return None
     out = {"state": m["state"] or "", "sha": "", "for": "", "fp": "", **dict(FIELD.findall(m["rest"]))}
+    if out["state"] == "unsure":
+        out["state"] = "needs me"
     if not out["state"]:
         old = SHA.search(body)
         out.update(state="fixed" if old else "answered", sha=old[1] if old else "")

@@ -245,7 +245,7 @@ def to_ready(w):
     first_asks = w.side.asks()
     w.side.deliver_review()
     fix = commit(w.work, "guard")
-    w.ok("push", "--consent")
+    w.ok("push")
     assert w.head() == fix
     assert w.run("reply", "P1", "--fixed", fix, "--text", "unread") == 2 and "show P1" in w.out
     w.ok("show", "--open")

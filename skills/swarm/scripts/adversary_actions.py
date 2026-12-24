@@ -274,7 +274,9 @@ def _already_posted(item: dict, comment: dict, wanted: str, sha: str, text: str)
         made = item.get("sha", "")  # we posted it: a reading can lag behind our own reply
     else:
         done = comment["done"]
-        reopened = item["state"] in lst.UNHANDLED and not item.get("lost") and (item.get("again") or item.get("note"))
+        # a `needs me` from our own --unsure reply keeps its words as a note, which reopens nothing
+        due = item["state"] == "open" or item["state"] == "needs me" and item.get("manual")
+        reopened = due and not item.get("lost") and (item.get("again") or item.get("note"))
         if not done or reopened and not _found(item, comment, text) or done["state"] != wanted:
             return False
         made = done["sha"]
@@ -314,7 +316,7 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
     if not comment:
         raise Refused(f"{item['id']} is no longer on the PR")
     _need_whole(item, comment)
-    wanted = "fixed" if args.fixed else "answered"
+    wanted = "fixed" if args.fixed else "needs me" if args.unsure else "answered"
     if args.fixed and host.MOVED in snap["gaps"]:  # the fix may be on the head that was replaced
         raise Refused(f"{host.MOVED}: run it again")
     sha = _commit_in_pr(pr.cwd, args.fixed, snap, pr.target["server"]) if args.fixed else ""
@@ -338,10 +340,11 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         unshown = comment["fp"]  # what `replied` keeps: no reading shows this reply yet
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
     moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
-    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False, replied=unshown,
-                     onhost=not unshown, lost=False, manual=False):
+    if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note=lst.line(text) if args.unsure else "", again=False,
+                     replied=unshown, onhost=not unshown, lost=False, manual=False):
         raise Refused(moved)
-    close = comment["resolvable"] and not comment["resolved"] and (wanted == "fixed" or comment["bot"])
+    closes = wanted == "fixed" or wanted == "answered" and comment["bot"]
+    close = closes and comment["resolvable"] and not comment["resolved"]
     if not close:
         return 0
     _resolve(pr, item["id"], comment, seen, moved)
@@ -548,13 +551,6 @@ def _ask_about(pr: Pr, tip: str) -> None:
 
 def cmd_push(args, adapter) -> int:
     pr = Pr(args.pr, adapter)
-    if args.consent:
-        with lst.edit(pr.path, pr.target) as cl:
-            cl.header["consent"] = True
-    header = lst.load(pr.path).header
-    # consent counts only for the PR it names
-    if header.get("consent") is not True or "pr" not in header or not lst.belongs(header, pr.target):
-        raise Refused("no consent to push this PR yet: ask the user, then push --consent")
     snap = pr.snapshot()
     remote, tip = _push_ref(pr.cwd, snap, pr.target["server"])
     if tip == snap["head"]:

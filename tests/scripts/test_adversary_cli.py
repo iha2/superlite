@@ -269,10 +269,9 @@ def test_resolve_retry_needs_no_second_read(run, repo, fake):
 
 def test_contract_never_drops_a_criterion_silently(run, repo):
     run("contract", "--source", "-", stdin="a\nb\nc\n")
-    code, out = run("contract", "--source", "-", "--wait-approval", stdin="b\nd\n")
+    code, out = run("contract", "--source", "-", stdin="b\nd\n")
     assert code == 2 and "C1, C3" in out and "--add" in out and "--user-said" in out
     assert [i["text"] for i in listed(repo).criteria] == ["a", "b", "c"]
-    assert "approved" not in listed(repo).header
     assert run("contract", "--source", "-", stdin="c\nb\na\nd\n")[0] == 0
     assert [i["id"] for i in listed(repo).criteria] == ["C3", "C2", "C1", "C4"]  # ids stay, the order is the contract's
     code, out = run("contract", "--source", "-", "--user-said", "only b now", stdin="b\n")
@@ -353,12 +352,9 @@ def test_contract_source(run, repo):
     Path("prose.md").write_text("just words\n")
     code, out = run("contract", "--source", "prose.md")
     assert code == 2 and "--source -" in out
-    run("contract", "--source", "-", "--wait-approval", stdin="a\n")
+    run("contract", "--source", "-", stdin="a\n")
     run("contract", "--source", "-", "--add", stdin="a\nb\n")
     assert [i["text"] for i in listed(repo).criteria] == ["a", "b"]
-    assert "approval" in run("ready")[1]
-    run("contract", "--approve", "C1,C2")
-    assert "approval" not in run("ready")[1]
 
 
 def test_ready_and_status_print_no_comment_text(run, fake):
@@ -382,13 +378,6 @@ def test_contract_reads_the_plan_of_the_checkout_that_holds_the_source(run, repo
     assert [r.resolve() for r in roots] == [other.resolve(), repo.resolve()]
 
 
-def test_push_refused_without_consent(run, repo, fake):
-    commit(repo, "two")
-    before = fake.head()
-    code, out = run("push")
-    assert code == 2 and "consent" in out and fake.head() == before
-
-
 def test_push_is_never_forced_and_asks_reviewers_again(run, repo, fake, monkeypatch):
     run("reviewers")
     tip = commit(repo, "two")
@@ -398,7 +387,7 @@ def test_push_is_never_forced_and_asks_reviewers_again(run, repo, fake, monkeypa
         calls.append(args)
         return real(*args, **kw)
     monkeypatch.setattr(base, "git", spy)
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 0 and fake.head() == tip and fake.asked[-1] == tip and "asked Copilot" in out
     assert [a for a in calls if a[0] == "push"] == [
         ("push", "--no-follow-tags", "--no-recurse-submodules", "--", "origin",
@@ -406,7 +395,7 @@ def test_push_is_never_forced_and_asks_reviewers_again(run, repo, fake, monkeypa
     assert run("push", "--force")[0] == 2
     git("reset", "-q", "--hard", "HEAD~1", cwd=repo)
     commit(repo, "other")
-    code, out = run("push")  # consent is remembered; a diverged branch is not pushed
+    code, out = run("push")  # a diverged branch is not pushed
     assert code == 2 and "fetch and merge" in out and fake.head() == tip
 
 
@@ -414,7 +403,7 @@ def test_push_refused_off_the_pr_branch(run, repo, fake):
     git("switch", "-qc", "stacked", cwd=repo)
     commit(repo, "child")
     before = fake.head()
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "not on the PR branch" in out and fake.head() == before
     git("switch", "-q", "feat", cwd=repo)
     Path("one").write_text("dirty")
@@ -505,7 +494,7 @@ def test_push_never_writes_the_base_branch_of_the_pr_repo(run, repo, fake, monke
     git("config", "branch.main2.merge", "refs/heads/main", cwd=repo)
     before = git("rev-parse", "main", cwd=fake.bare)
     commit(repo, "two")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "fork/r" in out
     assert git("rev-parse", "main", cwd=fake.bare) == before
 
@@ -522,7 +511,7 @@ def test_push_goes_where_git_would_push_and_sends_no_tags(run, repo, fake, monke
     before = fake.head()
     commit(repo, "two")
     git("tag", "-a", "-m", "v", "v1", cwd=repo)
-    run("push", "--consent")
+    run("push")
     assert git("rev-parse", "refs/heads/feat", cwd=fork) == git("rev-parse", "HEAD", cwd=repo)
     assert fake.head() == before and git("tag", cwd=fork) == ""
 
@@ -533,7 +522,7 @@ def test_push_goes_only_to_the_repository_holding_the_pr_branch(run, repo, fake,
     monkeypatch.setattr(fake, "snapshot", lambda n: {**real(n), "head_repo": head_repo})
     before = fake.head()
     commit(repo, "two")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and (head_repo or "cannot be told") in out and fake.head() == before
 
 
@@ -544,7 +533,7 @@ def test_push_refusal_prints_no_credentials(run, repo, fake, monkeypatch):
     git("config", "branch.feat.merge", "refs/heads/main", cwd=repo)
     git("config", "branch.feat.pushRemote", "https://me:s3@cret@example.invalid/o/r.git", cwd=repo)
     commit(repo, "two")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "example.invalid/o/r" in out and "cret" not in out
 
 
@@ -580,7 +569,7 @@ def test_push_refused_to_the_same_name_on_another_server(run, repo, fake, monkey
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     before = fake.head()
     commit(repo, "two")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "o/r on github.com" in out and fake.head() == before
 
 
@@ -589,7 +578,7 @@ def test_push_through_another_name_of_the_server(run, repo, fake, monkeypatch, u
     monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: {"github-work": "github.com"}.get(name, name))
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     tip = commit(repo, "two")
-    run("push", "--consent")
+    run("push")
     assert fake.head() == tip
 
 
@@ -616,7 +605,7 @@ def test_push_from_a_subfolder_sees_changes_elsewhere(run, repo, fake, monkeypat
     before = fake.head()
     (repo / "one").write_text("dirty")
     monkeypatch.chdir(repo / "sub")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "uncommitted" in out and fake.head() == before
     git("checkout", "-q", "../one", cwd=repo / "sub")
     (repo / ".superlite").mkdir(exist_ok=True)
@@ -709,7 +698,7 @@ def test_push_refused_when_git_rewrites_the_url_to_another_server(run, repo, fak
     commit(repo, "two")
     git("config", "branch.feat.pushRemote", "git@github.com:o/r.git", cwd=repo)
     git("config", f"url.git@gitlab.com:.{rewrite}", "git@github.com:", cwd=repo)
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "o/r on github.com" in out and fake.head() == before
 
 
@@ -719,7 +708,7 @@ def test_push_to_a_url_that_git_rewrites_to_the_pr_repo(run, repo, fake, url, ke
     tip = commit(repo, "two")
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     git("config", f"url.git@github.com:.{key}", prefix, cwd=repo)
-    run("push", "--consent")
+    run("push")
     assert fake.head() == tip
 
 
@@ -793,7 +782,7 @@ def test_push_refused_when_the_ssh_config_sends_the_server_name_elsewhere(run, r
     git("config", "branch.feat.pushRemote", url, cwd=repo)
     before = fake.head()
     commit(repo, "two")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "o/r on github.com" in out and fake.head() == before
 
 
@@ -802,7 +791,7 @@ def test_a_host_is_looked_up_once(run, repo, fake, monkeypatch):
     monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: asked.append(name) or name)
     git("config", "--add", "remote.origin.pushurl", "git@github.com:o/r", cwd=repo)
     commit(repo, "two")
-    run("push", "--consent")
+    run("push")
     assert asked == ["github.com"]
 
 
@@ -863,7 +852,7 @@ def test_the_ssh_asked_is_the_one_git_would_run(repo, monkeypatch):
 def test_push_says_to_use_https_when_ssh_cannot_say_where_it_goes(run, repo, fake, monkeypatch):
     monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: "")
     commit(repo, "two")
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 2 and "did not answer -G" in out and "https://github.com/o/r.git" in out
     assert "pushRemote" not in out
 
@@ -941,7 +930,7 @@ def test_ssh_is_asked_with_the_user_and_port_git_passes(run, repo, fake, monkeyp
     git("config", "--add", "remote.origin.pushurl", "ssh://bot@github.com:2222/o/r.git", cwd=repo)
     git("config", "--add", "remote.origin.pushurl", "me@github.com:o/r", cwd=repo)
     commit(repo, "two")
-    run("push", "--consent")
+    run("push")
     assert sorted(asked, key=str) == sorted([("github.com", "git", None), ("github.com", "bot", 2222),
                                              ("github.com", "me", None)], key=str)
 
@@ -1496,9 +1485,6 @@ def test_two_pull_requests_of_the_same_list_name_share_nothing(repo, fake, monke
         assert at(url, "status", fake=fake, monkeypatch=monkeypatch) == 0
         out = capsys.readouterr().out
         assert f"{mine} contract" in out and f"{other} contract" not in out
-    with lst.edit(one) as cl:
-        cl.header["consent"] = True
-    assert at(TWO, "push", fake=fake, monkeypatch=monkeypatch) == 2 and "no consent" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("header", [{"url": "https://github.com/o/r/pull/9", "repo": "o/r", "pr": 9},
@@ -1527,14 +1513,6 @@ def test_the_first_write_cannot_take_a_list_another_pull_request_just_made(repo)
         pass
     with pytest.raises(ValueError, match="another pull request"), lst.edit(path, two):
         pass
-
-
-def test_consent_saved_with_no_identity_is_asked_again(run, repo, fake):
-    with lst.edit(lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9})) as cl:
-        cl.header["consent"] = True  # as `push --consent` left it before
-    assert "no consent" in run("push")[1]
-    run("contract", "--source", "-", stdin="it works\n")
-    assert "no consent" in run("push")[1]
 
 
 def test_status_without_a_url_passes_over_another_servers_list(repo, fake, capsys):
@@ -1614,41 +1592,6 @@ def test_a_bitbucket_remote_behind_an_ssh_alias_is_bitbucket_online_and_offline(
     monkeypatch.chdir(repo)
     pr = adversary_actions.Pr("9")
     assert (pr.target["server"], pr.adapter.name, pr.path) == ("bitbucket.org", "bitbucket", path)
-
-
-def approved_contract(run, *, wait=True):
-    out = run("contract", "--source", "-", *(["--wait-approval"] if wait else []), stdin="a\nb\n")[1]
-    if wait:
-        assert "contract --approve C1,C2" in out
-        assert run("contract", "--approve", "C1,C2")[0] == 0
-
-
-@pytest.mark.parametrize("argv, stdin, ids", [(["--add"], "c\n", "C1,C2,C3"),
-                                              (["--user-said", "drop b"], "a\n", "C1")], ids=["added", "dropped"])
-def test_a_changed_contract_needs_approval_again(run, repo, argv, stdin, ids):
-    approved_contract(run)
-    code, out = run("contract", "--source", "-", *argv, stdin=stdin)
-    assert code == 0 and f"contract --approve {ids}" in out and listed(repo).header["approved"] is False
-    assert "approval" in run("ready")[1]
-
-
-def test_the_same_criteria_in_another_order_stay_approved(run, repo):
-    approved_contract(run)
-    code, out = run("contract", "--source", "-", stdin="b\na\n")
-    assert code == 0 and "approval" not in out and listed(repo).header["approved"] is True
-
-
-def test_a_contract_that_never_asked_for_approval_needs_none_when_changed(run, repo):
-    approved_contract(run, wait=False)
-    assert run("contract", "--source", "-", "--add", stdin="c\n")[0] == 0
-    assert "approved" not in listed(repo).header
-
-
-def test_approval_covers_only_the_criteria_that_were_shown(run, repo):
-    run("contract", "--source", "-", "--wait-approval", stdin="a\n")
-    run("contract", "--source", "-", "--add", stdin="b\n")  # another session, after the user was shown C1
-    code, out = run("contract", "--approve", "C1")
-    assert code == 2 and "C1,C2" in out and listed(repo).header["approved"] is False
 
 
 @pytest.mark.parametrize("beside", ["nothing", "an unreadable list", "a list that names no server"])
@@ -1921,28 +1864,18 @@ def test_only_the_checked_commit_is_pushed(run, repo, fake, monkeypatch, what):
             git("switch", "-q", "-c", "stacked", cwd=repo)
         commit(repo, "not for this PR")
     monkeypatch.setattr(adversary_actions, "_check_destination", meanwhile)
-    code, out = run("push", "--consent")
+    code, out = run("push")
     assert code == 0 and f"pushed {tip[:7]}" in out and fake.head() == tip
 
 
 def test_the_name_with_a_hash_is_not_the_plain_name_of_another_pr(repo):
-    """With the hash behind a dash, o/r#14 got the list of github.com/o/r-14#10217898, and its consent."""
+    """With the hash behind a dash, o/r#14 got the list of github.com/o/r-14#10217898, and its contract."""
     mine, twin = ({"server": "github.com", "repo": name, "pr": 14} for name in ("o/r", "o__r"))  # one plain name
     other = {"server": "github.com", "repo": "o/r-14", "pr": 10217898}
     for target in (twin, other):
-        with lst.edit(lst.path_for(repo, target), target) as cl:
-            cl.header["consent"] = True
+        with lst.edit(lst.path_for(repo, target), target):
+            pass
     assert not lst.path_for(repo, mine).exists()
-
-
-def test_the_consent_in_the_list_of_another_pr_does_not_count(run, repo, fake, monkeypatch):
-    commit(repo, "fix")
-    before, path = fake.head(), lst.path_for(repo, {"server": "github.com", "repo": "ann/other", "pr": 9})
-    with lst.edit(path) as cl:
-        cl.header.update(server="github.com", repo="ann/other", pr=9, consent=True)
-    monkeypatch.setattr(lst, "path_for", lambda cwd, target: path)
-    code, out = run("push")
-    assert code == 2 and "no consent" in out and fake.head() == before
 
 
 @pytest.mark.parametrize("how, code", [(("--fixed", "HEAD"), 2), (("--answered",), 0)])
@@ -1982,7 +1915,7 @@ def fixed_then(run, repo, fake, tail):
     git("add", "fix.txt", cwd=repo)
     git("commit", "-q", "-m", "fix", cwd=repo)
     sha = git("rev-parse", "HEAD", cwd=repo)
-    assert run("push", "--consent")[0] == 0
+    assert run("push")[0] == 0
     run("show", "P1")
     assert run("reply", "P1", "--fixed", sha, "--text", "done")[0] == 0
     assert "is not on the PR" not in run("ready")[1]
@@ -2111,3 +2044,71 @@ def test_the_same_answer_after_a_mark_is_found_when_it_had_arrived(run, repo, fa
     run("mark", "P1", "needs-me", "--note", "did it arrive?")
     assert "already replied" in run("reply", "P1", "--answered", "--text", "A")[1] and len(fake.replies) == 1
     assert listed(repo).get("P1")["state"] == "answered"
+
+
+def test_push_needs_no_yes(run, repo, fake):
+    tip = commit(repo, "two")
+    assert run("push")[0] == 0 and fake.head() == tip
+
+
+def test_a_contract_never_waits_for_approval(run, repo):
+    run("contract", "--source", "-", stdin="a\n")
+    with lst.edit(lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9})) as cl:
+        cl.header["approved"] = False  # as an older version left it
+    assert "approval" not in run("ready")[1]
+
+
+@pytest.mark.parametrize("bot", [True, False])
+@pytest.mark.parametrize("marked", [True, False])
+def test_an_unsure_reply_is_posted_once_and_stays_open(run, repo, fake, bot, marked):
+    fake.add(bot=bot)
+    run("show", "--open")
+    if marked:
+        run("mark", "P1", "needs-me", "--note", "which one?")
+    unsure = ("reply", "P1", "--unsure", "--text", "Not sure: C1 does not say which order")
+    assert run(*unsure)[0] == 0
+    assert "already replied" in run(*unsure)[1]
+    run("sync")  # a reading that shows the reply
+    assert "already replied" in run(*unsure)[1]
+    item = listed(repo).get("P1")
+    assert item["state"] == "needs me" and "which order" in item["note"]
+    assert len(fake.replies) == 1 and fake.resolved == []
+    assert "P1 needs me" in run("ready")[1]
+
+
+def test_an_unsure_comment_can_be_settled_later(run, repo, fake):
+    fake.add(bot=True)
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "not sure")
+    run("sync")
+    assert run("reply", "P1", "--answered", "--text", "the user chose the old order")[0] == 0
+    assert len(fake.replies) == 2 and fake.resolved == ["thread:1"]
+    assert listed(repo).get("P1")["state"] == "answered"
+
+
+def test_an_answer_to_an_unsure_reply_opens_the_comment(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "not sure")
+    fake.threads["thread:1"]["messages"].append(host.message("ann", "the old order", "2026-01-03T00:00:00Z"))
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "open"
+
+
+def test_an_unsure_reply_is_read_back_when_the_list_is_lost(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "not sure")
+    lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9}).unlink()
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "needs me"
+    run("show", "P1")
+    assert "already replied" in run("reply", "P1", "--unsure", "--text", "not sure")[1] and len(fake.replies) == 1
+
+
+def test_the_skill_has_no_approval_step():
+    root = Path(__file__).resolve().parents[2]
+    for name in ("skills/adversary/SKILL.md", "docs/adversary.md", "README.md", "assets/help.txt"):
+        text = (root / name).read_text(encoding="utf-8")
+        for flag in ("--consent", "--approve-contract", "contract --approve", "--wait-approval", "[--push]", "--push lets"):
+            assert flag not in text, (name, flag)

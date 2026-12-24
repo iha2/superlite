@@ -5,8 +5,8 @@ Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
 
 Header: server, host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
 had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (see `moved`); reviews (keys seen),
-asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
-last_c (highest criterion id ever used), consent (to push); rows.
+asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines};
+last_c (highest criterion id ever used); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence, marked (the head when marked).
 Comment: replied (the fp of our reply no reading has shown yet), key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
@@ -377,8 +377,6 @@ def claim(cl: Checklist, target: dict) -> None:
     """Save whose list this is, from its first write; refused when it is another PR's."""
     if not belongs(cl.header, target):
         raise ValueError("this checklist was just made for another pull request: run the command again")
-    if "pr" not in cl.header:
-        cl.header.pop("consent", None)  # saved without saying for which PR
     for key in ("server", "repo", "pr"):
         cl.header.setdefault(key, target[key])
 
@@ -431,8 +429,6 @@ def blockers(cl: Checklist, snap: dict, now: float) -> list:
     out += [f"could not read everything: {g}" for g in snap["gaps"]]
     if not cl.criteria:
         out.append("no contract: every PR needs at least one criterion")
-    if cl.header.get("approved") is False:
-        out.append("the contract waits for the user's approval")
     for i in cl.items:
         now_state = cl.state(i)
         if now_state not in ("fixed", "answered"):
