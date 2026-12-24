@@ -26,6 +26,7 @@ CN = re.compile(r"^(?:\*\*|__)?C\d+(?:\*\*|__)?\s*[.:)](?:\*\*|__)?\s+(.*)$")
 CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+\1")
 CODE_OR_COMMENT = re.compile(r"(`+)(?:(?!\1).)+\1|<!--.*?-->|(?P<opens><!--.*)")
 TASK = r"t\d+\b"  # a plan's task heading, as _name gives it
+UNDERLINE = re.compile(r"^\s{0,3}(?:(=+)|-+)\s*$")
 PSEUDO = 7  # level of a heading written as a bold or plain line
 
 
@@ -143,11 +144,24 @@ def _continues(line: str, last: Block, gap: bool) -> bool:
     return not bare.startswith(("|", ">"))
 
 
+def _underlined(line: str, last: Block, gap: bool) -> int:
+    """The level this line gives the text right above it as its underline, else 0. A field or a `Cn` line stays what
+    it is: read as a heading it would be lost."""
+    m = UNDERLINE.match(line)
+    if not m or gap or last is None or last.kind == "item" or last.kind == "heading" and last.level != PSEUDO:
+        return 0
+    return 0 if FIELD.match(last.text) or CN.match(last.text) else 1 if m.group(1) else 2
+
+
 def _blocks(text: str) -> list:
     out, last, gap = [], None, False
     for line in _lines(text):
         if not line.strip():
             gap = True
+            continue
+        level = _underlined(line, last, gap)
+        if level:
+            last.kind, last.level = "heading", level
             continue
         if re.fullmatch(r"\s*(?:-{3,}|={3,}|\*{3,})\s*", line):
             last = None

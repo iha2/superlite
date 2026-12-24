@@ -302,3 +302,23 @@ def test_a_comment_between_two_files_does_not_end_the_field(tmp_path, comment):
 def test_text_after_the_closing_mark_of_a_plan_comment_stays(tmp_path):
     plan = "### T1 engine\n**Owns:**\n- a.py\n<!-- a\nb --> - c.py\n- d.py\n"
     assert read_items(tmp_path, plan) == ["T1 engine: owns a.py, c.py, d.py"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Ticket\n===\n\nAcceptance criteria\n---\n\n- must a\n\nBackground\n---\n\n- note b\n", ["must a"]),
+    ("## Requirements\n- must a\n\nWhy\nwe do it\n---\n- note b\n", ["must a"]),
+    ("## Requirements\n- must a\n\n---\n\n- must b\n", ["must a", "must b"]),
+    ("## Requirements\n- must a\n---\n- must b\n", ["must a", "must b"]),
+    ("## Requirements\n- must a\n\nSome text\n\n---\n- must b\n", ["must a", "must b"]),
+    ("C1. one\n---\nC2. two\n===\n", ["one", "two"])],
+    ids=["ends the section", "two lines", "rule", "rule under an item", "rule after a gap", "numbered lines"])
+def test_an_underlined_heading_is_a_heading_and_a_rule_is_not(tmp_path, text, expected):
+    ticket = tmp_path / "ticket.md"
+    ticket.write_text(text, encoding="utf-8")
+    assert adversary_contract.items(ticket, tmp_path) == expected
+
+
+def test_a_rule_under_the_goal_of_a_plan_keeps_the_goal(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text("**Goal:** ship it\n---\n\n### T1: Do it\n", encoding="utf-8")
+    assert "Goal: ship it" in adversary_contract.items(plan, tmp_path)
