@@ -22,7 +22,7 @@ import adversary_list as lst  # noqa: E402
 import adversary_reviewers as reviewers  # noqa: E402
 import base  # noqa: E402
 import state  # noqa: E402
-from adversary_remote import on_server, repo_path  # noqa: E402
+from adversary_remote import on_server, repo_path, target as remote_target  # noqa: E402
 
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 HEAD_TRIES = 3  # the host can lag a push by a moment
@@ -64,7 +64,7 @@ class Pr:
 
     def __init__(self, pr: str, adapter=None):
         self.cwd = Path.cwd()
-        target = host.target(self.cwd, pr)
+        target = remote_target(self.cwd, pr)[0]
         if adapter is None:
             build = _bitbucket(self.cwd, target) if target["kind"] == "bitbucket" else _github(self.cwd, pr, target)
             target, adapter = build

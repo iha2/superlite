@@ -28,7 +28,7 @@ SHA = re.compile(r"\bFixed in ([0-9a-f]{7,40})\b")
 NUMBER = re.compile(r"#?([0-9]+)")
 SCP = re.compile(r"(?:[^@/]+@)?(?P<host>[^/:]{2,}):(?P<path>.*)")
 DATA_CENTER = re.compile(r"/(?:projects|users)/[^/]+/repos/|^/?scm/")
-ALIASES = {"altssh.bitbucket.org": "bitbucket.org"}
+ALIASES = {"altssh.bitbucket.org": "bitbucket.org", "ssh.github.com": "github.com"}
 
 
 class HostError(Exception):

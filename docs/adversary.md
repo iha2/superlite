@@ -34,7 +34,7 @@ There is one file for each PR, in the main checkout: `.superlite/adversary/<serv
 
 A new session reads the same file, so nothing is worked out again.
 
-The file is local to this machine. If it is lost, the comment states are rebuilt from the markers on the PR. The contract is not: give the source again, and the criteria are checked again. A marker counts only on a post by the signed-in account.
+The file is local to this machine. If it is lost, the comment states are rebuilt from the markers on the PR. The contract is not: give the source again, and the criteria are checked again. A marker counts only on a post by the signed-in account. After a repository is renamed or transferred, its PR gets a new list, so give the contract and the push consent again.
 
 ## What ready means
 

@@ -54,7 +54,7 @@ def on_server(url: str, server: str, looked: dict) -> bool:
     """Whether this URL reaches `server`. An ssh host is what ssh's own settings make of it, also when it is spelled
     like the server; `looked` keeps those answers so each host is asked once."""
     def known(name: str) -> bool:
-        return host.ALIASES.get(name, name) == server or (server == "github.com" and name == "ssh.github.com")
+        return host.ALIASES.get(name, name) == server
 
     if "://" in url and not url.startswith(("ssh://", "git+ssh://")):
         return known(host.split_url(url)[0])
@@ -68,3 +68,17 @@ def on_server(url: str, server: str, looked: dict) -> bool:
 
 def repo_path(url: str) -> str:
     return host.split_url(url)[1].strip("/").removesuffix(".git").lower()
+
+
+def target(cwd: Path, pr: str, listed=lambda found: False) -> tuple:
+    """(host.target, False when ssh could not say which server it is). The server of an ssh remote is the one ssh
+    connects to, not the name the remote spells. ssh is not asked about a URL, a public server, or one `listed`."""
+    found = host.target(cwd, pr)
+    if "://" in pr or found["server"] in ("github.com", "bitbucket.org") or listed(found):
+        return found, True
+    url = host.remote_url(cwd)
+    if "://" in url and not url.startswith(("ssh://", "git+ssh://")):
+        return found, True
+    name, user, port = _ssh_target(url)
+    real = ssh_hostname(name, user, port) if name else ""
+    return (host.named(real, found["repo"], found["pr"]), True) if real else (found, False)

@@ -352,7 +352,7 @@ def test_contract_source(run, repo):
     run("contract", "--source", "-", "--add", stdin="a\nb\n")
     assert [i["text"] for i in listed(repo).criteria] == ["a", "b"]
     assert "approval" in run("ready")[1]
-    run("contract", "--approve")
+    run("contract", "--approve", "C1,C2")
     assert "approval" not in run("ready")[1]
 
 
@@ -1521,3 +1521,89 @@ def test_an_old_reply_found_and_then_deleted_is_posted_again(run, repo, fake, ol
     assert messages.pop()["mark"]
     code, out = run(*argv)
     assert code == 0 and "already replied" not in out and len(fake.replies) == 1
+
+
+ALIASED = {"github-work": "github.com", "bb-work": "bitbucket.org"}
+
+
+def ssh_says(monkeypatch, answer):
+    """What `ssh -G` answers for a host name; returns the names it was asked about."""
+    asked = []
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda name, *_: asked.append(name) or answer(name))
+    return asked
+
+
+@pytest.mark.parametrize("argv", [["status"], ["status", "--pr", "9"]])
+@pytest.mark.parametrize("url", ["ssh://git@ssh.github.com:443/o/r.git", "git@github-work:o/r.git"])
+def test_status_offline_finds_the_list_behind_an_ssh_remote(repo, monkeypatch, capsys, url, argv):
+    saved(repo, "o/r", url="https://github.com/o/r/pull/9")
+    git("remote", "set-url", "origin", url, cwd=repo)
+    ssh_says(monkeypatch, lambda name: ALIASED.get(name, name))
+    assert adversary.main(argv) == 0 and "of o/r" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [["status"], ["status", "--pr", "9"]])
+def test_status_asks_for_the_url_when_ssh_cannot_say_the_server(repo, monkeypatch, capsys, argv):
+    saved(repo, "o/r", url="https://github.com/o/r/pull/9")
+    git("remote", "set-url", "origin", "git@github-work:o/r.git", cwd=repo)
+    ssh_says(monkeypatch, lambda name: "")
+    code = adversary.main(argv)
+    got = capsys.readouterr()
+    assert code == 2 and "URL" in got.err and "run sync" not in got.out + got.err
+
+
+@pytest.mark.parametrize("url", ["git@github.com:o/r.git", "https://github.com/o/r.git",
+                                 "https://ghe.example/o/r.git"])
+def test_status_asks_ssh_nothing_about_a_plain_remote(repo, monkeypatch, capsys, url):
+    git("remote", "set-url", "origin", url, cwd=repo)
+    asked = ssh_says(monkeypatch, lambda name: name)
+    assert adversary.main(["status", "--pr", "9"]) == 0 and "run sync" in capsys.readouterr().out
+    assert asked == []
+
+
+def test_a_bitbucket_remote_behind_an_ssh_alias_is_bitbucket_online_and_offline(repo, monkeypatch, capsys):
+    path = lst.path_for(repo, {"server": "bitbucket.org", "repo": "o/r", "pr": 9})
+    with lst.edit(path) as cl:
+        cl.header.update(repo="o/r", pr=9, url="https://bitbucket.org/o/r/pull-requests/9")
+        cl.set_criteria(["on bitbucket"])
+    git("remote", "set-url", "origin", "git@bb-work:o/r.git", cwd=repo)
+    ssh_says(monkeypatch, lambda name: ALIASED.get(name, name))
+    assert adversary.main(["status", "--pr", "9"]) == 0 and "on bitbucket" in capsys.readouterr().out
+    monkeypatch.chdir(repo)
+    pr = adversary_actions.Pr("9")
+    assert (pr.target["server"], pr.adapter.name, pr.path) == ("bitbucket.org", "bitbucket", path)
+
+
+def approved_contract(run, *, wait=True):
+    out = run("contract", "--source", "-", *(["--wait-approval"] if wait else []), stdin="a\nb\n")[1]
+    if wait:
+        assert "contract --approve C1,C2" in out
+        assert run("contract", "--approve", "C1,C2")[0] == 0
+
+
+@pytest.mark.parametrize("argv, stdin, ids", [(["--add"], "c\n", "C1,C2,C3"),
+                                              (["--user-said", "drop b"], "a\n", "C1")], ids=["added", "dropped"])
+def test_a_changed_contract_needs_approval_again(run, repo, argv, stdin, ids):
+    approved_contract(run)
+    code, out = run("contract", "--source", "-", *argv, stdin=stdin)
+    assert code == 0 and f"contract --approve {ids}" in out and listed(repo).header["approved"] is False
+    assert "approval" in run("ready")[1]
+
+
+def test_the_same_criteria_in_another_order_stay_approved(run, repo):
+    approved_contract(run)
+    code, out = run("contract", "--source", "-", stdin="b\na\n")
+    assert code == 0 and "approval" not in out and listed(repo).header["approved"] is True
+
+
+def test_a_contract_that_never_asked_for_approval_needs_none_when_changed(run, repo):
+    approved_contract(run, wait=False)
+    assert run("contract", "--source", "-", "--add", stdin="c\n")[0] == 0
+    assert "approved" not in listed(repo).header
+
+
+def test_approval_covers_only_the_criteria_that_were_shown(run, repo):
+    run("contract", "--source", "-", "--wait-approval", stdin="a\n")
+    run("contract", "--source", "-", "--add", stdin="b\n")  # another session, after the user was shown C1
+    code, out = run("contract", "--approve", "C1")
+    assert code == 2 and "C1,C2" in out and listed(repo).header["approved"] is False

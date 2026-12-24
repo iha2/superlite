@@ -34,7 +34,7 @@ REVIEWS = PR % (",$c:String", "reviews(first:100,after:$c){" + PAGE + """ nodes{
  """ + WHO + "}}")
 COMMENTS = PR % (",$c:String", "comments(first:100,after:$c){" + PAGE + " nodes{id url body createdAt lastEditedAt isMinimized " + WHO + "}}")
 CHECKS = PR % (",$c:String", "commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$c){" + PAGE + """
- nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt
+ nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl startedAt
  checkSuite{app{slug} workflowRun{event workflow{id name}}}}
  ... on StatusContext{context state targetUrl createdAt}}}}}}}""")
 SEEN = """query($o:String!,$r:String!){repository(owner:$o,name:$r){pullRequests(last:20){nodes{
@@ -296,7 +296,7 @@ def _decision(reviews: list) -> str:
 
 
 def _check(c: dict) -> tuple[tuple, str, dict]:
-    """(what a rerun replaces, when it ran, the row)."""
+    """(what a rerun replaces, its place among the runs it replaces, the row)."""
     if c["__typename"] == "StatusContext":
         state = "pass" if c["state"] in PASS else "pending" if c["state"] in WAIT else "fail"
         return (c["context"],), c["createdAt"] or "", {"name": c["context"], "state": state, "url": c["targetUrl"] or ""}
@@ -306,7 +306,9 @@ def _check(c: dict) -> tuple[tuple, str, dict]:
     flow = workflow.get("name")
     name = f"{flow} / {c['name']}" if flow else c["name"]
     state = "pending" if c["status"] != "COMPLETED" else "pass" if c["conclusion"] in PASS else "fail"
-    # a queued run may have no start time yet: it is the newest, so it sorts after every dated one
-    at = c["startedAt"] or ("~" if state == "pending" else "")
+    # each new run, a rerun too, gets a higher id; start times tie, and a run cancelled before it began has none
+    at = c.get("databaseId") or 0
     key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name)
+    if not at:  # nothing says which run replaces which: each shows, and the worst one wins
+        key += (c["detailsUrl"], c["startedAt"])
     return key, at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}

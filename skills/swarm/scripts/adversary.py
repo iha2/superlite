@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adversary_contract  # noqa: E402
 import adversary_host as host  # noqa: E402
 import adversary_list as lst  # noqa: E402
+import adversary_remote  # noqa: E402
 import base  # noqa: E402
 import planfile  # noqa: E402
 from adversary_actions import (COMMIT, Pr, Refused, cmd_mark, cmd_push, cmd_reply, cmd_reviewers,  # noqa: E402
@@ -31,10 +32,19 @@ AUDIT_C = re.compile(r"(C\d+)\s+(met|partial|gap|wrong|n/a)(?:\s+(.*))?")
 AUDIT_F = re.compile(r"(F\d+)\s+\[(C\d+)\]\s+(.+)")
 
 
+def _any_list(cwd: Path, target: dict) -> bool:
+    """Whether a list is saved under the server as `target` spells it."""
+    if target["pr"]:
+        return lst.path_for(cwd, target).is_file()
+    return any(lst.folder_for(cwd).glob(f"{target['server']}-*.md"))
+
+
 def _offline_path(cwd: Path, pr: str) -> Path:
     """The list of a PR without asking the host: by address, else by number or branch among the saved lists of this
     checkout's repository, which is the PR's or the one holding its branch."""
-    target = host.target(cwd, pr)
+    target, said = adversary_remote.target(cwd, pr, listed=lambda found: _any_list(cwd, found))
+    if not said:
+        raise Refused(f"ssh cannot say which server {lst.clean(target['server'], 100)} is: give --pr the pull request URL")
     if "://" in pr:
         return lst.path_for(cwd, target)
     if target["pr"] and lst.path_for(cwd, target).is_file():
@@ -119,7 +129,7 @@ def cmd_show(args, adapter) -> int:
 
 def cmd_status(args, adapter) -> int:
     cwd = Path.cwd()
-    path = lst.path_for(cwd, host.target(cwd, args.pr)) if adapter and args.pr else _offline_path(cwd, args.pr)
+    path = lst.path_for(cwd, adversary_remote.target(cwd, args.pr)[0]) if adapter and args.pr else _offline_path(cwd, args.pr)
     if not path.is_file():
         print("no checklist for this PR yet: run sync")
         return 0
@@ -159,21 +169,30 @@ def _replace_contract(cl, found: list, add: bool, user_said: str) -> list:
     return dropped
 
 
+def _ids(cl) -> str:
+    return ",".join(sorted((i["id"] for i in cl.criteria), key=lambda x: int(x[1:])))
+
+
 def cmd_contract(args, adapter) -> int:
     pr = Pr(args.pr, adapter)
     found, dropped = [], []
     said = " ".join(visible(args.user_said or "").split())
-    if not args.approve:
+    if args.approve is None:
         found = _criteria(args.source, pr.cwd)
         if not found:
             raise Refused("no criteria found: pass them one per line with --source -")
     with lst.edit(pr.path, pr.target) as cl:
-        if args.approve:
-            if not cl.criteria:
+        was = {i["id"] for i in cl.criteria}
+        if args.approve is not None:
+            if not was:
                 raise Refused("there is no contract to approve")
+            if set(re.findall(r"C\d+", args.approve)) != was:  # ids are never reused: these are the criteria shown
+                raise Refused(f"the contract is now {_ids(cl)}, not {lst.clean(args.approve, 100)}: show it to the user again")
             cl.header["approved"] = True
         else:
             dropped = _replace_contract(cl, found, args.add, said)
+            if "approved" in cl.header and {i["id"] for i in cl.criteria} != was:
+                cl.header["approved"] = False  # the user approved other criteria
         if args.wait_approval:
             cl.header["approved"] = False
     for item in dropped:
@@ -181,7 +200,7 @@ def cmd_contract(args, adapter) -> int:
     for item in cl.criteria:
         print(f"{item['id']} {cl.state(item)}: {lst.line(item['text'])}")
     if cl.header.get("approved") is False:
-        print("waiting for the user's approval: contract --approve")
+        print(f"waiting for the user's approval: contract --approve {_ids(cl)}")
     return 0
 
 
@@ -309,7 +328,7 @@ def _parser() -> argparse.ArgumentParser:
     contract = verb("contract", cmd_contract)
     what = contract.add_mutually_exclusive_group(required=True)
     what.add_argument("--source", help="a file, or - for one criterion per stdin line")
-    what.add_argument("--approve", action="store_true")
+    what.add_argument("--approve", metavar="IDS", help="the user's yes to the criteria shown, by their ids: C1,C2")
     contract.add_argument("--add", action="store_true")
     contract.add_argument("--wait-approval", action="store_true")
     contract.add_argument("--user-said", help="the user's words that allow dropping a criterion")

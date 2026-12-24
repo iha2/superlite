@@ -55,8 +55,8 @@ def test_pages_every_connection():
 
 def test_latest_run_of_a_check_wins():
     fake, a = make()
-    fake.pr["checks"] = [check_run("test", "SUCCESS", at="2026-01-02T00:00:00Z"),
-                         check_run("test", "FAILURE", at="2026-01-01T00:00:00Z"),
+    older = check_run("test", "FAILURE", at="2026-01-01T00:00:00Z")
+    fake.pr["checks"] = [check_run("test", "SUCCESS", at="2026-01-02T00:00:00Z"), older,
                          check_run("lint", "", "IN_PROGRESS"),
                          {"__typename": "StatusContext", "context": "ext", "state": "ERROR",
                           "targetUrl": None, "createdAt": "2026-01-01T00:00:00Z"}]
@@ -255,8 +255,8 @@ def test_locate(tmp_path):
 @pytest.mark.parametrize("status", ["QUEUED", "IN_PROGRESS", "WAITING"])
 def test_unfinished_run_without_a_start_wins(status):
     fake, a = make()
-    queued = check_run("test", None, status, at=None)
-    for runs in ([check_run("test"), queued], [queued, check_run("test")]):
+    done, queued = check_run("test"), check_run("test", None, status, at=None)
+    for runs in ([done, queued], [queued, done]):
         fake.pr["checks"] = runs
         assert [c["state"] for c in a.snapshot(9)["checks"]] == ["pending"]
 
@@ -491,3 +491,36 @@ def test_a_read_that_fails_on_an_odd_answer_is_a_host_error(monkeypatch, read, e
     monkeypatch.setattr(a, "graphql", odd)
     with pytest.raises(host.HostError, match="shape"):
         read(a, item)
+
+
+def states(fake, a, runs):
+    """The states shown for these runs, which must not depend on the order GitHub lists them in."""
+    seen = []
+    for order in (runs, runs[::-1]):
+        fake.pr["checks"] = order
+        seen.append([c["state"] for c in a.snapshot(9)["checks"]])
+    assert seen[0] == seen[1]
+    return seen[0]
+
+
+def test_a_run_cancelled_before_it_started_beats_an_older_success():
+    fake, a = make()
+    older = check_run("test", "SUCCESS", at="2026-01-01T00:00:00Z")
+    cancelled = check_run("test", "CANCELLED", at=None)
+    assert states(fake, a, [older, cancelled]) == ["fail"]
+    assert states(fake, a, [older, cancelled, check_run("test", "SUCCESS", at="2026-01-02T00:00:00Z")]) == ["pass"]
+
+
+def test_of_two_runs_started_at_once_the_newer_one_wins():
+    fake, a = make()
+    assert states(fake, a, [check_run("test", "FAILURE"), check_run("test", "SUCCESS")]) == ["pass"]
+    assert states(fake, a, [check_run("test", "SUCCESS"), check_run("test", "FAILURE")]) == ["fail"]
+
+
+def test_a_run_without_an_id_is_replaced_by_none():
+    fake, a = make()
+    runs = [check_run("test", "FAILURE", at="2026-01-01T00:00:00Z"),
+            check_run("test", "SUCCESS", at="2026-01-02T00:00:00Z")]
+    for run in runs:
+        run["databaseId"] = None
+    assert states(fake, a, runs) == ["fail"]

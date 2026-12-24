@@ -1,9 +1,11 @@
 """A fake `gh` over one mutable pull request: a callable standing in for `subprocess.run`."""
+import itertools
 import json
 import subprocess
 
 HEAD = "a" * 40
 T0 = "2026-01-01T00:00:00Z"
+RUN_IDS = itertools.count(150_000_000_000)  # GitHub gives each new check run a higher id
 
 
 def who(login: str, bot: bool = False) -> dict:
@@ -12,7 +14,7 @@ def who(login: str, bot: bool = False) -> dict:
 
 def check_run(name: str, conclusion: str = "SUCCESS", status: str = "COMPLETED", at: str = T0, flow: str = "CI",
               event: str = "pull_request") -> dict:
-    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
+    return {"__typename": "CheckRun", "databaseId": next(RUN_IDS), "name": name, "status": status, "conclusion": conclusion,
             "detailsUrl": f"https://ci.example/{name}", "startedAt": at,
             "checkSuite": {"workflowRun": {"event": event, "workflow": {"name": flow}}}}
 
