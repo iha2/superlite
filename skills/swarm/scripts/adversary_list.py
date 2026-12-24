@@ -390,7 +390,7 @@ def _may_be(path: Path, target: dict) -> bool:
 
 def path_for(cwd: Path, target: dict) -> Path:
     """Where the list of one PR lives. Two addresses can give one name: the PR that comes second gets it with a hash
-    of its address added."""
+    of its address added, behind a ~ that no plain name has."""
     if not target.get("pr"):
         raise ValueError("no PR number for the checklist")
     name = f"{target['server']}-{target['repo'].replace('/', '__')}-{target['pr']}"
@@ -398,7 +398,7 @@ def path_for(cwd: Path, target: dict) -> Path:
     address = f"{target['server']}\n{target['repo']}\n{target['pr']}".lower()
     folder = folder_for(cwd)
     path = folder / f"{name}.md"
-    hashed = folder / f"{name}-{hashlib.sha256(address.encode()).hexdigest()[:8]}.md"
+    hashed = folder / f"{name}~{hashlib.sha256(address.encode()).hexdigest()[:8]}.md"
     if hashed.is_file():
         return hashed
     if path.is_file():

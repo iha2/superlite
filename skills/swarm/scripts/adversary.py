@@ -70,7 +70,7 @@ def _offline_path(cwd: Path, pr: str) -> Path:
     for path, header in _lists_of(cwd, target["server"]):
         if header is None:  # another PR's damaged list stops nothing; one of this number may be this PR's
             print(f"adversary: cannot read the checklist {path.name}", file=sys.stderr)
-            others += bool(re.search(rf"-{target['pr']}(-[0-9a-f]{{8}})?\.md$", path.name))
+            others += bool(re.search(rf"-{target['pr']}(~[0-9a-f]{{8}})?\.md$", path.name))
             continue
         same = header.get("pr") == target["pr"] if target["pr"] else \
             header.get("branch") == branch and header.get("state") == "open"

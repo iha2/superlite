@@ -537,7 +537,8 @@ def cmd_push(args, adapter) -> int:
         with lst.edit(pr.path, pr.target) as cl:
             cl.header["consent"] = True
     header = lst.load(pr.path).header
-    if header.get("consent") is not True or "pr" not in header:  # consent counts only for a PR it names
+    # consent counts only for the PR it names
+    if header.get("consent") is not True or "pr" not in header or not lst.belongs(header, pr.target):
         raise Refused("no consent to push this PR yet: ask the user, then push --consent")
     snap = pr.snapshot()
     remote, tip = _push_ref(pr.cwd, snap, pr.target["server"])

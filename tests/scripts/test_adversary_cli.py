@@ -1919,3 +1919,23 @@ def test_only_the_checked_commit_is_pushed(run, repo, fake, monkeypatch, what):
     monkeypatch.setattr(adversary_actions, "_check_destination", meanwhile)
     code, out = run("push", "--consent")
     assert code == 0 and f"pushed {tip[:7]}" in out and fake.head() == tip
+
+
+def test_the_name_with_a_hash_is_not_the_plain_name_of_another_pr(repo):
+    """With the hash behind a dash, o/r#14 got the list of github.com/o/r-14#10217898, and its consent."""
+    mine, twin = ({"server": "github.com", "repo": name, "pr": 14} for name in ("o/r", "o__r"))  # one plain name
+    other = {"server": "github.com", "repo": "o/r-14", "pr": 10217898}
+    for target in (twin, other):
+        with lst.edit(lst.path_for(repo, target), target) as cl:
+            cl.header["consent"] = True
+    assert not lst.path_for(repo, mine).exists()
+
+
+def test_the_consent_in_the_list_of_another_pr_does_not_count(run, repo, fake, monkeypatch):
+    commit(repo, "fix")
+    before, path = fake.head(), lst.path_for(repo, {"server": "github.com", "repo": "ann/other", "pr": 9})
+    with lst.edit(path) as cl:
+        cl.header.update(server="github.com", repo="ann/other", pr=9, consent=True)
+    monkeypatch.setattr(lst, "path_for", lambda cwd, target: path)
+    code, out = run("push")
+    assert code == 2 and "no consent" in out and fake.head() == before
