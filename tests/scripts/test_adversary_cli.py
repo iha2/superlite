@@ -1883,12 +1883,23 @@ def test_text_and_note_are_read_from_stdin(run, repo, fake):
     assert "keep `f()`?" in run("status")[1]
 
 
-def test_empty_or_double_use_of_stdin_is_refused(run, fake):
+def test_the_users_words_and_a_second_text_come_in_one_stdin(run, repo):
+    run("contract", "--source", "-", stdin="it works\nit is fast\n")
+    both = ("mark", "C1", "answered", "--note", "-", "--user-said", "-")
+    assert run(*both, stdin="skip `it`\n---\nnot for $(this) release\n---\nlater\n")[0] == 0
+    item = next(i for i in listed(repo).criteria if i["id"] == "C1")
+    assert "skip `it`" in item["note"] and "not for $(this) release" in item["note"] and "later" in item["note"]
+    code, out = run("contract", "--source", "-", "--user-said", "-", stdin="drop the speed\n---\nit works\nit is small\n")
+    assert code == 0 and "dropped: C2" in out and "it is small" in out and "drop the speed" not in out
+
+
+@pytest.mark.parametrize("stdin", ["", "no line between", "---\nonly a note", "only the user\n---\n"])
+def test_a_missing_text_on_stdin_is_refused(run, repo, fake, stdin):
     fake.add()
     run("sync")
+    run("contract", "--source", "-", stdin="it works\n")
     run("show", "P1")
     assert run("reply", "P1", "--answered", "--text", "-")[0] == 2
-    code, out = run("mark", "P1", "open", "--note", "-", "--user-said", "-", stdin="x")
-    assert code == 2 and "only one" in out
-    code, out = run("contract", "--source", "-", "--user-said", "-", stdin="x")
-    assert code == 2 and "only one" in out and fake.replies == []
+    assert run("mark", "C1", "answered", "--note", "-", "--user-said", "-", stdin=stdin)[0] == 2
+    assert run("contract", "--source", "-", "--user-said", "-", stdin=stdin)[0] == 2
+    assert fake.replies == [] and listed(repo).state(listed(repo).criteria[0]) == "open"

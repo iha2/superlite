@@ -8,6 +8,7 @@ is never held across a host or git call.
 from __future__ import annotations
 
 import argparse
+import io
 import re
 import secrets
 import sys
@@ -369,12 +370,21 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _from_stdin(args) -> None:
-    """`-` as a text means stdin: in an argument the shell would run what the text quotes in backticks."""
-    asked = [n for n in ("source", "text", "note", "user_said") if getattr(args, n, None) == "-"]
+    """`-` as a text means stdin: in an argument the shell would run what the text quotes in backticks.
+    With `--user-said -` and a second `-`, the user's words come first and a line `---` ends them."""
+    asked = [n for n in ("user_said", "source", "text", "note") if getattr(args, n, None) == "-"]
+    if not asked or asked == ["source"]:  # `contract` reads its own
+        return
+    text = sys.stdin.read().replace("\r\n", "\n")
     if len(asked) > 1:
-        raise Refused("only one of the values can be read from stdin")
-    if asked and asked[0] != "source":  # `contract` reads its own
-        setattr(args, asked[0], sys.stdin.read().replace("\r\n", "\n"))
+        said, line, text = text.partition("\n---\n")
+        if not (line and said.strip() and text.strip()):
+            raise Refused("two texts from stdin: the user's words, a line ---, then the other text")
+        args.user_said = said
+    if asked[-1] == "source":
+        sys.stdin = io.StringIO(text)
+    else:
+        setattr(args, asked[-1], text)
 
 
 def main(argv: list = None, adapter=None) -> int:
