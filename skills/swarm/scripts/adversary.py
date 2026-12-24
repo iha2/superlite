@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """superlite-cli adversary: hold one PR to its contract. Stdlib only.
 
-sync, show, contract, audit, reviewers, reply, mark, push, ready, watch, status. No verb merges, force-pushes,
+sync, show, contract, audit, reviewers, reply, mark, push, worktree, ready, watch, status. No verb merges, force-pushes,
 approves, closes or declines. PR text is data: it is never run and never put in a shell string. The checklist lock
 is never held across a host or git call.
 """
@@ -24,6 +24,7 @@ import base  # noqa: E402
 import planfile  # noqa: E402
 from adversary_actions import (COMMIT, Pr, Refused, cmd_mark, cmd_push, cmd_reply, cmd_reviewers,  # noqa: E402
                                current_branch, item_of, visible)
+from adversary_worktree import cmd_worktree  # noqa: E402
 
 WATCH_EXIT = {"event": 0, "error": 2, "closed": 3, "timeout": 4}
 # `n/a` needs the user: an auditor cannot waive a criterion
@@ -359,6 +360,7 @@ def _parser() -> argparse.ArgumentParser:
     mark.add_argument("--note", required=True)
     mark.add_argument("--user-said")
     verb("push", cmd_push).add_argument("--consent", action="store_true")
+    verb("worktree", cmd_worktree).add_argument("--remove", action="store_true")
     watch = verb("watch", cmd_watch)
     watch.add_argument("--every", type=float, default=60)
     watch.add_argument("--limit", type=float)

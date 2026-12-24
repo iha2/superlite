@@ -175,18 +175,18 @@ def cmd_reviewers(args, adapter) -> int:
     return 0
 
 
-def _base_remote(cwd: Path, snap: dict, server: str) -> str:
-    """The remote that serves the PR's base repository. A fork's base branch can be behind, so none stands in for it."""
+def remote_of(cwd: Path, repo: str, server: str, what: str) -> str:
+    """The remote that serves `repo`, which is `what`. A fork's branches can be behind, so no other stands in for it."""
     looked: dict = {}
     names = base.git("remote", cwd=cwd, check=False).stdout.split()
     for name in names:
         url = base.git("remote", "get-url", "--", name, cwd=cwd, check=False).stdout.strip()
-        if on_server(url, server, looked) and repo_path(url) == snap["repo"].lower():
+        if on_server(url, server, looked) and repo_path(url) == repo.lower():
             return name
-    url, free = shlex.quote(f"https://{server}/{snap['repo']}.git"), "upstream"
+    url, free = shlex.quote(f"https://{server}/{repo}.git"), "upstream"
     while free in names:
         free += "-new"
-    raise Refused(lst.line(f"no git remote here serves {snap['repo']}, the PR's base repository, to compare with: run "
+    raise Refused(lst.line(f"no git remote here serves {repo}, {what}: run "
                            f"git remote add {free} {url}, then git fetch {free}"))
 
 
@@ -212,7 +212,7 @@ def _commit_in_pr(cwd: Path, sha: str, snap: dict, server: str) -> str:
     full = got.stdout.strip()
     if got.returncode != 0 or base.git("merge-base", "--is-ancestor", full, snap["head"], cwd=cwd, check=False).returncode:
         raise Refused(f"{sha[:7]} is not a commit of this PR: push it first, or fetch the PR branch")
-    remote = _base_remote(cwd, snap, server)
+    remote = remote_of(cwd, snap["repo"], server, "the PR's base repository, to compare with")
     before = base.git("merge-base", "--is-ancestor", full, _base_tip(cwd, remote, snap["base"]), cwd=cwd, check=False)
     if before.returncode == 0:
         raise Refused(f"{sha[:7]} is already on the base branch, not part of this PR")

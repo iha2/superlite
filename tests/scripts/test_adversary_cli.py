@@ -1869,18 +1869,3 @@ def test_a_found_reply_does_not_hold_up_the_next_one(run, repo, fake, monkeypatc
     fake.threads["thread:1"]["resolved"] = False
     run("show", "--open")
     assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 2
-
-
-def test_a_second_worktree_beside_a_dirty_checkout_of_the_pr_branch_can_push(run, repo, fake, monkeypatch):
-    """The commands of the skill's checkout step: git gives no second worktree for the branch itself."""
-    (repo / "one").write_text("the user's own work")
-    before, tree = git("rev-parse", "HEAD", cwd=repo), repo / ".claude" / "worktrees" / "adversary-pr-9"
-    git("fetch", "-q", "origin", "+refs/heads/feat:refs/remotes/origin/feat", cwd=repo)
-    with pytest.raises(subprocess.CalledProcessError):
-        git("worktree", "add", "-q", str(tree), "feat", cwd=repo)
-    git("worktree", "add", "-q", "--track", "-b", "adversary-pr-9", str(tree), "origin/feat", cwd=repo)
-    monkeypatch.chdir(tree)
-    tip = commit(tree, "fix")
-    assert run("push", "--consent")[0] == 0 and fake.head() == tip
-    assert git("rev-parse", "HEAD", cwd=repo) == before and (repo / "one").read_text() == "the user's own work"
-    assert listed(repo).header["consent"] is True

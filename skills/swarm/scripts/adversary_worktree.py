@@ -1,0 +1,91 @@
+"""A second checkout of a PR's branch, for when the user's own is dirty or on another branch. Stdlib only.
+
+It has a local branch of its own, `adversary-pr-<N>`, since git gives no second worktree for a branch that is checked
+out; `push` and `git pull` in it go to the PR's branch. The PR's author chose that branch's name, so it is only ever
+an argument of git, never text for a shell.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import adversary_list as lst  # noqa: E402
+import base  # noqa: E402
+import state  # noqa: E402
+from adversary_actions import Pr, Refused, _scrub, current_branch, remote_of  # noqa: E402
+
+
+def _ask(cwd: Path, *args: str) -> str:
+    return base.git(*args, cwd=cwd, check=False).stdout.strip()
+
+
+def _run(cwd: Path, *args: str) -> None:
+    got = base.git(*args, cwd=cwd, check=False)
+    if got.returncode:
+        raise Refused(f"git {args[0]} failed: {_scrub(got.stderr)}")
+
+
+def _fetch(cwd: Path, remote: str, ref: str) -> None:
+    """The commits of the PR's branch; no branch of the user's moves."""
+    _run(cwd, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", remote, ref)
+
+
+def _add(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
+    if snap["state"] != "open":
+        raise Refused(f"PR is {snap['state']}: there is nothing to fix")
+    if not snap.get("head_repo"):
+        raise Refused("the repository holding the PR's branch cannot be told")
+    ref = f"refs/heads/{snap['branch']}"
+    if base.git("check-ref-format", ref, cwd=root, check=False).returncode:
+        raise Refused("the PR branch name is not a valid ref")
+    remote = remote_of(root, snap["head_repo"], pr.target["server"], "which holds the PR's branch")
+    made = _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}")
+    if made and (_ask(root, "config", f"branch.{name}.merge"), _ask(root, "config", f"branch.{name}.remote")) != (ref, remote):
+        raise Refused(f"the local branch {name} is not for this PR's branch: rename it first")
+    if path.exists():
+        if current_branch(path) != name:
+            raise Refused(f"{path} is in the way: it is not on the branch {name}")
+        print(f"worktree: {path}\nit was there already: run git pull --no-rebase in it")
+        return 0
+    if made:
+        _run(root, "worktree", "add", "-q", "--", str(path), name)
+    else:
+        _fetch(root, remote, ref)
+        for key, value in (("remote", remote), ("pushRemote", remote), ("merge", ref)):
+            _run(root, "config", f"branch.{name}.{key}", value)
+        _run(root, "worktree", "add", "-q", "--no-track", "-b", name, "--", str(path), snap["head"])
+    print(f"worktree: {path}")
+    return 0
+
+
+def _pushed(root: Path, name: str, tip: str, head: str) -> bool:
+    """Whether every commit of the local branch is on the PR."""
+    if base.git("cat-file", "-e", f"{head}^{{commit}}", cwd=root, check=False).returncode:
+        remote, ref = (_ask(root, "config", f"branch.{name}.{key}") for key in ("remote", "merge"))
+        _fetch(root, remote, ref)
+    return base.git("merge-base", "--is-ancestor", tip, head, cwd=root, check=False).returncode == 0
+
+
+def _remove(pr: Pr, snap: dict, root: Path, path: Path, name: str) -> int:
+    if pr.cwd.resolve().is_relative_to(path):
+        raise Refused("leave the worktree first, then remove it")
+    tip = _ask(root, "rev-parse", "-q", "--verify", f"refs/heads/{name}")
+    if path.exists() and current_branch(path) != name:
+        raise Refused(f"{path} is not on the branch {name}: it is left as it is")
+    if tip and not _pushed(root, name, tip, snap["head"]):
+        raise Refused(f"{name} holds commits that are not on the PR: push them, or ask the user")
+    if path.exists():
+        _run(root, "worktree", "remove", "--", str(path))  # refuses when it holds changes
+    if tip:
+        _run(root, "branch", "-q", "-D", "--", name)
+    print(f"removed {lst.line(str(path))}" if tip else "no worktree of this PR here")
+    return 0
+
+
+def cmd_worktree(args, adapter) -> int:
+    pr = Pr(args.pr, adapter)
+    snap = pr.snapshot()
+    root = state.hub_root(pr.cwd).resolve()
+    name = f"adversary-pr-{pr.n}"
+    return (_remove if args.remove else _add)(pr, snap, root, root / ".claude" / "worktrees" / name, name)
