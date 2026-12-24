@@ -177,13 +177,16 @@ def cmd_reviewers(args, adapter) -> int:
 def _base_remote(cwd: Path, snap: dict, server: str) -> str:
     """The remote that serves the PR's base repository. A fork's base branch can be behind, so none stands in for it."""
     looked: dict = {}
-    for name in base.git("remote", cwd=cwd, check=False).stdout.split():
+    names = base.git("remote", cwd=cwd, check=False).stdout.split()
+    for name in names:
         url = base.git("remote", "get-url", "--", name, cwd=cwd, check=False).stdout.strip()
         if on_server(url, server, looked) and repo_path(url) == snap["repo"].lower():
             return name
-    url = shlex.quote(f"https://{server}/{snap['repo']}.git")
+    url, free = shlex.quote(f"https://{server}/{snap['repo']}.git"), "upstream"
+    while free in names:
+        free += "-new"
     raise Refused(lst.line(f"no git remote here serves {snap['repo']}, the PR's base repository, to compare with: run "
-                           f"git remote add upstream {url}, then git fetch upstream"))
+                           f"git remote add {free} {url}, then git fetch {free}"))
 
 
 def _commit_in_pr(cwd: Path, sha: str, snap: dict, server: str) -> str:

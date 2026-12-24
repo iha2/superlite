@@ -636,13 +636,18 @@ def test_reply_fixed_compares_with_the_remote_of_the_pr_repo(run, repo, fake):
     assert code == 2 and "already on the base branch" in out and fake.replies == []
 
 
-def test_reply_fixed_in_a_fork_without_the_base_repository_is_refused(run, repo, fake):
+@pytest.mark.parametrize("taken", [False, True])
+def test_reply_fixed_in_a_fork_without_the_base_repository_is_refused(run, repo, fake, taken):
     """The fork's own base branch may be behind: a commit already on the real one would pass as a fix."""
     git("remote", "set-url", "origin", "git@github.com:me/r.git", cwd=repo)
+    if taken:  # another repository: not ours to replace
+        git("remote", "add", "upstream", "git@github.com:other/r.git", cwd=repo)
     fake.add()
     run("show", "--open")
     code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
-    assert code == 2 and "git remote add upstream https://github.com/o/r.git" in out and fake.replies == []
+    name = "upstream-new" if taken else "upstream"
+    assert code == 2 and f"git remote add {name} https://github.com/o/r.git, then git fetch {name}" in out
+    assert fake.replies == []
 
 
 @pytest.mark.parametrize("during", ["reply", "resolve"])
