@@ -11,7 +11,8 @@ Every item: id, state, text, note. Criterion: head (commit checked), evidence, m
 Comment: replied (the fp of our reply no reading has shown yet), key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, marked, or our reply is gone: see
-`stamp`), onhost (a reading showed our reply), lost (open because it was then deleted), manual (state set by `mark`).
+`stamp`), onhost (a reading showed our reply), lost (open because it was then deleted), manual (state set by `mark`),
+sent {fp, at, ours (our replies there before it)} (a reply given to the host whose answer has not come).
 
 Locks, beside the list: `<list>.lock` for one read and write of the file, never held across a host call (`edit`);
 `<list>.P3.lock` and `<list>.ask.lock` held across the host calls of one reply or one asking of reviewers (`hold`).
@@ -232,6 +233,9 @@ def _update(item: dict, c: dict) -> None:
     done = c["done"]
     if done and done["fp"] == c["fp"] and (done["state"], done["sha"]) == (item["state"], item.get("sha", "")):
         item.pop("replied", None)
+    sent = item.get("sent")
+    if sent and (back or changed or reopened or item["state"] != "open" and c["ours"] > sent["ours"]):
+        item.pop("sent")  # the reply it stood for is known to be there, or the next one answers something new
     _follow_reply(item, done)
 
 
@@ -244,6 +248,7 @@ def _follow_reply(item: dict, done: dict | None) -> None:
         item["onhost"] = True
     elif item.pop("onhost", False):
         item.update(state="open", note="our reply was deleted on the host", sha="", lost=True)
+        item.pop("sent", None)
         changed_outside(item)
 
 

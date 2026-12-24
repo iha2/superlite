@@ -252,13 +252,19 @@ def _post_of(snap: dict, item: dict) -> dict | None:
     return next((c for c in snap["comments"] if c["key"] == item["key"]), None)
 
 
+def _arrived(item: dict, comment: dict) -> bool:
+    """Whether the host shows the reply whose answer was lost: more replies of ours than when it was sent."""
+    sent = item.get("sent") or {}
+    return sent.get("fp") == comment["fp"] and comment["ours"] > sent["ours"]
+
+
 def _already_posted(item: dict, comment: dict, wanted: str, sha: str) -> bool:
     if item.get("replied") == comment["fp"] and item["state"] == wanted and not item.get("again"):
         made = item.get("sha", "")  # we posted it: a reading can lag behind our own reply
     else:
         done = comment["done"]
         reopened = item["state"] == "open" and not item.get("lost") and (item.get("again") or item.get("note"))
-        if not done or reopened or done["state"] != wanted:
+        if not done or reopened and not _arrived(item, comment) or done["state"] != wanted:
             return False
         made = done["sha"]
     return not sha or bool(made) and sha.startswith(made)
@@ -336,13 +342,14 @@ def _send(pr: Pr, now: dict, comment: dict, body: str) -> str:
     """Post one reply. It is on the list as `sent` before the host gets it, so one whose answer was lost, or that was
     cut off, is not posted a second time before the host can show the first."""
     item_id, sent = now["id"], now.get("sent") or {}
-    if sent.get("fp") == comment["fp"] and time.time() - sent["at"] < SENT_WAIT_S:
+    waits = sent.get("fp") == comment["fp"] and not _arrived(now, comment)
+    if waits and time.time() - sent["at"] < SENT_WAIT_S:
         raise Refused(f"{item_id}: the last reply may have arrived, though the host does not show it yet: run this again "
                       f"{SENT_WAIT_S // 60} minutes after it")
     with lst.edit(pr.path) as cl:
         item = item_of(cl, item_id)
         _need_unchanged(now, item)
-        item["sent"] = {"fp": comment["fp"], "at": time.time()}
+        item["sent"] = {"fp": comment["fp"], "at": time.time(), "ours": comment["ours"]}
     try:
         return pr.adapter.reply(pr.n, comment, body)
     except host.Unsure as e:

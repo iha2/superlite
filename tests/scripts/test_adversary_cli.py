@@ -1819,3 +1819,48 @@ def test_a_reply_cut_off_while_posting_is_remembered(run, repo, fake, monkeypatc
         run("reply", "P1", "--answered", "--text", "no")
     monkeypatch.setattr(fake, "reply", real)
     assert run("reply", "P1", "--answered", "--text", "no")[0] == 2 and fake.replies == []
+
+
+def wait_over(monkeypatch):
+    later = adversary_actions.time.time() + adversary_actions.SENT_WAIT_S + 1
+    monkeypatch.setattr(adversary_actions.time, "time", lambda: later)
+
+
+@pytest.mark.parametrize("synced", [False, True])
+@pytest.mark.parametrize("why", ["marked", "reopened", "reopened after our reply"])
+def test_a_lost_answer_on_an_item_opened_again_is_found(run, repo, fake, monkeypatch, why, synced):
+    fake.add()
+    argv = ["reply", "P1", "--answered", "--text", "no"]
+    run("show", "--open")
+    if why == "marked":
+        run("mark", "P1", "open", "--note", "look again")
+    else:
+        if why != "reopened":
+            run(*argv)
+        fake.threads["thread:1"]["resolved"] = True
+        run("sync")
+        fake.threads["thread:1"]["resolved"] = False
+        run("show", "--open")
+    before = len(fake.replies)
+    lose_the_answer(fake, monkeypatch, arrives=True)
+    assert run(*argv)[0] == 2
+    if synced:
+        run("sync")
+    wait_over(monkeypatch)
+    assert "already replied" in run(*argv)[1] and len(fake.replies) == before + 1
+    assert "sent" not in listed(repo).get("P1") and listed(repo).get("P1")["state"] == "answered"
+
+
+@pytest.mark.parametrize("then", ["reopened", "deleted"])
+def test_a_found_reply_does_not_hold_up_the_next_one(run, repo, fake, monkeypatch, then):
+    fake.add()
+    run("show", "--open")
+    lose_the_answer(fake, monkeypatch, arrives=True)
+    run("reply", "P1", "--answered", "--text", "no")
+    fake.threads["thread:1"]["resolved"] = then == "reopened"
+    run("sync")
+    if then == "deleted":
+        fake.threads["thread:1"]["messages"].pop()
+    fake.threads["thread:1"]["resolved"] = False
+    run("show", "--open")
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 2

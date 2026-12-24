@@ -6,7 +6,7 @@ posts give it, "" when unknown), conflict (True|False|None when the host does no
 comments [comment()], reviews [{author, head, at, bot, reply_only (GitHub only: the wrapper of a thread reply)}], gaps
 (what could not be read), head_repo (owner/name holding the PR branch, "" when gone or unreadable), blocked (why the
 host would not merge it now, [] when nothing).
-A GitHub thread comment also has review_head (the commit the review of its first post was for, "" when not said) and,
+A comment's `ours` counts our own replies to it as it is now or was. A GitHub thread comment also has review_head (the commit the review of its first post was for, "" when not said) and,
 when not every post could be read, incomplete: True.
 """
 from __future__ import annotations
@@ -93,7 +93,8 @@ def comment(key: str, kind: str, messages: list, url: str = "", path: str = "", 
         done = None
     return {"key": key, "kind": kind, "author": first["author"], "bot": all(m["bot"] for m in theirs), "path": path,
             "line": line, "url": url, "body": first["body"], "messages": messages, "fp": fp, "at": theirs[-1]["at"],
-            "resolved": resolved, "resolvable": resolvable, "done": done}
+            "resolved": resolved, "resolvable": resolvable, "done": done,
+            "ours": sum(1 for m in messages if m["mark"])}
 
 
 def attach_replies(comments: list, own: list) -> None:
@@ -104,6 +105,7 @@ def attach_replies(comments: list, own: list) -> None:
         c = by_key.get(m["mark"]["for"])
         if c and m["mark"]["fp"] == c["fp"]:
             c["done"] = m["mark"]
+            c["ours"] += 1
 
 
 def split_url(url: str) -> tuple:
