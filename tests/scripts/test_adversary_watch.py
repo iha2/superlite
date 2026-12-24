@@ -243,3 +243,11 @@ def test_a_recovery_the_list_already_holds_is_not_said():
     w.events(synced(passed), running, 1000.0, seen)
     w.events(synced(running), running, 1060.0, seen)
     assert w.events(synced(passed), passed, 1120.0, seen) == []  # synced before this poll
+
+
+@pytest.mark.parametrize("state, line", [("fail", "check failed: test"), ("pass", "all checks passed")])
+def test_a_result_is_said_when_the_new_head_was_first_read_while_the_pr_moved(state, line):
+    """The list then has no checks of that head: those of the head before are not its results."""
+    cl = synced(snapshot(checks=[("test", state)]))
+    cl.merge(snapshot(checks=[("test", state)], head=NEW, gaps=[host.MOVED]))
+    assert Run(cl, snapshot(checks=[("test", state)], head=NEW), first=True).lines == [line]

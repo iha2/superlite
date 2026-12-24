@@ -161,7 +161,7 @@ class Checklist:
             recent = now - self.header.get("head_at", 0) < LATE_CHECK_S
             last = set(self.header.get("checks", {}))  # none at all: what it awaited is still what to expect
             names = last | set(self.header.get("expected", []) if recent or not last else [])
-            self.header.update(head_at=now, expected=sorted(names))
+            self.header.update(head_at=now, expected=sorted(names), checks={})
         self.header["synced_at"] = now
         for k in ("repo", "pr"):  # whose list this is: the address it was named after, which a reading does not change
             self.header.setdefault(k, snap[k])
