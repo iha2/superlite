@@ -108,6 +108,14 @@ def attach_replies(comments: list, own: list) -> None:
             c["ours"] += 1
 
 
+def by_name(rows) -> list:
+    """The checks, one per name: of several with one name the worst."""
+    shown: dict = {}
+    for row in sorted(rows, key=lambda r: ("fail", "pending", "pass").index(r["state"])):
+        shown.setdefault(row["name"], row)
+    return [shown[name] for name in sorted(shown)]
+
+
 def split_url(url: str) -> tuple:
     """(host, path) of a URL or a `git@host:path` remote; ("", "") when it is neither. Drops user, token and port."""
     if "://" not in url:

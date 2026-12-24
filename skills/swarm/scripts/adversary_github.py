@@ -46,7 +46,6 @@ TOKEN = re.compile(r"gh[a-z]_\w+|github_pat_\w+")
 NO_THREAD = "review bodies and PR comments get a linked PR comment and cannot be resolved on GitHub"
 NO_COPILOT = "Copilot review is not available on GitHub Enterprise Server"
 NO_MERGEABLE = "GitHub has not worked out yet whether there are merge conflicts"
-WORST = ("fail", "pending", "pass")
 DRAFT = "the PR is a draft"
 BEHIND = "the branch is behind its base and must be updated"
 UNRESOLVED = "GitHub blocks the merge: a conversation is still unresolved"
@@ -250,10 +249,7 @@ class GitHub:
             if key not in latest or at >= latest[key][0]:
                 latest[key] = (at, row)
         # only a rerun replaces a run: of same-named runs from another event or app, the worst one shows
-        shown: dict = {}
-        for _, row in sorted(latest.values(), key=lambda v: WORST.index(v[1]["state"])):
-            shown.setdefault(row["name"], row)
-        return [shown[name] for name in sorted(shown)]
+        return host.by_name(row for _, row in latest.values())
 
     def post(self, n: int, body: str) -> str:
         return self.gh("pr", "comment", str(n), "--repo", self._slug, "--body-file", "-", stdin=body).strip()

@@ -405,4 +405,4 @@ def _checks(statuses: list, head: str) -> list:
         name = s.get("name") or s.get("key") or "build"
         latest[s.get("key") or name] = {"name": name, "state": CHECK.get(s.get("state"), "pending"),
                                         "url": s.get("url") or ""}
-    return sorted(latest.values(), key=lambda row: row["name"])
+    return host.by_name(latest.values())

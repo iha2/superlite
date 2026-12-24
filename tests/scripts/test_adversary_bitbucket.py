@@ -169,6 +169,17 @@ def test_statuses_of_older_commits_do_not_count(fake):
     assert [c["name"] for c in adapter.snapshot(7)["checks"]] == ["ci", "loose"]
 
 
+@pytest.mark.parametrize("states, want", [(("FAILED", "SUCCESSFUL"), "fail"), (("SUCCESSFUL", "FAILED"), "fail"),
+                                          (("INPROGRESS", "SUCCESSFUL"), "pending"), (("SUCCESSFUL", "SUCCESSFUL"), "pass")])
+def test_builds_of_one_name_show_as_the_worst_of_them(fake, states, want):
+    """The list keeps one state per name: with two rows a listed failure would be news at every start of a watch."""
+    adapter = make(fake)
+    for key, raw in zip("ab", states):
+        fake.set_status(key, raw)
+        fake.statuses[-1]["name"] = "build"
+    assert [(c["name"], c["state"]) for c in adapter.snapshot(7)["checks"]] == [("build", want)]
+
+
 def test_decision_from_participants(fake):
     adapter = make(fake)
     assert adapter.snapshot(7)["decision"] == "none"
