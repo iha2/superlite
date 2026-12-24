@@ -1,4 +1,6 @@
 import base64
+import socket
+import ssl
 import sys
 import urllib.error
 from pathlib import Path
@@ -454,8 +456,11 @@ def test_every_adapter_method_reports_a_list_for_an_object(fake, monkeypatch, ac
 
 @pytest.mark.parametrize("error, unsure", [
     (TimeoutError(), True), (ConnectionResetError(), True), (urllib.error.HTTPError("u", 502, "", {}, None), True),
-    (urllib.error.URLError("refused"), False), (urllib.error.HTTPError("u", 403, "", {}, None), False)],
-    ids=["timeout", "reset", "502", "not connected", "403"])
+    (urllib.error.URLError(ConnectionResetError()), True), (urllib.error.URLError(TimeoutError()), True),
+    (urllib.error.URLError(ConnectionRefusedError()), False), (urllib.error.URLError(socket.gaierror()), False),
+    (urllib.error.URLError(ssl.SSLCertVerificationError()), False), (urllib.error.HTTPError("u", 403, "", {}, None), False)],
+    ids=["timeout", "reset", "502", "reset while sending", "timeout while sending", "not connected", "no such host",
+         "certificate", "403"])
 def test_a_failed_post_says_whether_it_may_have_arrived(fake, monkeypatch, error, unsure):
     adapter = make(fake)
 

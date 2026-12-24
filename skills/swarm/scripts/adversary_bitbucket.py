@@ -5,6 +5,8 @@ import base64
 import http.client
 import json
 import re
+import socket
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -23,6 +25,7 @@ MAX_PAGES = 200
 RECENT_PRS = 10
 MERGE_GAP = "the merge checks could not be read"
 NO_CONFLICT_ANSWER = "Bitbucket has not worked out whether there are merge conflicts"
+NOT_SENT = (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)
 BUILD_CHECKS = ("require_passing_builds_to_merge", "minimum_successful_builds")
 CHECK_WORDS = {"PENDING": "pending", "UNKNOWN": "unknown"}
 # decided only as part of the merge: not passed beforehand is their usual state, so only `blocking` counts
@@ -95,8 +98,8 @@ class Bitbucket:
         except urllib.error.HTTPError as e:
             raise self._refused(e, method, auth) from None
         except (OSError, http.client.HTTPException, ValueError) as e:
-            # URLError: the request was not sent
-            kind = host.HostError if isinstance(e, urllib.error.URLError) else host.Unsure
+            # a URLError can also come from a request cut off while it was sent: only these prove it never left
+            kind = host.HostError if isinstance(getattr(e, "reason", None), NOT_SENT) else host.Unsure
             raise kind(f"bitbucket did not answer: {type(e).__name__}") from None
 
     def _refused(self, e: urllib.error.HTTPError, method: str, auth: str) -> _Refused:
