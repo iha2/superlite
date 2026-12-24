@@ -1,7 +1,6 @@
 """The adversary CLI against a fake adapter and a temp git repo with a local bare origin."""
 import io
 import re
-import shlex
 import subprocess
 import sys
 import threading
@@ -111,6 +110,12 @@ class Fake:
 
     def seen_ai(self):
         return []
+
+
+def fetch_over_https(repo):
+    """Origin as most clones have it, with a push URL of its own: what a test does to ssh URLs leaves the fetch URL."""
+    git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=repo)
+    git("remote", "set-url", "--push", "origin", "git@github.com:o/r.git", cwd=repo)
 
 
 @pytest.fixture
@@ -697,6 +702,7 @@ def test_sync_after_a_replied_comment_is_marked_open(run, repo, fake):
 
 @pytest.mark.parametrize("rewrite", ["insteadOf", "pushInsteadOf"])
 def test_push_refused_when_git_rewrites_the_url_to_another_server(run, repo, fake, rewrite):
+    fetch_over_https(repo)
     before = fake.head()
     commit(repo, "two")
     git("config", "branch.feat.pushRemote", "git@github.com:o/r.git", cwd=repo)
@@ -715,26 +721,24 @@ def test_push_to_a_url_that_git_rewrites_to_the_pr_repo(run, repo, fake, url, ke
     assert fake.head() == tip
 
 
-def test_the_advised_fetch_works_in_a_single_branch_clone(run, repo, fake, monkeypatch):
+def test_reply_fixed_works_in_a_single_branch_clone(run, repo, fake, monkeypatch):
     clone = repo.parent / "clone"
     git("clone", "-q", "-c", f"core.sshCommand={stand_in_ssh(repo.parent)}", "-c", "ssh.variant=simple",
         "--single-branch", "-b", "feat", "git@github.com:o/r.git", str(clone), cwd=repo.parent)
     monkeypatch.chdir(clone)
     fake.add()
     run("show", "--open")
-    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
-    assert code == 2 and fake.replies == []
-    git(*shlex.split(out[out.index("git fetch"):])[1:], cwd=clone)
+    assert "origin/main" not in git("branch", "-r", cwd=clone)
     assert run("reply", "P1", "--fixed", fake.head(), "--text", "done")[0] == 0
 
 
-def test_the_advised_fetch_is_quoted_for_a_shell(run, repo, fake, monkeypatch):
+def test_reply_fixed_reads_a_base_branch_with_an_odd_name(run, repo, fake, monkeypatch):
     real = fake.snapshot
     monkeypatch.setattr(fake, "snapshot", lambda n: {**real(n), "base": "a;b"})
+    git("update-ref", "refs/heads/a;b", "refs/heads/main", cwd=fake.bare)
     fake.add()
     run("show", "--open")
-    out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")[1]
-    assert "git fetch origin '+refs/heads/a;b:refs/remotes/origin/a;b'" in out
+    assert run("reply", "P1", "--fixed", fake.head(), "--text", "done")[0] == 0
 
 
 def test_mark_refused_when_a_message_was_synced_after_the_check(run, fake, monkeypatch):
@@ -929,6 +933,7 @@ def test_an_audit_of_a_dropped_criterion_is_refused(run, repo, fake):
 
 
 def test_ssh_is_asked_with_the_user_and_port_git_passes(run, repo, fake, monkeypatch):
+    fetch_over_https(repo)
     asked = []
     monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda *a: asked.append(a) or "github.com")
     git("config", "--add", "remote.origin.pushurl", "ssh://bot@github.com:2222/o/r.git", cwd=repo)
