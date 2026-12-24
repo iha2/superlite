@@ -26,6 +26,7 @@ from adversary_remote import on_server, repo_path, target as remote_target  # no
 
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 HEAD_TRIES = 3  # the host can lag a push by a moment
+SENT_WAIT_S = 300  # a reply whose answer was lost shows on the host by then, or never arrived
 READ_TRIES = 10  # each reply run beside this one moves the list up to 3 times while the host is read
 
 
@@ -189,6 +190,20 @@ def _base_remote(cwd: Path, snap: dict, server: str) -> str:
                            f"git remote add {free} {url}, then git fetch {free}"))
 
 
+def _base_tip(cwd: Path, remote: str, branch: str) -> str:
+    """The commit the base branch is at on the host now: what was fetched last can be behind. Its objects are fetched
+    when they are not here; no branch of the user's moves."""
+    ref = f"refs/heads/{branch}"
+    got = base.git("ls-remote", "--", remote, ref, cwd=cwd, check=False)
+    tip = next((x[0] for x in (row.split("\t") for row in got.stdout.split("\n")) if x[1:] == [ref]), "")
+    if got.returncode or not tip:
+        why = _scrub(got.stderr) if got.returncode else "it is not there"
+        raise Refused(f"could not read the base branch {lst.clean(branch, 80)} from {lst.clean(remote, 80)}: {why}")
+    if base.git("cat-file", "-e", f"{tip}^{{commit}}", cwd=cwd, check=False).returncode:
+        base.git("fetch", "-q", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", remote, ref, cwd=cwd, check=False)
+    return tip
+
+
 def _commit_in_pr(cwd: Path, sha: str, snap: dict, server: str) -> str:
     """The full id of `sha`, which must be a commit of the PR."""
     if not COMMIT.fullmatch(sha):
@@ -198,14 +213,11 @@ def _commit_in_pr(cwd: Path, sha: str, snap: dict, server: str) -> str:
     if got.returncode != 0 or base.git("merge-base", "--is-ancestor", full, snap["head"], cwd=cwd, check=False).returncode:
         raise Refused(f"{sha[:7]} is not a commit of this PR: push it first, or fetch the PR branch")
     remote = _base_remote(cwd, snap, server)
-    before = base.git("merge-base", "--is-ancestor", full, f"refs/remotes/{remote}/{snap['base']}", cwd=cwd, check=False)
+    before = base.git("merge-base", "--is-ancestor", full, _base_tip(cwd, remote, snap["base"]), cwd=cwd, check=False)
     if before.returncode == 0:
         raise Refused(f"{sha[:7]} is already on the base branch, not part of this PR")
     if before.returncode != 1:  # 1 is "not an ancestor"; anything else compared nothing
-        # both sides named: a single-branch clone's plain `git fetch <remote> <branch>` fills only FETCH_HEAD
-        refspec = f"+refs/heads/{snap['base']}:refs/remotes/{remote}/{snap['base']}"
-        advised = lst.line(f"git fetch {shlex.quote(remote)} {shlex.quote(refspec)}")
-        raise Refused(f"the base branch is not here to compare with: run {advised}")
+        raise Refused(f"the base branch could not be fetched from {lst.clean(remote, 80)} to compare with: try again")
     return full
 
 
@@ -257,6 +269,7 @@ def _set_item(pr: Pr, item_id: str, seen: tuple, **values) -> bool:
     reopening, or marked it. Refused, the item is left as it is."""
     with lst.edit(pr.path) as cl:
         item = item_of(cl, item_id)
+        item.pop("sent", None)  # the reply it stood for is known to be there
         same = lst.stamp(item) == seen
         if same:
             item.update(values)
@@ -301,7 +314,7 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         print(f"{item['id']}: already replied")
     else:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
-        url = pr.adapter.reply(pr.n, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
+        url = _send(pr, now, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
         print(f"{item['id']}: replied {url}")
         unshown = comment["fp"]  # what `replied` keeps: no reading shows this reply yet
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
@@ -317,6 +330,28 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         raise Refused(f"{moved} (its thread was already resolved)")
     print(f"{item['id']}: thread resolved")
     return 0
+
+
+def _send(pr: Pr, now: dict, comment: dict, body: str) -> str:
+    """Post one reply. It is on the list as `sent` before the host gets it, so one whose answer was lost, or that was
+    cut off, is not posted a second time before the host can show the first."""
+    item_id, sent = now["id"], now.get("sent") or {}
+    if sent.get("fp") == comment["fp"] and time.time() - sent["at"] < SENT_WAIT_S:
+        raise Refused(f"{item_id}: the last reply may have arrived, though the host does not show it yet: run this again "
+                      f"{SENT_WAIT_S // 60} minutes after it")
+    with lst.edit(pr.path) as cl:
+        item = item_of(cl, item_id)
+        _need_unchanged(now, item)
+        item["sent"] = {"fp": comment["fp"], "at": time.time()}
+    try:
+        return pr.adapter.reply(pr.n, comment, body)
+    except host.Unsure as e:
+        raise Refused(f"{item_id}: cannot tell whether the reply arrived ({e}): run this again, it posts only what the "
+                      "host does not show") from None
+    except host.HostError:
+        with lst.edit(pr.path) as cl:
+            item_of(cl, item_id).pop("sent", None)
+        raise
 
 
 def _resolve(pr: Pr, item_id: str, comment: dict, seen: tuple, moved: str) -> None:

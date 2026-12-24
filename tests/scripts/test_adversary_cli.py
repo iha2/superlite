@@ -49,8 +49,7 @@ def repo(tmp_path, monkeypatch):
                    f'exec git "${{1#git-}}" "{tmp_path.as_posix()}/$name.git"\n', newline="\n")
     git("config", "core.sshCommand", stand_in_ssh(tmp_path), cwd=work)
     git("config", "ssh.variant", "simple", cwd=work)
-    git("remote", "add", "origin", "https://github.com/o/r.git", cwd=work)  # after the stand-in
-    git("remote", "set-url", "--push", "origin", "git@github.com:o/r.git", cwd=work)
+    git("remote", "add", "origin", "git@github.com:o/r.git", cwd=work)  # after the stand-in
     commit(work, "base")
     git("push", "-q", "origin", "main", cwd=work)
     git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=work)
@@ -621,9 +620,29 @@ def test_push_from_a_subfolder_sees_changes_elsewhere(run, repo, fake, monkeypat
 def test_reply_fixed_needs_the_base_branch_to_compare_with(run, repo, fake):
     fake.add()
     run("show", "--open")
-    git("update-ref", "-d", "refs/remotes/origin/main", cwd=repo)
+    git("update-ref", "-d", "refs/heads/main", cwd=fake.bare)
     code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
-    assert code == 2 and "git fetch origin +refs/heads/main:refs/remotes/origin/main" in out and fake.replies == []
+    assert code == 2 and "could not read the base branch main from origin" in out and fake.replies == []
+
+
+def test_reply_fixed_compares_with_the_base_branch_as_it_is_now(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    git("update-ref", "refs/heads/main", fake.head(), cwd=fake.bare)  # merged since our last fetch
+    code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
+    assert code == 2 and "already on the base branch" in out and fake.replies == []
+
+
+def test_reply_fixed_fetches_a_base_commit_that_is_not_here(run, repo, fake, tmp_path):
+    fake.add()
+    run("show", "--open")
+    tree = git("rev-parse", "refs/heads/main^{tree}", cwd=fake.bare)
+    new = git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", tree, "-p", "refs/heads/main",
+              "-m", "elsewhere", cwd=fake.bare)
+    git("update-ref", "refs/heads/main", new, cwd=fake.bare)
+    tracked = git("rev-parse", "refs/heads/main", cwd=repo)
+    assert run("reply", "P1", "--fixed", fake.head(), "--text", "done")[0] == 0 and len(fake.replies) == 1
+    assert git("cat-file", "-t", new, cwd=repo) == "commit" and git("rev-parse", "refs/heads/main", cwd=repo) == tracked
 
 
 def test_reply_fixed_compares_with_the_remote_of_the_pr_repo(run, repo, fake):
@@ -631,7 +650,7 @@ def test_reply_fixed_compares_with_the_remote_of_the_pr_repo(run, repo, fake):
     git("remote", "add", "upstream", "git@github.com:o/r.git", cwd=repo)
     fake.add()
     run("show", "--open")
-    git("update-ref", "refs/remotes/upstream/main", fake.head(), cwd=repo)  # the PR's base already holds it
+    git("push", "-q", "upstream", "HEAD:main", cwd=repo)  # the PR's base already holds it
     code, out = run("reply", "P1", "--fixed", fake.head(), "--text", "done")
     assert code == 2 and "already on the base branch" in out and fake.replies == []
 
@@ -1727,3 +1746,76 @@ def test_a_reply_its_own_reading_shows_again_is_not_posted_twice(run, repo, fake
     code, out = run("reply", "P1", "--answered", "--text", "no")
     assert code == 0 and "already replied" in out and len(fake.replies) == 1
     assert listed(repo).get("P1")["state"] == "answered"
+
+
+def lose_the_answer(fake, monkeypatch, arrives, hidden=False):
+    """The next reply's answer is lost. `arrives`: the host took the post; `hidden`: its readings do not show it yet."""
+    real = fake.reply
+
+    def reply(n, item, body):
+        monkeypatch.setattr(fake, "reply", real)
+        if arrives:
+            real(n, item, body)
+        if hidden:
+            fake.late = fake.threads[item["key"]]["messages"].pop()
+        raise host.Unsure("no answer")
+    monkeypatch.setattr(fake, "reply", reply)
+
+
+def test_a_reply_whose_answer_was_lost_is_found_and_not_posted_again(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    lose_the_answer(fake, monkeypatch, arrives=True)
+    code, out = run("reply", "P1", "--answered", "--text", "no")
+    assert code == 2 and "cannot tell whether the reply arrived" in out
+    assert "already replied" in run("reply", "P1", "--answered", "--text", "no")[1] and len(fake.replies) == 1
+    assert "sent" not in listed(repo).get("P1") and listed(repo).get("P1")["state"] == "answered"
+
+
+def test_a_reply_that_may_have_arrived_waits_before_it_is_posted_again(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    lose_the_answer(fake, monkeypatch, arrives=True, hidden=True)
+    run("reply", "P1", "--answered", "--text", "no")
+    code, out = run("reply", "P1", "--answered", "--text", "no")
+    assert code == 2 and "may have arrived" in out and len(fake.replies) == 1
+    fake.threads["thread:1"]["messages"].append(fake.late)
+    assert "already replied" in run("reply", "P1", "--answered", "--text", "no")[1] and len(fake.replies) == 1
+
+
+def test_a_reply_that_never_arrived_is_posted_once_the_wait_is_over(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    lose_the_answer(fake, monkeypatch, arrives=False)
+    run("reply", "P1", "--answered", "--text", "no")
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 2 and fake.replies == []
+    later = adversary_actions.time.time() + adversary_actions.SENT_WAIT_S + 1
+    monkeypatch.setattr(adversary_actions.time, "time", lambda: later)
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 1
+
+
+def test_a_refused_reply_can_be_tried_again_at_once(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    real = fake.reply
+
+    def refuse(*_):
+        raise host.HostError("403")
+    monkeypatch.setattr(fake, "reply", refuse)
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 2
+    monkeypatch.setattr(fake, "reply", real)
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 0 and len(fake.replies) == 1
+
+
+def test_a_reply_cut_off_while_posting_is_remembered(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    real = fake.reply
+
+    def killed(*_):
+        raise SystemExit(1)
+    monkeypatch.setattr(fake, "reply", killed)
+    with pytest.raises(SystemExit):
+        run("reply", "P1", "--answered", "--text", "no")
+    monkeypatch.setattr(fake, "reply", real)
+    assert run("reply", "P1", "--answered", "--text", "no")[0] == 2 and fake.replies == []

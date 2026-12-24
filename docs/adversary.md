@@ -59,6 +59,8 @@ Sessions of one clone share the list and its locks. Two separate clones share no
 
 `reply` reads a thread again just before it resolves it. A post or a reopening that arrives between that read and the resolve is missed, as is a thread reopened by hand that no sync saw resolved.
 
+When the host's answer to a reply is lost, `reply` does not post it again for five minutes. By then the host shows the reply, or it never arrived.
+
 ## Watching
 
 The watch runs while the PR is open. It reports events by id and name, never comment text. It ends when the PR merges or closes, or with `--stop`.
