@@ -25,6 +25,7 @@ import base  # noqa: E402
 import planfile  # noqa: E402
 from adversary_actions import (COMMIT, Pr, Refused, cmd_mark, cmd_push, cmd_reply, cmd_reviewers,  # noqa: E402
                                current_branch, item_of, visible)
+from adversary_commits import missing_fixes  # noqa: E402
 from adversary_worktree import cmd_worktree  # noqa: E402
 
 WATCH_EXIT = {"event": 0, "error": 2, "closed": 3, "timeout": 4}
@@ -296,7 +297,7 @@ def cmd_ready(args, adapter) -> int:
     pr = Pr(args.pr, adapter)
     snap, cl, _ = pr.sync()
     now = time.time()
-    left = lst.blockers(cl, snap, now)
+    left = lst.blockers(cl, snap, now) + missing_fixes(pr, snap, cl)
     print("NOT READY" if left else "READY")
     for line in left:
         print(f"  {line}")

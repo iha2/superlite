@@ -45,6 +45,7 @@ The file is local to this machine. If it is lost, the comment states are rebuilt
 - there is at least one criterion, and you have approved the contract if approval was asked for;
 - every criterion was checked at the PR's current commit and is met, or you have waived it;
 - every comment is fixed or answered, and every thread that should be closed is closed;
+- every fix you recorded is still on the PR, as that commit or, after a rebase, as one with the same change;
 - every check passes;
 - the PR is not a draft, and there is no merge conflict, requested change, missing required approval, branch behind its base or unexplained merge block, where the host reports these;
 - the AI reviewers were asked about the current commit (a request that fails twice stops blocking, and `ready` says so), and no requested review is still awaited.

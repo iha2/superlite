@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import adversary_host as host  # noqa: E402
 import base  # noqa: E402
+
+
+SSH = ("ssh://", "git+ssh://", "ssh+git://")
+# the ssh URLs that git and urlsplit read alike: git decodes %xx first, and knows no ? or #
+PLAIN = re.compile(r"[a-z+]+://([\w.~+-]+@)?([\w.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/[^%?#\s]*", re.ASCII)
 
 
 def _ssh_argv(args: list) -> list:
@@ -43,6 +49,8 @@ def _ssh_target(url: str) -> tuple:
     if "://" not in url:
         scp = host.SCP.fullmatch(url)
         return (scp["host"], url[:scp.start("host")].rstrip("@"), None) if scp else ("", "", None)
+    if not PLAIN.fullmatch(url):
+        return "", "", None
     try:
         parts = urlsplit(url)
         return parts.hostname or "", parts.username or "", parts.port
@@ -56,7 +64,7 @@ def on_server(url: str, server: str, looked: dict) -> bool:
     def known(name: str) -> bool:
         return host.ALIASES.get(name, name) == server
 
-    if "://" in url and not url.startswith(("ssh://", "git+ssh://")):
+    if "://" in url and not url.startswith(SSH):
         return known(host.split_url(url)[0])
     target = _ssh_target(url)
     if not target[0]:
@@ -77,7 +85,7 @@ def target(cwd: Path, pr: str, listed=lambda found: False) -> tuple:
     if "://" in pr or found["server"] in ("github.com", "bitbucket.org") or listed(found):
         return found, True
     url = host.remote_url(cwd)
-    if "://" in url and not url.startswith(("ssh://", "git+ssh://")):
+    if "://" in url and not url.startswith(SSH):
         return found, True
     name, user, port = _ssh_target(url)
     real = ssh_hostname(name, user, port) if name else ""

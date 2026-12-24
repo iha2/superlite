@@ -1953,3 +1953,64 @@ def test_a_fix_is_not_checked_against_a_pr_that_moved_during_the_read(run, repo,
     assert got == code and bool(fake.replies) == (code == 0) and (code == 0 or "moved" in out and "again" in out)
     monkeypatch.setattr(fake, "snapshot", real)
     assert run("reply", "P1", *how, "--text", "done")[0] == 0 and len(fake.replies) == 1
+
+
+@pytest.mark.parametrize("url", ["ssh://g%69t@github.com/o/r.git", "ssh://git@github.co%6d/o/r.git", "ssh://git@github.com/o/%72.git",
+                                 "ssh://git@github.com/o/r.git#x", "ssh://git@github.com/o/r.git?x", "ssh://a:b@github.com/o/r.git"])
+def test_an_ssh_url_that_git_may_read_otherwise_reaches_no_server(monkeypatch, url):
+    """Git decodes the URL before it asks ssh, so a rule for the user it really sends could lead elsewhere."""
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda *a: "github.com")
+    assert adversary_remote.on_server("ssh://git@github.com:22/o/r.git", "github.com", {})
+    assert not adversary_remote.on_server(url, "github.com", {})
+
+
+@pytest.mark.parametrize("scheme", ["ssh", "git+ssh", "ssh+git"])
+def test_ssh_is_asked_about_each_of_its_schemes(monkeypatch, scheme):
+    monkeypatch.setattr(adversary_remote, "ssh_hostname", lambda *a: "elsewhere.example")
+    assert not adversary_remote.on_server(f"{scheme}://git@github.com/o/r.git", "github.com", {})
+
+
+def fixed_then(run, repo, fake, tail):
+    """P1 is fixed by a pushed commit; then someone else force-pushes what `tail` makes of the branch."""
+    old = fake.head()
+    fake.add()
+    (repo / "fix.txt").write_text("fix")
+    git("add", "fix.txt", cwd=repo)
+    git("commit", "-q", "-m", "fix", cwd=repo)
+    sha = git("rev-parse", "HEAD", cwd=repo)
+    assert run("push", "--consent")[0] == 0
+    run("show", "P1")
+    assert run("reply", "P1", "--fixed", sha, "--text", "done")[0] == 0
+    assert "is not on the PR" not in run("ready")[1]
+    git("reset", "-q", "--hard", old, cwd=repo)
+    (repo / "other.txt").write_text("other")
+    git("add", "other.txt", cwd=repo)
+    git("commit", "-q", "-m", "other", cwd=repo)
+    if tail == "rebased":
+        git("cherry-pick", sha, cwd=repo)
+    new = git("rev-parse", "HEAD", cwd=repo)
+    git("fetch", "-q", str(repo), "HEAD", cwd=fake.bare)
+    git("update-ref", "refs/heads/feat", new, cwd=fake.bare)
+    return sha, new
+
+
+def test_a_fix_that_was_force_pushed_away_holds_ready(run, repo, fake):
+    sha, new = fixed_then(run, repo, fake, "gone")
+    code, out = run("ready")
+    assert code == 1 and f"P1: its fix {sha[:7]} is not on the PR" in out
+    run("show", "P1")
+    assert run("reply", "P1", "--fixed", new, "--text", "done again")[0] == 0
+    assert "is not on the PR" not in run("ready")[1]
+
+
+def test_a_fix_that_was_rebased_still_counts(run, repo, fake):
+    sha, new = fixed_then(run, repo, fake, "rebased")
+    assert sha != new and "is not on the PR" not in run("ready")[1]
+
+
+def test_ready_waits_when_the_fixes_cannot_be_compared(run, repo, fake, monkeypatch):
+    fixed_then(run, repo, fake, "gone")
+    real = fake.snapshot
+    monkeypatch.setattr(fake, "snapshot", lambda n: {**real(n), "head": "1" * 40})
+    code, out = run("ready")
+    assert code == 1 and "whether the fixes are on the PR" in out
