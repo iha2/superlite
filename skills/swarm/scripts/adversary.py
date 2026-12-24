@@ -32,11 +32,25 @@ AUDIT_C = re.compile(r"(C\d+)\s+(met|partial|gap|wrong|n/a)(?:\s+(.*))?")
 AUDIT_F = re.compile(r"(F\d+)\s+\[(C\d+)\]\s+(.+)")
 
 
+def _lists_of(cwd: Path, server: str):
+    """(path, header) of the saved lists of `server`; the header is None when the file cannot be read. A file name
+    does not say whose list it is (the names of two servers can begin alike), so the saved identity does."""
+    for path in sorted(lst.folder_for(cwd).glob(f"{server}-*.md")):
+        try:
+            header = lst.load(path).header
+        except (OSError, ValueError):
+            yield path, None
+            continue
+        if lst.belongs(header, {"server": server}):
+            yield path, header
+
+
 def _any_list(cwd: Path, target: dict) -> bool:
-    """Whether a list is saved under the server as `target` spells it."""
+    """Whether a list is saved under the server as `target` spells it. One that names no server does not count:
+    asking ssh costs little, and taking an alias for a server loses the list."""
     if target["pr"]:
         return lst.path_for(cwd, target).is_file()
-    return any(lst.folder_for(cwd).glob(f"{target['server']}-*.md"))
+    return any(h and (h.get("server") or h.get("url")) for _, h in _lists_of(cwd, target["server"]))
 
 
 def _offline_path(cwd: Path, pr: str) -> Path:
@@ -50,18 +64,15 @@ def _offline_path(cwd: Path, pr: str) -> Path:
     if target["pr"] and lst.path_for(cwd, target).is_file():
         return lst.path_for(cwd, target)
     repo, branch = target["repo"].lower(), current_branch(cwd)
-    folder = lst.folder_for(cwd)
     found, others = [], 0
-    for path in sorted(folder.glob(f"{target['server']}-*.md")):
-        try:
-            header = lst.load(path).header
-        except (OSError, ValueError):  # another PR's damaged list stops nothing; one of this number may be this PR's
+    for path, header in _lists_of(cwd, target["server"]):
+        if header is None:  # another PR's damaged list stops nothing; one of this number may be this PR's
             print(f"adversary: cannot read the checklist {path.name}", file=sys.stderr)
             others += bool(re.search(rf"-{target['pr']}(-[0-9a-f]{{8}})?\.md$", path.name))
             continue
         same = header.get("pr") == target["pr"] if target["pr"] else \
             header.get("branch") == branch and header.get("state") == "open"
-        if not same or not lst.belongs(header, {"server": target["server"]}):  # the names of two servers can overlap
+        if not same:
             continue
         if repo in (str(header.get(key, "")).lower() for key in ("repo", "head_repo")):
             found.append(path)

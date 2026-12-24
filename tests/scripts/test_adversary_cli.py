@@ -1607,3 +1607,31 @@ def test_approval_covers_only_the_criteria_that_were_shown(run, repo):
     run("contract", "--source", "-", "--add", stdin="b\n")  # another session, after the user was shown C1
     code, out = run("contract", "--approve", "C1")
     assert code == 2 and "C1,C2" in out and listed(repo).header["approved"] is False
+
+
+@pytest.mark.parametrize("beside", ["nothing", "an unreadable list", "a list that names no server"])
+def test_an_alias_that_begins_like_another_servers_list_name_is_still_asked_about(repo, monkeypatch, capsys, beside):
+    saved(repo, "acme-inc/shop", url="https://github.com/acme-inc/shop/pull/9")
+    folder = lst.folder_for(repo)
+    assert (folder / "github.com-acme-inc__shop-9.md").is_file()
+    if beside == "an unreadable list":
+        (folder / "github.com-acme-x__y-1.md").write_text("cut off")
+    elif beside == "a list that names no server":
+        with lst.edit(folder / "github.com-acme-x__y-1.md") as cl:
+            cl.header.update(repo="x/y", pr=1)
+    git("remote", "set-url", "origin", "git@github.com-acme:acme-inc/shop.git", cwd=repo)
+    asked = ssh_says(monkeypatch, lambda name: "github.com")
+    assert adversary.main(["status"]) == 0 and "of acme-inc/shop" in capsys.readouterr().out
+    assert asked == ["github.com-acme"]
+
+
+def test_an_enterprise_server_with_its_own_list_asks_ssh_nothing(repo, monkeypatch, capsys):
+    path = lst.path_for(repo, {"server": "ghe.example", "repo": "o/r", "pr": 9})
+    with lst.edit(path) as cl:
+        cl.header.update(repo="o/r", pr=9, branch="feat", state="open", url="https://ghe.example/o/r/pull/9")
+        cl.set_criteria(["on the enterprise server"])
+    git("remote", "set-url", "origin", "git@ghe.example:o/r.git", cwd=repo)
+    asked = ssh_says(monkeypatch, lambda name: name)
+    for argv in (["status"], ["status", "--pr", "9"]):
+        assert adversary.main(argv) == 0 and "on the enterprise server" in capsys.readouterr().out
+    assert asked == []
