@@ -40,18 +40,18 @@ def _offline_path(cwd: Path, pr: str) -> Path:
     if target["pr"] and lst.path_for(cwd, target).is_file():
         return lst.path_for(cwd, target)
     repo, branch = target["repo"].lower(), current_branch(cwd)
-    folder = lst.path_for(cwd, {**target, "pr": target["pr"] or 1}).parent
+    folder = lst.folder_for(cwd)
     found, others = [], 0
     for path in sorted(folder.glob(f"{target['server']}-*.md")):
         try:
             header = lst.load(path).header
         except (OSError, ValueError):  # another PR's damaged list stops nothing; one of this number may be this PR's
             print(f"adversary: cannot read the checklist {path.name}", file=sys.stderr)
-            others += path.name.endswith(f"-{target['pr']}.md")
+            others += bool(re.search(rf"-{target['pr']}(-[0-9a-f]{{8}})?\.md$", path.name))
             continue
         same = header.get("pr") == target["pr"] if target["pr"] else \
             header.get("branch") == branch and header.get("state") == "open"
-        if not same:
+        if not same or not lst.belongs(header, {"server": target["server"]}):  # the names of two servers can overlap
             continue
         if repo in (str(header.get(key, "")).lower() for key in ("repo", "head_repo")):
             found.append(path)
@@ -167,9 +167,7 @@ def cmd_contract(args, adapter) -> int:
         found = _criteria(args.source, pr.cwd)
         if not found:
             raise Refused("no criteria found: pass them one per line with --source -")
-    with lst.edit(pr.path) as cl:
-        cl.header.setdefault("repo", pr.target["repo"])
-        cl.header.setdefault("pr", pr.n)
+    with lst.edit(pr.path, pr.target) as cl:
         if args.approve:
             if not cl.criteria:
                 raise Refused("there is no contract to approve")

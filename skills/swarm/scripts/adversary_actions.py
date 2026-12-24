@@ -98,7 +98,7 @@ class Pr:
         for _ in range(READ_TRIES):
             rev = lst.load(self.path).header.get("rev", 0)
             snap = self.snapshot()
-            with lst.edit(self.path) as cl:
+            with lst.edit(self.path, self.target) as cl:
                 if cl.header.get("rev", 0) == rev:
                     self.merge(cl, snap)
                     then(cl, snap)
@@ -289,16 +289,16 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
     if now.get("again") and not item.get("again"):  # someone reopened it since it was read
         raise Refused(f"{item['id']} was reopened on the host: run show {item['id']}")
     _need_unchanged(before, now)  # replies do not count, so the second of two still finds the first one's
-    unshown = comment["fp"]  # what `replied` keeps: no reading shows the reply yet
     if _already_posted(item, comment, wanted, sha):
         done = comment["done"]
-        if done and (done["fp"], done["state"], done["sha"]) == (comment["fp"], wanted, sha):
-            unshown = ""
+        shown = bool(done) and (done["fp"], done["state"], done["sha"]) == (comment["fp"], wanted, sha)
+        unshown = "" if shown else now.get("replied", "")  # nothing was posted: no more is remembered than before
         print(f"{item['id']}: already replied")
     else:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
         url = pr.adapter.reply(pr.n, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}")
         print(f"{item['id']}: replied {url}")
+        unshown = comment["fp"]  # what `replied` keeps: no reading shows this reply yet
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
     moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
     if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note="", again=False, replied=unshown):
@@ -483,9 +483,10 @@ def _ask_about(pr: Pr, tip: str) -> None:
 def cmd_push(args, adapter) -> int:
     pr = Pr(args.pr, adapter)
     if args.consent:
-        with lst.edit(pr.path) as cl:
+        with lst.edit(pr.path, pr.target) as cl:
             cl.header["consent"] = True
-    if lst.load(pr.path).header.get("consent") is not True:
+    header = lst.load(pr.path).header
+    if header.get("consent") is not True or "pr" not in header:  # consent counts only for a PR it names
         raise Refused("no consent to push this PR yet: ask the user, then push --consent")
     snap = pr.snapshot()
     remote, refspec = _push_ref(pr.cwd, snap, pr.target["server"])

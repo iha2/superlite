@@ -3,7 +3,7 @@
 Each item is one line, `- [x] P3 fixed: text <!-- {json} -->`. The JSON is the truth; the words before it are its display.
 Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
 
-Header: host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
+Header: server, host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
 had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (see `moved`); reviews (keys seen),
 asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
 last_c (highest criterion id ever used), consent (to push); rows.
@@ -18,6 +18,7 @@ Locks, beside the list: `<list>.lock` for one read and write of the file, never 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import adversary_host as host  # noqa: E402
 import base  # noqa: E402
 import state  # noqa: E402
 
@@ -159,8 +161,9 @@ class Checklist:
             names = last | set(self.header.get("expected", []) if recent or not last else [])
             self.header.update(head_at=now, expected=sorted(names))
         self.header["synced_at"] = now
-        self.header.update({k: snap[k] for k in ("host", "repo", "pr", "url", "state", "head", "branch", "base", "decision",
-                                                 "conflict", "me")})
+        for k in ("repo", "pr"):  # whose list this is: the address it was named after, which a reading does not change
+            self.header.setdefault(k, snap[k])
+        self.header.update({k: snap[k] for k in ("host", "url", "state", "head", "branch", "base", "decision", "conflict", "me")})
         # the repository of the PR's branch: a fork's checkout finds this list by it. Kept when a read cannot tell
         self.header["head_repo"] = snap.get("head_repo") or self.header.get("head_repo", "")
         self.header["checks"] = {c["name"]: c["state"] for c in snap["checks"]}
@@ -260,14 +263,17 @@ def _write(path: Path, text: str) -> None:
 
 
 @contextmanager
-def edit(path: Path):
-    """The checklist under a file lock; saved on a clean exit, untouched on an exception."""
+def edit(path: Path, owner: dict | None = None):
+    """The checklist under a file lock; saved on a clean exit, untouched on an exception. A write that can be the
+    first one of a list gives the PR it is for as `owner`."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + ".lock", "a+b") as lock:
         base._lock(lock)
         try:
             cl = load(path)
+            if owner:
+                claim(cl, owner)
             yield cl
             _write(path, cl.render())
         finally:
@@ -328,17 +334,52 @@ def hold(path: Path, what: str, busy: str):
         _let_go(f, lock)
 
 
+def folder_for(cwd: Path) -> Path:
+    """The lists live in the main checkout, so they outlive a worktree."""
+    return state.hub_root(cwd) / state.DIR_NAME / "adversary"
+
+
+def belongs(header: dict, target: dict) -> bool:
+    """Whether the identity saved in `header`, as far as it has one, is the one of `target`, compared without case."""
+    server = header.get("server") or host.split_url(header.get("url") or "")[0]
+    saved = {"server": host.ALIASES.get(server, server), "repo": header.get("repo"), "pr": header.get("pr")}
+    return all(not v or key not in target or str(v).lower() == str(target[key]).lower() for key, v in saved.items())
+
+
+def claim(cl: Checklist, target: dict) -> None:
+    """Save whose list this is, from its first write; refused when it is another PR's."""
+    if not belongs(cl.header, target):
+        raise ValueError("this checklist was just made for another pull request: run the command again")
+    if "pr" not in cl.header:
+        cl.header.pop("consent", None)  # saved without saying for which PR
+    for key in ("server", "repo", "pr"):
+        cl.header.setdefault(key, target[key])
+
+
+def _may_be(path: Path, target: dict) -> bool:
+    try:
+        return belongs(load(path).header, target)
+    except (OSError, ValueError):
+        return True  # a damaged list: whoever reads it says so, and no new one takes its place
+
+
 def path_for(cwd: Path, target: dict) -> Path:
-    """Where the list of one PR lives: the main checkout, so it outlives a worktree."""
+    """Where the list of one PR lives. Two addresses can give one name: the PR that comes second gets it with a hash
+    of its address added."""
     if not target.get("pr"):
         raise ValueError("no PR number for the checklist")
     name = f"{target['server']}-{target['repo'].replace('/', '__')}-{target['pr']}"
-    folder = state.hub_root(cwd) / state.DIR_NAME / "adversary"
-    path = folder / (re.sub(r"[^\w.-]", "_", name).lower() + ".md")  # hosts take a repository's name in any case
+    name = re.sub(r"[^\w.-]", "_", name).lower()  # hosts take a repository's name in any case
+    address = f"{target['server']}\n{target['repo']}\n{target['pr']}".lower()
+    folder = folder_for(cwd)
+    path = folder / f"{name}.md"
+    hashed = folder / f"{name}-{hashlib.sha256(address.encode()).hexdigest()[:8]}.md"
+    if hashed.is_file():
+        return hashed
     if path.is_file():
-        return path
+        return path if _may_be(path, target) else hashed
     # one saved under the spelling of its URL stays in use; of several, the one last written
-    older = [p for p in folder.glob("*.md") if p.name.lower() == path.name]
+    older = [p for p in folder.glob("*.md") if p.name.lower() == path.name and _may_be(p, target)]
     return max(older, key=lambda p: p.stat().st_mtime) if older else path
 
 

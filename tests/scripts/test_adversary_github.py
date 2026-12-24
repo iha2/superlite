@@ -481,7 +481,7 @@ def test_one_thread_is_read_as_the_snapshot_reads_it():
 
 @pytest.mark.parametrize("error", [KeyError, IndexError, TypeError, AttributeError])
 @pytest.mark.parametrize("read", [lambda a, c: a.thread(9, c), lambda a, c: a.snapshot(9)], ids=["thread", "snapshot"])
-def test_an_answer_of_another_shape_is_a_host_error(monkeypatch, read, error):
+def test_a_read_that_fails_on_an_odd_answer_is_a_host_error(monkeypatch, read, error):
     fake, a = make()
     fake.add_thread("fix it")
     item = a.snapshot(9)["comments"][0]

@@ -1433,3 +1433,91 @@ def test_a_newer_reply_the_host_does_not_show_yet_is_not_posted_again(run, repo,
     assert run(*argv)[0] == 0
     run("sync")
     assert "already replied" in run(*argv)[1] and len(fake.replies) == 2
+
+
+# two addresses whose list names are the same
+ONE = "https://ghe.example/team-app/r/pull/9"
+TWO = "https://ghe.example-team/app/r/pull/9"
+
+
+def at(url, *argv, fake, stdin="", monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    return adversary.main([*argv, "--pr", url], adapter=fake)
+
+
+def test_two_pull_requests_of_the_same_list_name_share_nothing(repo, fake, monkeypatch, capsys):
+    for url, text in ((ONE, "first contract"), (TWO, "second contract")):
+        assert at(url, "contract", "--source", "-", fake=fake, stdin=text + "\n", monkeypatch=monkeypatch) == 0
+    one, two = (lst.path_for(repo, host.target(repo, url)) for url in (ONE, TWO))
+    assert one.name == "ghe.example-team-app__r-9.md" and two != one
+    capsys.readouterr()
+    for url, mine, other in ((ONE, "first", "second"), (TWO, "second", "first")):
+        assert at(url, "status", fake=fake, monkeypatch=monkeypatch) == 0
+        out = capsys.readouterr().out
+        assert f"{mine} contract" in out and f"{other} contract" not in out
+    with lst.edit(one) as cl:
+        cl.header["consent"] = True
+    assert at(TWO, "push", fake=fake, monkeypatch=monkeypatch) == 2 and "no consent" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("header", [{"url": "https://github.com/o/r/pull/9", "repo": "o/r", "pr": 9},
+                                    {"repo": "O/R", "pr": 9}, {}])
+def test_a_list_saved_before_is_still_found_by_todays_name(repo, header):
+    path = lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9})
+    with lst.edit(path) as cl:
+        cl.header.update(header)
+    assert lst.path_for(repo, {"server": "github.com", "repo": "O/r", "pr": 9}) == path
+
+
+def test_a_list_keeps_its_name_when_the_other_one_of_that_name_goes(repo):
+    targets = [host.target(repo, url) for url in (ONE, TWO)]
+    for target in targets:
+        with lst.edit(lst.path_for(repo, target), target) as cl:
+            assert cl.header["pr"] == 9
+    first, second = (lst.path_for(repo, t) for t in targets)
+    first.unlink()
+    assert lst.path_for(repo, targets[1]) == second
+
+
+def test_the_first_write_cannot_take_a_list_another_pull_request_just_made(repo):
+    one, two = (host.target(repo, url) for url in (ONE, TWO))
+    path = lst.path_for(repo, two)  # chosen before the other wrote
+    with lst.edit(path, one):
+        pass
+    with pytest.raises(ValueError, match="another pull request"), lst.edit(path, two):
+        pass
+
+
+def test_consent_saved_with_no_identity_is_asked_again(run, repo, fake):
+    with lst.edit(lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9})) as cl:
+        cl.header["consent"] = True  # as `push --consent` left it before
+    assert "no consent" in run("push")[1]
+    run("contract", "--source", "-", stdin="it works\n")
+    assert "no consent" in run("push")[1]
+
+
+def test_status_without_a_url_passes_over_another_servers_list(repo, fake, capsys):
+    saved(repo, "o/r", url="https://github.com/o/r/pull/9")
+    other = lst.path_for(repo, {"server": "github.com-x", "repo": "o/r", "pr": 9})
+    with lst.edit(other) as cl:
+        cl.header.update(repo="o/r", pr=9, branch="feat", state="open", url="https://github.com-x/o/r/pull/9")
+        cl.set_criteria(["of the other server"])
+    assert adversary.main(["status"]) == 0
+    assert "of o/r" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("old", ["Fixed in {short}. <!-- adversary -->",
+                                 "done <!-- adversary:fixed for=thread:1 fp={fp} sha={short} -->"],
+                         ids=["bare marker", "short sha"])
+def test_an_old_reply_found_and_then_deleted_is_posted_again(run, repo, fake, old):
+    fake.add()
+    run("show", "P1")
+    head = fake.head()
+    body = old.format(short=head[:7], fp=fake.snapshot(9)["comments"][0]["fp"])
+    messages = fake.threads["thread:1"]["messages"]
+    messages.append(host.message("me", body, "2026-01-02T00:00:00Z", me=True))
+    argv = ["reply", "P1", "--fixed", head, "--text", "done"]
+    assert "already replied" in run(*argv)[1] and fake.replies == []
+    assert messages.pop()["mark"]
+    code, out = run(*argv)
+    assert code == 0 and "already replied" not in out and len(fake.replies) == 1
