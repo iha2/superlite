@@ -524,3 +524,11 @@ def test_a_run_without_an_id_is_replaced_by_none():
     for run in runs:
         run["databaseId"] = None
     assert states(fake, a, runs) == ["fail"]
+
+
+def test_runs_without_an_id_that_look_alike_keep_the_worst_result():
+    fake, a = make()
+    runs = [check_run("test", "FAILURE"), check_run("test", "SUCCESS")]  # same link, same start
+    for run in runs:
+        run["databaseId"] = None
+    assert states(fake, a, runs) == ["fail"]

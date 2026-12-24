@@ -309,6 +309,6 @@ def _check(c: dict) -> tuple[tuple, str, dict]:
     # each new run, a rerun too, gets a higher id; start times tie, and a run cancelled before it began has none
     at = c.get("databaseId") or 0
     key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name)
-    if not at:  # nothing says which run replaces which: each shows, and the worst one wins
-        key += (c["detailsUrl"], c["startedAt"])
+    if not at:  # nothing says which run replaces which: one of each result is kept, and the worst one wins
+        key += (state,)
     return key, at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}
