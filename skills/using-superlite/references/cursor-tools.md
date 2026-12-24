@@ -11,6 +11,7 @@ Skills speak in Claude Code's tool names. On Cursor they resolve as follows. Tru
 | `AskUserQuestion` | Plain text in one message (up to 4 questions); Cursor has no AskUserQuestion tool |
 | Plan or todo list | Cursor todos / plan UI if present; else a markdown checklist |
 | Open a plan or spec for the user (`open_in_harness`) | `open_resource` on the workspace path; else path + five-line summary in chat |
+| Monitor (superlite:adversary's watch) | no wake-up: `watch --first --limit 540` in the foreground with the shell |
 
 ## When the plan is on Cursor
 

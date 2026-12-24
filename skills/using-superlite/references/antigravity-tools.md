@@ -11,6 +11,7 @@ Skills speak in Claude Code's tool names. On the Antigravity CLI (`agy`) they re
 | `AskUserQuestion` | ask in plain text, batching up to 4 questions in one message |
 | Plan or todo list | a **task artifact** (see [Task tracking](#task-tracking)). **Not** `manage_task`, which manages background processes. |
 | Open a plan or spec for the user (`open_in_harness`) | no open tool: path + five-line summary in chat |
+| Monitor (superlite:adversary's watch) | no wake-up: `watch --first --limit 540` in the foreground with the shell |
 
 ## Running superlite's agents
 
