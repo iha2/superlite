@@ -593,8 +593,26 @@ def test_a_reply_with_an_unusable_answer_may_have_arrived(out, unsure):
     assert isinstance(e.value, host.Unsure) is unsure
 
 
-@pytest.mark.parametrize("said", ["stream error: stream ID 1; INTERNAL_ERROR", "http2: server sent GOAWAY",
-                                  "Something went wrong while executing your query"])
-def test_a_connection_lost_midway_may_have_posted(said):
+@pytest.mark.parametrize("said", [
+    "stream error: stream ID 1; INTERNAL_ERROR", "http2: server sent GOAWAY", "write: broken pipe", "a text nobody knows", "",
+    "wsarecv: An existing connection was forcibly closed by the remote host.", "invalid character '<' looking for a value",
+    "GraphQL: Something went wrong while executing your query", "gh: Bad gateway (HTTP 502)"])
+def test_a_failure_that_proves_no_refusal_may_have_posted(said):
     with pytest.raises(host.Unsure):
         gh.GitHub("o/r", run=lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", said)).post(9, "hi")
+
+
+@pytest.mark.parametrize("said", [
+    "HTTP 401: Bad credentials", "gh: Not Found (HTTP 404)", "non-200 OK status code: 403 Forbidden", "GraphQL: was submitted too quickly",
+    "gh: Resource not accessible by integration", "To get started with GitHub CLI, please run:  gh auth login",
+    "error connecting to api.github.com", "tls: failed to verify certificate: x509: unknown authority",
+    "dial tcp: lookup api.github.com: no such host", "API rate limit exceeded for user"])
+def test_a_proven_refusal_can_be_tried_again_at_once(said):
+    with pytest.raises(host.HostError) as e:
+        gh.GitHub("o/r", run=lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", said)).post(9, "hi")
+    assert not isinstance(e.value, host.Unsure)
+
+
+def test_a_gh_killed_by_a_signal_may_have_posted():
+    with pytest.raises(host.Unsure):
+        gh.GitHub("o/r", run=lambda cmd, **_: subprocess.CompletedProcess(cmd, -9, "", "gh: Not Found (HTTP 404)")).post(9, "hi")

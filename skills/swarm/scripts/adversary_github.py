@@ -59,13 +59,16 @@ def _said(text: str) -> str:
     return TOKEN.sub("***", text.strip())[:300]
 
 
-LOST = re.compile(r"HTTP 5\d\d|status code: 5\d\d|\bEOF\b|connection reset|timeout|timed out|stream error|GOAWAY|"
-                  r"something went wrong", re.I)
+# only these prove that GitHub did not do it: a request that never got there, or an answer that says no
+NOT_SENT = re.compile(r"\bdial |error connecting to|no such host|x509|certificate|gh auth login", re.I)
+SAID_NO = re.compile(r"HTTP 4\d\d|status code: 4\d\d|^(?:gh|GraphQL): |could not resolve|rate limit", re.I | re.M)
+BROKE = re.compile(r"HTTP 5\d\d|status code: 5\d\d|something went wrong|timeout|timed out", re.I)
 
 
 def _failed(said: str, message: str) -> host.HostError:
-    """Unsure when GitHub may have done it before it failed. `dial`: it was never reached."""
-    return (host.Unsure if LOST.search(said) and "dial " not in said else host.HostError)(message)
+    """A plain HostError for a proven refusal, else Unsure: a wait for nothing costs less than a second post."""
+    refused = NOT_SENT.search(said) or SAID_NO.search(said) and not BROKE.search(said)
+    return (host.HostError if refused else host.Unsure)(message)
 
 
 def _gh(run, args: tuple, stdin: str | None = None, cwd: Path | None = None) -> str:
@@ -77,7 +80,8 @@ def _gh(run, args: tuple, stdin: str | None = None, cwd: Path | None = None) -> 
         raise kind(f"gh did not run: {type(e).__name__}") from None
     if r.returncode:
         said = r.stderr or r.stdout
-        raise _failed(said, f"gh {args[0]} {args[1]}: {_said(said)}")
+        proof = said if r.returncode > 0 else ""  # ended by a signal: what it said last proves nothing
+        raise _failed(proof, f"gh {args[0]} {args[1]}: {_said(said)}")
     return r.stdout
 
 
@@ -115,7 +119,7 @@ class GitHub:
                               stdin=json.dumps({"query": query, "variables": variables})))
         if out.get("errors"):
             said = str(out["errors"][0].get("message"))
-            raise _failed(said, "github: " + _said(said))
+            raise _failed(f"GraphQL: {said}", "github: " + _said(said))
         if not out.get("data"):
             raise host.Unsure("github: the answer held no data")
         return out["data"]
