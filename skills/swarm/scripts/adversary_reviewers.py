@@ -76,6 +76,9 @@ def _ask_one(adapter, asked: dict, name: str, trigger: str | None, snap: dict, n
     try:
         sent = _ask(adapter, name, trigger, snap["pr"])
     except host.HostError as e:
+        if trigger and isinstance(e, host.Unsure):  # a second trigger could start a second review
+            asked[name] = fresh
+            return True, False, f"asked {name} for a review of {head[:7]}, but cannot tell whether it arrived: {e}"
         return trigger is not None, False, f"could not ask {name}: {e}"
     if not sent:
         return False, True, None

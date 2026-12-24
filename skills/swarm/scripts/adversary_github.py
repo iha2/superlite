@@ -59,14 +59,20 @@ def _said(text: str) -> str:
     return TOKEN.sub("***", text.strip())[:300]
 
 
+LOST = re.compile(r"HTTP 5\d\d|status code: 5\d\d|\bEOF\b|connection reset|timeout|timed out", re.I)
+
+
 def _gh(run, args: tuple, stdin: str | None = None, cwd: Path | None = None) -> str:
     try:
         r = run(["gh", *args], input=stdin, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise host.HostError(f"gh did not run: {type(e).__name__}") from None
+        kind = host.Unsure if isinstance(e, subprocess.TimeoutExpired) else host.HostError
+        raise kind(f"gh did not run: {type(e).__name__}") from None
     if r.returncode:
-        raise host.HostError(f"gh {args[0]} {args[1]}: {_said(r.stderr or r.stdout)}")
+        said = r.stderr or r.stdout
+        kind = host.Unsure if LOST.search(said) and "dial " not in said else host.HostError  # dial: never connected
+        raise kind(f"gh {args[0]} {args[1]}: {_said(said)}")
     return r.stdout
 
 

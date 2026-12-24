@@ -13,10 +13,10 @@ NO_AI = "no AI reviewer is available on this PR; superlite's own audit covers it
 
 
 class Fake:
-    def __init__(self, name="github", copilot=True, seen=(), limits=(), fail=()):
+    def __init__(self, name="github", copilot=True, seen=(), limits=(), fail=(), unsure=()):
         self.name, self.copilot, self.seen = name, copilot, list(seen)
         self.limits, self.fail = list(limits), set(fail)
-        self.posts, self.asks = [], 0
+        self.posts, self.asks, self.unsure = [], 0, set(unsure)
 
     def ask_copilot(self, n):
         self.asks += 1
@@ -33,6 +33,8 @@ class Fake:
         if body in self.fail:
             raise host.HostError("denied")
         self.posts.append(body)
+        if body in self.unsure:
+            raise host.Unsure("no answer")
         return "url"
 
 
@@ -241,3 +243,23 @@ def test_an_inline_post_settles_only_the_commit_its_review_was_for(review_head, 
     header = {"asked": {"CodeRabbit": {"head": HEAD, "at": 1000.0, "answered": False}}}
     reviewers.settle(header, snap(comments=[comment]))
     assert header["asked"]["CodeRabbit"]["answered"] is answered
+
+
+def test_a_trigger_that_may_have_arrived_is_not_posted_again_for_that_head():
+    adapter, header = Fake(copilot=False, seen=["coderabbitai"], unsure={"@coderabbitai review"}), {}
+    lines = reviewers.request(adapter, header, snap(), 1000.0)
+    assert "asked CodeRabbit for a review of abc1234, but cannot tell whether it arrived: no answer" in lines
+    assert header["asked"]["CodeRabbit"] == {"head": HEAD, "at": 1000.0, "answered": False}
+    reviewers.request(adapter, header, snap(), 2000.0)
+    assert adapter.posts == ["@coderabbitai review"]
+    reviewers.request(adapter, header, snap(head="fff0000aaa"), 3000.0)
+    assert len(adapter.posts) == 2
+
+
+def test_a_refused_trigger_is_tried_again():
+    adapter, header = Fake(copilot=False, seen=["coderabbitai"], fail={"@coderabbitai review"}), {}
+    reviewers.request(adapter, header, snap(), 1000.0)
+    assert header["asked"] == {}
+    adapter.fail.clear()
+    reviewers.request(adapter, header, snap(), 2000.0)
+    assert adapter.posts == ["@coderabbitai review"]

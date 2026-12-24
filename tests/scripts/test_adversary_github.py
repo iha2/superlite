@@ -556,3 +556,23 @@ def test_a_reply_answered_without_a_comment_is_a_host_error(monkeypatch):
     monkeypatch.setattr(a, "graphql", lambda *_, **__: {"addPullRequestReviewThreadReply": {"comment": None}})
     with pytest.raises(host.HostError, match="shape"):
         a.reply(9, item, "done")
+
+
+@pytest.mark.parametrize("said, unsure", [
+    ("HTTP 502: Bad Gateway", True), ("unexpected EOF", True), ("read tcp 1.2.3.4: i/o timeout", True),
+    ("HTTP 403: Forbidden", False), ("dial tcp 1.2.3.4: i/o timeout", False), ("could not resolve to a PullRequest", False)])
+def test_a_failed_post_says_whether_it_may_have_arrived(said, unsure):
+    def run(cmd, **_):
+        return subprocess.CompletedProcess(cmd, 1, "", said)
+    with pytest.raises(host.HostError) as e:
+        gh.GitHub("o/r", run=run).post(9, "hi")
+    assert isinstance(e.value, host.Unsure) is unsure
+
+
+@pytest.mark.parametrize("error, unsure", [(subprocess.TimeoutExpired("gh", 60), True), (FileNotFoundError("gh"), False)])
+def test_a_gh_that_was_stopped_may_have_posted(error, unsure):
+    def run(*_, **__):
+        raise error
+    with pytest.raises(host.HostError) as e:
+        gh.GitHub("o/r", run=run).post(9, "hi")
+    assert isinstance(e.value, host.Unsure) is unsure

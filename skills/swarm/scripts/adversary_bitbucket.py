@@ -39,6 +39,10 @@ class _Refused(host.HostError):
         self.status = status
 
 
+class _Broke(_Refused, host.Unsure):
+    """A 5xx: the host may have taken the request before it failed."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -92,7 +96,9 @@ class Bitbucket:
         except urllib.error.HTTPError as e:
             raise self._refused(e, method, auth) from None
         except (OSError, http.client.HTTPException, ValueError) as e:
-            raise host.HostError(f"bitbucket did not answer: {type(e).__name__}") from None
+            # URLError: the request was not sent
+            kind = host.HostError if isinstance(e, urllib.error.URLError) else host.Unsure
+            raise kind(f"bitbucket did not answer: {type(e).__name__}") from None
 
     def _refused(self, e: urllib.error.HTTPError, method: str, auth: str) -> _Refused:
         try:
@@ -106,7 +112,7 @@ class Bitbucket:
         text = f"bitbucket {method} failed: {e.code} {self._scrub(raw, auth)}"
         if e.code in (401, 403):
             text += f" - check BITBUCKET_TOKEN and BITBUCKET_EMAIL, with scopes {SCOPES}"
-        return _Refused(e.code, text)
+        return (_Broke if e.code >= 500 else _Refused)(e.code, text)
 
     def _all(self, path: str) -> list:
         out: list = []
