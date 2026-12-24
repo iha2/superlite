@@ -673,3 +673,11 @@ def test_a_posted_report_never_hides_a_job_of_its_name(job, report, want):
     runs = in_suite(5, check_run("test", job), check_run("test", report))
     runs[1]["detailsUrl"] = "https://github.com/o/r/runs/1"
     assert states(fake, a, runs) == [want]
+
+
+def test_jobs_whose_run_is_not_named_show_as_the_worst():
+    fake, a = make()
+    unnamed = in_suite(None, check_run("test", "FAILURE"), check_run("test", "SUCCESS"))
+    assert states(fake, a, unnamed) == ["fail"]
+    assert states(fake, a, unnamed[:1] + in_suite(5, check_run("test", "SUCCESS"))) == ["fail"]
+    assert states(fake, a, unnamed[1:]) == ["pass"]

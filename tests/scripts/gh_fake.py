@@ -17,7 +17,7 @@ def check_run(name: str, conclusion: str = "SUCCESS", status: str = "COMPLETED",
     n = next(RUN_IDS)
     return {"__typename": "CheckRun", "databaseId": n, "name": name, "status": status, "conclusion": conclusion,
             "detailsUrl": f"https://github.com/o/r/actions/runs/{n}/job/{n}", "startedAt": at,
-            "checkSuite": {"workflowRun": {"event": event, "workflow": {"name": flow}}}}
+            "checkSuite": {"databaseId": n, "workflowRun": {"event": event, "workflow": {"name": flow}}}}
 
 
 def new_pr(**over) -> dict:

@@ -241,8 +241,8 @@ class GitHub:
     def _checks(self, n: int, head: str, gaps: list) -> list:
         def pick(pr):
             commit = pr["commits"]["nodes"][0]["commit"]
-            if commit["oid"] != head and "the PR moved while it was read" not in gaps:
-                gaps.append("the PR moved while it was read")
+            if commit["oid"] != head and host.MOVED not in gaps:
+                gaps.append(host.MOVED)
             return (commit["statusCheckRollup"] or {}).get("contexts")
         found = [_check(c) for c in self._all(CHECKS, n, pick)]
         newest: dict = {}
@@ -330,7 +330,7 @@ def _check(c: dict) -> tuple:
     at = c.get("databaseId") or 0
     job = bool(ran and JOB.search(c["detailsUrl"] or ""))
     key = ((suite.get("app") or {}).get("slug"), workflow.get("id"), ran.get("event"), name, job)
-    if not at:  # nothing says which run replaces which: one of each result is kept, and the worst one wins
-        key += (state,)
+    if not at or job and not suite.get("databaseId"):
+        key += (state,)  # nothing says which run replaces which: one of each result is kept, and the worst one wins
     place = (not job or c["conclusion"] != "SKIPPED", at)  # a run that skips the job says nothing about its last result
     return key, place, (suite.get("databaseId") if job else None) or at, {"name": name, "state": state, "url": c["detailsUrl"] or ""}

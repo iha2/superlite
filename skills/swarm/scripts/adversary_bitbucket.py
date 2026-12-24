@@ -175,7 +175,7 @@ class Bitbucket:
         checks = _checks(self._all(self._pulls(f"/{n}/statuses?pagelen=100")), head)
         again = self._call("GET", self._pulls(f"/{n}")).get("source") or {}
         if ((again.get("commit") or {}).get("hash") or "") != short:
-            gaps.append("the PR moved while it was read")
+            gaps.append(host.MOVED)
         voted = [p for p in pr.get("participants") or [] if p.get("state") in ("approved", "changes_requested")]
         states = {p["state"] for p in voted}
         decision = next((s for s in ("changes_requested", "approved") if s in states), "none")

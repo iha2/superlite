@@ -304,6 +304,8 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
         raise Refused(f"{item['id']} is no longer on the PR")
     _need_whole(item, comment)
     wanted = "fixed" if args.fixed else "answered"
+    if args.fixed and host.MOVED in snap["gaps"]:  # the fix may be on the head that was replaced
+        raise Refused(f"{host.MOVED}: run it again")
     sha = _commit_in_pr(pr.cwd, args.fixed, snap, pr.target["server"]) if args.fixed else ""
     # only a retried resolve posts nothing and so needs no second read
     posted = _already_posted(item, comment, wanted, sha)

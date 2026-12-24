@@ -1939,3 +1939,17 @@ def test_the_consent_in_the_list_of_another_pr_does_not_count(run, repo, fake, m
     monkeypatch.setattr(lst, "path_for", lambda cwd, target: path)
     code, out = run("push")
     assert code == 2 and "no consent" in out and fake.head() == before
+
+
+@pytest.mark.parametrize("how, code", [(("--fixed", "HEAD"), 2), (("--answered",), 0)])
+def test_a_fix_is_not_checked_against_a_pr_that_moved_during_the_read(run, repo, fake, monkeypatch, how, code):
+    """The commit may just have been force-pushed away; an answer does not depend on it."""
+    fake.add()
+    run("sync")
+    run("show", "P1")
+    real, how = fake.snapshot, [fake.head() if a == "HEAD" else a for a in how]
+    monkeypatch.setattr(fake, "snapshot", lambda n: {**real(n), "gaps": ["the PR moved while it was read"]})
+    got, out = run("reply", "P1", *how, "--text", "done")
+    assert got == code and bool(fake.replies) == (code == 0) and (code == 0 or "moved" in out and "again" in out)
+    monkeypatch.setattr(fake, "snapshot", real)
+    assert run("reply", "P1", *how, "--text", "done")[0] == 0 and len(fake.replies) == 1
