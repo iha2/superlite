@@ -192,17 +192,28 @@ def _unsupported(path: Path) -> str:
     """The first frontmatter construct this guard cannot read for sure, "" when none: a top-level line that is not
     a plain `key: value` (an escaped key, say), or a tools/disallowedTools value that is an unfinished `[` list, a
     block scalar, an anchor or an alias. The guard refuses those rather than guess."""
-    for ln in _frontmatter(path):
+    fm = _frontmatter(path)
+    for i, ln in enumerate(fm):
         if not ln.strip() or ln[0].isspace() or ln.lstrip().startswith(("#", "- ")):
             continue
         kv = _key_line(ln)
         if not kv:
             return ln.strip()[:60]
         key, val = kv[0], _uncomment(kv[1]).strip()
-        if key in ("tools", "disallowedTools") and (
-                (val.startswith("[") and not val.endswith("]")) or val[:1] in ("|", ">", "&", "*", "{")):
+        if key in ("tools", "disallowedTools") and _odd_tools_value(val, fm[i + 1:]):
             return f"{key}: {val}"[:60]
     return ""
+
+
+def _odd_tools_value(val: str, rest: list[str]) -> bool:
+    """A tools value read from its first line alone would be wrong: an unfinished `[` list or quote, a block
+    scalar, anchor, alias or mapping, or an inline value continued on an indented next line."""
+    if (val.startswith("[") and not val.endswith("]")) or val[:1] in ("|", ">", "&", "*", "{"):
+        return True
+    if val[:1] in ("'", '"') and (len(val) < 2 or val[-1] != val[0]):
+        return True
+    nxt = next((r for r in rest if r.strip()), "")
+    return bool(val) and nxt[:1].isspace() and not nxt.lstrip().startswith("#")
 
 
 def _uncomment(text: str) -> str:

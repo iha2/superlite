@@ -781,3 +781,15 @@ def test_escaped_key_refused_for_every_role(tmp_path):
 def test_plain_definitions_still_pass(tmp_path):
     _def(tmp_path, "---\nname: a\ndescription: |\n  multi\n  line\ntools:\n  - Read\n  - Edit\n  - Write\n  - Bash\n---\nbody\n")
     agent_tools.check("review", "myplug:a", tmp_path)
+
+
+@pytest.mark.parametrize("tools", ["tools: Read,\n  Write\n", 'tools: "Read,\n  Write"\n', "tools: 'Read\n"])
+def test_multiline_or_unfinished_tools_value_refused(tmp_path, tools):
+    _def(tmp_path, f"---\nname: a\ndescription: x\n{tools}---\n")
+    with pytest.raises(roles.RolesError, match="cannot read"):
+        agent_tools.check("final_review", "myplug:a", tmp_path)
+
+
+def test_one_line_quoted_tools_value_still_passes(tmp_path):
+    _def(tmp_path, '---\nname: a\ndescription: x\ntools: "Read, Grep, Glob"\n---\n')
+    agent_tools.check("final_review", "myplug:a", tmp_path)
