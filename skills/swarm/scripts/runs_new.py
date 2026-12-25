@@ -3,21 +3,28 @@
 Keys: Tab / Shift-Tab switch field, Enter sends, Esc goes back, Ctrl-J (a newline key) breaks a line in the request,
 and on the approver field ←/→/space/y/a pick "you" or "the AI".
 """
+import inspect
 import os
+import queue
 import sys
+import threading
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import cloud_client  # noqa: E402
+import factory_api  # noqa: E402
 import line_editor  # noqa: E402
 import runs_render  # noqa: E402
+from terminal_text import clean  # noqa: E402
 
 FIELDS = ("repo", "request", "approver")
 EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f", "home": b"\x1b[H", "end": b"\x1b[F"}
 LABEL = "repo: "
 HINTS = [("⏎", "send"), ("^J", "newline"), ("Tab", "next field"), ("esc", "back")]
 SENDING = "sending…"
+SEND_ERRORS = (*cloud_client.PROVIDER_ERRORS, factory_api.FactoryError)
 
 
 class Form:
@@ -145,3 +152,117 @@ class Form:
             out += rws
             at = end + 1
         return out, crow, ccol
+
+
+class NewRunMixin:
+    """The App's new-run state and keys: the form, the send thread and its result queue."""
+
+    def _new_init(self):
+        self.origin = lambda root: ""  # the repo to prefill (the runtime sets origin_repo)
+        self.orch_default = lambda: "ai"  # who approves by default
+        self.superlite_ok = lambda: True  # False: superlite is not enabled for the factory
+        self.wake = lambda: None  # called from the send thread so the runtime repaints at once
+        self.spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()
+        self.form, self._sending, self._sent = None, False, queue.Queue()
+
+    def _new_screen(self, cols, rows, o):
+        return self.form.screen(cols, rows, o, getattr(self.p, "name", ""), SENDING if self._sending else "")[0]
+
+    def _new_cursor(self):
+        if self._sending:
+            return None
+        cols, rows = self.size()
+        return self.form.screen(cols, rows, self._opts(self.clock()))[1]
+
+    def _open_new(self):
+        if "send" not in getattr(self.p, "caps", ()):
+            self._set_toast(f"{getattr(self.p, 'name', 'this factory')} cannot start runs from here")
+            return
+        if self.form is None:  # a form left by Esc while sending, or after a failure, is kept
+            self.form = Form(self.origin(self.root) or "", self.orch_default())
+        self.view = "new"
+
+    def _k_new(self, k, now):
+        f = self.form
+        if self._sending:  # one send at a time: Enter again does nothing, the form stays as it is
+            if k == "esc":
+                self.view = "list"
+            return
+        res = f.key(k)
+        if res == "cancel":
+            self.form, self.view = None, "list"
+        elif res == "submit":
+            self._submit_new()
+
+    def _submit_new(self):
+        f = self.form
+        why = f.problem()
+        if why:
+            f.error = "✗ " + why
+            return
+        name = getattr(self.p, "name", "")
+        if not self.superlite_ok():
+            f.error = f"✗ superlite is off for {name}: run /superlite:factory use {name} --superlite"
+            return
+        repo, request, orch = f.values()
+        self._sending = True
+        self.spawn(lambda: self._send_job(repo, request, orch))
+
+    def _send_job(self, repo, request, orch):
+        """The send thread: never touches the app, only posts its result to the queue."""
+        notes = []
+        try:
+            p = self.p
+            text = factory_api.superlite_prompt(request, orch)
+            extra = {"orchestrator": orch} if getattr(p, "name", "") == "superlite-cloud" and orch == "human" else {}
+            try:
+                takes_notice = "notice" in inspect.signature(p.send).parameters
+            except (TypeError, ValueError):
+                takes_notice = False
+            if takes_notice:
+                extra["notice"] = notes.append  # stderr would tear the screen
+            run = p.send(text, repo=repo, superlite=True, **extra)
+            try:
+                runs = list(p.visible_runs())
+            except PROVIDER_ERRORS:  # the run was sent; the list catches up on its own
+                runs = []
+            self._sent.put(("ok", run if isinstance(run, dict) else {}, runs, notes))
+        except SEND_ERRORS as e:  # a failure is shown and the form is kept
+            self._sent.put(("err", str(e) or e.__class__.__name__))
+        self.wake()
+
+    def poll_send(self):
+        """Apply a finished send (called from the runtime tick and every key, under its lock)."""
+        try:
+            res = self._sent.get_nowait()
+        except queue.Empty:
+            return
+        self._sending = False
+        f = self.form
+        if res[0] == "err":
+            if f is not None:
+                f.error = "✗ " + clean(res[1])
+            return
+        _, run, runs, notes = res
+        self.form = None
+        now = self.clock()
+        name = run.get("name") or run.get("id") or ""
+        ref = None
+        for r in runs:
+            if r.get("ref") and (r.get("name") == name or r["ref"].split("/")[-1] == name or r["ref"] == run.get("id")):
+                ref = r["ref"]
+        for r in runs:
+            if r.get("ref"):
+                self.model.apply(r, now)
+        if ref is None and name:
+            ref = f"{run['owner']}/{name}" if run.get("owner") else name
+            self.model.apply({"ref": ref, "name": name, "status": run.get("status") or "queued",
+                              "title": run.get("title") or "", "doing": "", "step": None, "waiting_on": None,
+                              "url": run.get("url") or "", "updated": now, "access": "owner", "owner_handle": "",
+                              "started_by": "", "given": False, "shared": False}, now)
+        if ref is not None:
+            self.model.filters.update(live=False, needs_you=False, status="all")  # the new run must show
+            self.model._sel = ref
+        if self.view == "new":
+            self.view = "list"
+        self._set_toast("✔ sent " + (name or "run") + (" · " + clean(notes[0]) if notes else ""))

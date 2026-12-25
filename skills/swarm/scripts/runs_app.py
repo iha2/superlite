@@ -12,12 +12,9 @@ end back to following the newest lines. A question wait with structured question
 the keys except pgup/pgdn/home/end/f1 (and [ ] ? p while choosing); esc drops to the plain box for that wait. Plan: enter read, d download all, esc back.
 """
 import json
-import inspect
 import os
-import queue
 import shutil
 import sys
-import threading
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +29,8 @@ import plan_view  # noqa: E402
 import question_picker  # noqa: E402
 import run_previews  # noqa: E402
 import run_detail  # noqa: E402
-import runs_new  # noqa: E402
+from runs_box import BoxMixin  # noqa: E402
+from runs_new import NewRunMixin  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
 import state  # noqa: E402
@@ -49,19 +47,13 @@ READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), (
               ("esc/←", "back")]
 EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f"}
 SCROLL_KEYS = ("pgup", "pgdn", "home", "end")
-PICKER_FOOT = "esc  type instead"
 
 
-class App:
+class App(NewRunMixin, BoxMixin):
     def __init__(self, provider, root, clock, size):
         self.p, self.root, self.clock, self.size = provider, Path(root), clock, size
         self.color, self.ascii = False, bool(os.environ.get("SUPERLITE_ASCII"))
-        self.origin = lambda root: ""  # the repo to prefill (the runtime sets origin_repo)
-        self.orch_default = lambda: "ai"  # who approves by default
-        self.superlite_ok = lambda: True  # False: superlite is not enabled for the factory
-        self.wake = lambda: None  # called from the send thread so the runtime repaints at once
-        self.spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()
-        self.form, self._sending, self._sent = None, False, queue.Queue()
+        self._new_init()
         self.which, self.conn, self.model = shutil.which, "live", runs_model.RunsModel(clock())
         self.verbose = False  # the run feed's tool view, kept across runs
         self._asked_innomd = self._confirm = False
@@ -225,105 +217,6 @@ class App:
             self._back, self.view = "list", "help"
         elif k == "q":
             return "quit"
-
-    # -- new run ------------------------------------------------------
-    def _open_new(self):
-        if "send" not in getattr(self.p, "caps", ()):
-            self._set_toast(f"{getattr(self.p, 'name', 'this factory')} cannot start runs from here")
-            return
-        if self.form is None:  # a form left by Esc while sending, or after a failure, is kept
-            try:
-                repo = self.origin(self.root) or ""
-            except Exception:  # noqa: BLE001 - a prefill must never stop the form
-                repo = ""
-            self.form = runs_new.Form(repo, self.orch_default())
-        self.view = "new"
-
-    def _k_new(self, k, now):
-        f = self.form
-        if self._sending:  # one send at a time: Enter again does nothing, the form stays as it is
-            if k == "esc":
-                self.view = "list"
-            return
-        res = f.key(k)
-        if res == "cancel":
-            self.form, self.view = None, "list"
-        elif res == "submit":
-            self._submit_new()
-
-    def _submit_new(self):
-        f = self.form
-        why = f.problem()
-        if why:
-            f.error = "✗ " + why
-            return
-        name = getattr(self.p, "name", "")
-        if not self.superlite_ok():
-            f.error = f"✗ superlite is off for {name}: run /superlite:factory use {name} --superlite"
-            return
-        repo, request, orch = f.values()
-        self._sending = True
-        self.spawn(lambda: self._send_job(repo, request, orch))
-
-    def _send_job(self, repo, request, orch):
-        """The send thread: never touches the app, only posts its result to the queue."""
-        notes = []
-        try:
-            import factory_api
-            p = self.p
-            text = factory_api.superlite_prompt(request, orch)
-            extra = {"orchestrator": orch} if getattr(p, "name", "") == "superlite-cloud" and orch == "human" else {}
-            try:
-                takes_notice = "notice" in inspect.signature(p.send).parameters
-            except (TypeError, ValueError):
-                takes_notice = False
-            if takes_notice:
-                extra["notice"] = notes.append  # stderr would tear the screen
-            run = p.send(text, repo=repo, superlite=True, **extra)
-            try:
-                runs = list(p.visible_runs())
-            except Exception:  # noqa: BLE001 - the run was sent; the list catches up on its own
-                runs = []
-            self._sent.put(("ok", run if isinstance(run, dict) else {}, runs, notes))
-        except Exception as e:  # noqa: BLE001 - any failure is shown, the form is kept
-            self._sent.put(("err", str(e) or e.__class__.__name__))
-        self.wake()
-
-    def poll_send(self):
-        """Apply a finished send (called from the runtime tick and every key, under its lock)."""
-        try:
-            res = self._sent.get_nowait()
-        except queue.Empty:
-            return
-        self._sending = False
-        f = self.form
-        if res[0] == "err":
-            if f is not None:
-                f.error = "✗ " + clean(res[1])
-            return
-        _, run, runs, notes = res
-        self.form = None
-        now = self.clock()
-        name = run.get("name") or run.get("id") or ""
-        ref = None
-        for r in runs:
-            if r.get("ref") and (r.get("name") == name or r["ref"].split("/")[-1] == name or r["ref"] == run.get("id")):
-                ref = r["ref"]
-        for r in runs:
-            if r.get("ref"):
-                self.model.apply(r, now)
-        if ref is None and name:
-            ref = f"{run['owner']}/{name}" if run.get("owner") else name
-            self.model.apply({"ref": ref, "name": name, "status": run.get("status") or "queued",
-                              "title": run.get("title") or "", "doing": "", "step": None, "waiting_on": None,
-                              "url": run.get("url") or "", "updated": now, "access": "owner", "owner_handle": "",
-                              "started_by": "", "given": False, "shared": False}, now)
-        if ref is not None:
-            self.model.filters.update(live=False, needs_you=False, status="all")  # the new run must show
-            self.model._sel = ref
-        if self.view == "new":
-            self.view = "list"
-        self._set_toast("✔ sent " + (name or "run") + (" · " + clean(notes[0]) if notes else ""))
 
     def _preview_list(self):
         run = self.model.selected()
@@ -609,8 +502,7 @@ class App:
         if v == "list":
             return runs_render.list_screen(self.model, now, cols, rows, o)
         if v == "new":
-            return self.form.screen(cols, rows, o, getattr(self.p, "name", ""),
-                                    runs_new.SENDING if self._sending else "")[0]
+            return self._new_screen(cols, rows, o)
         toast = o.get("toast", "")
         rule = "─" * cols
         if v == "detail":
@@ -649,17 +541,6 @@ class App:
         out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
-    def _feed_rule(self, cols, feed, o):
-        """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""
-        if self._feed_top is None:
-            return "─" * cols
-        new = self._new_rows(feed)
-        tag = f"↓ {new} new · End to follow" if new else "↑ scrolled · End to follow"
-        if o.get("ascii"):
-            tag = runs_render._ascii(tag)
-        tag = runs_render._paint(tag, "1;33", o)
-        return runs_render.clip("─ " + tag + " " + "─" * cols, cols)
-
     def _input_box(self, d, cols, now, o):
         """The bordered input box rows and the cursor (row in box, cell col), None when there is none."""
         mode = d.mode()
@@ -687,31 +568,10 @@ class App:
             text, code = {"reopen": "⏎ send · ← back", "ended": "← back"}.get(mode, BOX_FOOT), "2"
         return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
 
-    def _picker_box(self, cols, w, now, o):
-        """The picker in the box, its rows windowed around the focus so the frame keeps a feed row."""
-        pk = self.picker
-        rows, cur = pk.rows(w, o)
-        cap = max(self.size()[1] - 6, 1)
-        start = 0
-        if len(rows) > cap:
-            start = min(max(pk.focus - cap // 2, 0), len(rows) - cap)
-            rows = rows[start:start + cap]
-        if cur is not None:
-            cur = (cur[0] - start, cur[1]) if 0 <= cur[0] - start < len(rows) else None
-        text, until = self._flash
-        if text and now < until:
-            foot, code = text, ("31" if text[0] in "✗⚿" else "32")
-        else:
-            foot, code = PICKER_FOOT, "2"
-        return runs_render.input_box(cols, o, pk.title(), rows, foot, tone="1;33", foot_code=code), cur
-
     def cursor(self):
         """Where the real cursor sits (1-based row, col), or None to hide it."""
         if self.view == "new":
-            if self._sending:
-                return None
-            cols, rows = self.size()
-            return self.form.screen(cols, rows, self._opts(self.clock()))[1]
+            return self._new_cursor()
         if self.view != "detail" or self._confirm or self.detail is None or self.detail.mode() == "ended":
             return None
         cols, rows = self.size()
