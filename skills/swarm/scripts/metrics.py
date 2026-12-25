@@ -55,6 +55,19 @@ def family(model) -> str | None:
     return next((f for f in FAMILIES if f in m), None)
 
 
+def type_family(agent_type) -> str | None:
+    """The model family an agent type runs on when the transcript names none: its role slot's resolved model
+    (a configured or custom agent), else a family in its name."""
+    try:
+        import roles
+        slot = roles.slot_for_type(str(agent_type or ""), Path.cwd())
+        if slot:
+            return family(roles.resolve(slot, Path.cwd())["model"]) or family(agent_type)
+    except (ImportError, ValueError, OSError):  # RolesError is a ValueError
+        pass
+    return family(agent_type)
+
+
 def load_prices(path=None) -> dict:  # O(file)
     cfg = json.loads(Path(path or CONFIG_DIR / "models.json").read_text(encoding="utf-8"))
     if path is None:  # an explicit file wins over superlite.json
@@ -311,7 +324,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
 def agents_cost(sl_dir, prices=None) -> float:  # O(M + B)
     """Cost of every agent segment in metrics.jsonl, including ones not mapped to a plan task."""
     prices = prices or load_prices()
-    return sum(cost_of(s["tok"], prices.get(family(s["model"]) or family(a["type"]) or "sonnet") or prices["sonnet"])
+    return sum(cost_of(s["tok"], prices.get(family(s["model"]) or type_family(a["type"]) or "sonnet") or prices["sonnet"])
                for a in agent_records(Path(sl_dir)) for s in a["segments"])
 
 
@@ -356,7 +369,7 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         for i, s in enumerate(segs):
             if not s["tid"]:
                 continue
-            fam = family(s["model"]) or family(a["model"]) or family(a["type"]) or "sonnet"
+            fam = family(s["model"]) or family(a["model"]) or type_family(a["type"]) or "sonnet"
             # the transcript's own first and last message times; the hook times (launch can be logged after the
             # agent started, even after its stop) only when the transcript has none
             st = s["first"] if s["first"] is not None else (a["start_ms"] or 0) / 1000.0

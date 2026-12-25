@@ -55,6 +55,7 @@ _ALIASES = {"orchestrator": "orchestrate"}
 for _s, _v in DEFAULTS.items():
     if _v["agent"] != "main":
         _ALIASES[_v["agent"].split(":")[-1]] = _s
+        _ALIASES[_v["agent"]] = _s
 
 # harness -> (model, effort levels or None, agent types, nested subagents)
 _CAPS = {
@@ -200,7 +201,7 @@ def _check_orchestrate(vals: dict, src: dict) -> None:
         return
     bad = [f for f in ("model", "effort") if src[f] != "default"]
     if bad:
-        raise RolesError(f"agent_roles: orchestrate.{bad[0]} = {vals[bad[0]]!r} with agent main: "
+        raise RolesError(f"agent_roles: {src[bad[0]]} config orchestrate.{bad[0]} = {vals[bad[0]]!r} with agent main: "
                          "the main session uses your session model and effort. "
                          "Set orchestrate.agent to a subagent type or unset it")
 
@@ -245,7 +246,10 @@ def resolve(slot: str, cwd: Path, harness: str = "claude-code", *, _lays=None) -
     vals, src = _merge(slot, cwd, _lays)
     if vals["agent"] not in (DEFAULTS[slot]["agent"], "main"):
         import agent_tools  # lazy: agent_tools imports roles
-        agent_tools.check(slot, vals["agent"], cwd)
+        try:
+            agent_tools.check(slot, vals["agent"], cwd)
+        except RolesError as e:
+            raise RolesError(f"{e} [{slot}.agent set in the {src['agent']} config]") from None
     return {"slot": slot, **vals, "sources": src, "warnings": _warnings(slot, vals, src, harness)}
 
 
@@ -264,21 +268,23 @@ def layers_replacing(cwd: Path, origin: str, agents: dict) -> list[tuple[str, Pa
     return [(k, p, agents if k == origin else d) for k, p, d in layers(cwd, _skip=origin)]
 
 
+def _names(agent: str) -> list[str]:
+    short = Path(agent).stem if agent.endswith(".md") else agent.split(":")[-1]
+    return [agent] if short == agent else [agent, short]
+
+
 def _types(cwd: Path) -> dict[str, str]:
-    """{agent type and short name: slot}; configured agents beat the defaults, earlier slots beat later ones."""
+    """{agent type and short name: slot}. Each slot's resolved agent maps to it; when several slots resolve to
+    the same agent the later slot wins (fix.tier3 over fix.tier1), so a shared fixer is never ranked low.
+    Default agents no slot resolves to any more still map to their default slot."""
     out: dict[str, str] = {}
-    for configured in (True, False):
-        for s in SLOTS:
-            vals, src = _merge(s, cwd) if configured else (DEFAULTS[s], None)
-            agent = vals["agent"]
-            if agent == "main" or (configured and src["agent"] == "default"):
-                continue  # the configured pass maps only explicitly assigned agents
-            names = [agent]
-            short = (Path(agent).stem if agent.endswith(".md") else agent.split(":")[-1])
-            if short != agent:
-                names.append(short)
-            for n in names:
-                out.setdefault(n, s)
+    for s in SLOTS:
+        agent = _merge(s, cwd)[0]["agent"]
+        for n in ([] if agent == "main" else _names(agent)):
+            out[n] = s
+    for s in SLOTS:
+        for n in ([] if DEFAULTS[s]["agent"] == "main" else _names(DEFAULTS[s]["agent"])):
+            out.setdefault(n, s)
     return out
 
 

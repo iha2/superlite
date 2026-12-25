@@ -168,7 +168,19 @@ def agent_tier(agent: dict, cfg: dict) -> str:  # O(tiers)
     for name, t in cfg.get("tiers", {}).items():
         if kind and (kind == t.get("agent") or kind == name):
             return name
-    return cfg.get("default_tier", "sonnet")
+    return _slot_tier(kind) or cfg.get("default_tier", "sonnet")
+
+
+def _slot_tier(kind: str) -> str | None:
+    """The routing tier of a configured implement agent type, via its role slot; None when it has none."""
+    if not kind:
+        return None
+    import roles
+    try:
+        slot = roles.slot_for_type(kind, Path.cwd())
+    except roles.RolesError:
+        return None
+    return {"implement.mechanical": "haiku", "implement.standard": "sonnet"}.get(slot or "")
 
 
 def miss(argv) -> int:
@@ -184,7 +196,12 @@ def miss(argv) -> int:
     log.parent.mkdir(parents=True, exist_ok=True)
     nt.add_incidents(str(log), [("-", 0, f"kind-miss {a.task}: {a.reason}", "assumption", "coordinator", "")])
     d = load_cfg().get("default_tier", "sonnet")
-    print(f"{a.task} kind-miss -> fixer-sonnet note={log.parent.name}/fixes/F-{a.task}-1.md tier={d} (never retried on haiku)")
+    import roles
+    try:
+        fixer = roles.resolve("fix.tier1", Path.cwd())["agent"].rsplit(":", 1)[-1]
+    except roles.RolesError:
+        fixer = "fixer-sonnet"
+    print(f"{a.task} kind-miss -> {fixer} note={log.parent.name}/fixes/F-{a.task}-1.md tier={d} (never retried on haiku)")
     return 0
 
 

@@ -160,3 +160,57 @@ def test_wave0_line_unchanged_without_settings(tmp_path):
     line = wave0.agent_line(tmp_path / "b.md", "T0")
     assert line.startswith('Agent(subagent_type="superlite:implementer-haiku", description="T0 Wave 0 skeleton"')
     assert "Role instructions" not in line and "model=" not in line
+
+
+def test_full_default_agent_name_is_a_slot_alias():
+    assert roles.normalise_slot("superlite:fixer-opus") == "fix.tier3"
+    assert roles.normalise_slot("fixer-opus") == "fix.tier3"
+
+
+def test_tools_guard_error_names_the_origin(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "rev", "Read, Grep")
+    _project(tmp_path, {"review": {"agent": "myplug:rev"}})
+    with pytest.raises(roles.RolesError, match=r"review\.agent set in the project config"):
+        roles.resolve("review", tmp_path)
+
+
+def test_orchestrate_main_error_names_the_origin(tmp_path):
+    _project(tmp_path, {"orchestrate": {"model": "opus"}})
+    with pytest.raises(roles.RolesError, match=r"project config orchestrate\.model"):
+        roles.resolve("orchestrate", tmp_path)
+
+
+def test_shared_fixer_ranks_by_highest_slot(tmp_path):
+    _project(tmp_path, {"fix.tier1": {"agent": "superlite:fixer-opus"}})
+    assert roles.slot_for_type("superlite:fixer-opus", tmp_path) == "fix.tier3"
+
+
+def test_unknown_harness_rejected(capsys):
+    assert agent_roles.main(["status", "--harness", "gemnii"]) == 2
+    assert "unknown harness" in capsys.readouterr().err
+
+
+def test_kind_miss_names_the_configured_fixer(tmp_path, capsys):
+    import routing
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "fix", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier1": {"agent": "myplug:fix"}})
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# p\n", encoding="utf-8")
+    assert routing.miss(["--task", "T3", "--plan", str(plan)]) == 0
+    assert "kind-miss -> fix note=" in capsys.readouterr().out
+
+
+def test_custom_implementer_pool_agent_gets_its_tier(tmp_path):
+    import routing
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "mech", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"implement.mechanical": {"agent": "myplug:mech"}})
+    assert routing.agent_tier({"agent": "myplug:mech"}, routing.load_cfg()) == "haiku"
+
+
+def test_cost_family_of_custom_type_uses_slot_model(tmp_path):
+    import metrics
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "deep", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
+    assert metrics.type_family("myplug:deep") == "opus"
+    assert metrics.type_family("superlite:implementer-haiku") == "haiku"

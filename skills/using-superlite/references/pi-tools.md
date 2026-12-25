@@ -31,7 +31,7 @@ The default agents above stay the defaults; each slot can be overridden globally
 | Field | Applies on Pi? |
 |---|---|
 | model | yes |
-| effort | yes |
+| effort | low, medium, high; xhigh and max map to high (warned) |
 | agent | yes: path to an agent `.md` |
 | instructions | yes: always pasted at the end of the brief |
 | orchestrate | no: falls back to the main session |

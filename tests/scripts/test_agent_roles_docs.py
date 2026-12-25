@@ -50,3 +50,29 @@ def test_defaults_not_always_passed():
     t = (ROOT / "skills/swarm/SKILL.md").read_text(encoding="utf-8")
     assert re.search(r"non-default", t)
     assert re.search(r"xhigh and max map to high", (ROOT / "docs/agent-roles.md").read_text(encoding="utf-8"))
+
+
+def test_effort_rows_match_harness_caps():
+    """Each harness reference's effort row agrees with roles._CAPS: no effort, all levels, or only low-high."""
+    import sys
+    sys.path.insert(0, str(ROOT / "skills" / "swarm" / "scripts"))
+    import roles
+    refs = ROOT / "skills" / "using-superlite" / "references"
+    for name, harness in (("claude-code", "claude-code"), ("codex", "codex"), ("cursor", "cursor"), ("pi", "pi"),
+                          ("gemini", "gemini"), ("hermes", "hermes"), ("muse", "muse"), ("antigravity", "antigravity")):
+        row = re.search(r"^\| effort \| (.*) \|$", (refs / f"{name}-tools.md").read_text(encoding="utf-8"), re.M)
+        assert row, name
+        levels = roles._CAPS.get(harness, (False, (), False, False))[1]
+        if not levels:
+            assert row.group(1).startswith("no"), (name, row.group(1))
+        elif tuple(levels) == roles.EFFORTS:
+            assert row.group(1) == "yes", (name, row.group(1))
+        else:
+            assert re.search(r"low, medium, high", row.group(1)) and row.group(1) != "yes", (name, row.group(1))
+
+
+def test_swarm_names_resolved_review_agents():
+    t = (ROOT / "skills" / "swarm" / "SKILL.md").read_text(encoding="utf-8")
+    assert not re.search(r"Start `superlite:final-reviewer`", t)
+    assert not re.search(r"Matching tasks get `superlite:package-reviewer`", t)
+    assert re.search(r"agent_roles resolve final_review", t) and re.search(r"agent_roles resolve review", t)
