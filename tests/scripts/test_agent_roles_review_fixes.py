@@ -623,3 +623,16 @@ def test_final_reviewer_with_hooks_refused(tmp_path):
                              encoding="utf-8")
     with pytest.raises(roles.RolesError, match="hooks"):
         agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_unrelated_broken_agent_file_does_not_break_dispatch(tmp_path):
+    d = tmp_path / "cfg" / "agents"
+    d.mkdir(parents=True)
+    (d / "old.md").symlink_to(tmp_path / "gone.md")  # dangling
+    proj = tmp_path / ".claude" / "agents"
+    proj.mkdir(parents=True)
+    (proj / "stale.md").symlink_to(tmp_path / "gone2.md")
+    assert roles.snapshot(tmp_path).is_file()  # no settings: nothing breaks
+    assert agent_tools.find_definition("fixer-opus", tmp_path)[0] == agent_tools.REPO_AGENTS / "fixer-opus.md"
+    with pytest.raises(roles.RolesError, match="cannot read the agent definition"):
+        agent_tools.check("review", "stale", tmp_path)  # the agent being checked still reports it

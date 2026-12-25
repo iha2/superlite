@@ -50,7 +50,12 @@ def _declared_name(f: Path) -> str | None:
 
 
 def _is_named(f: Path, name: str) -> bool:
-    declared = _declared_name(f)
+    """Whether f declares `name`. An unreadable file (a dangling symlink, no permission) matches by its file name
+    only, so an unrelated broken file never breaks a lookup; the agent being checked still reports it."""
+    try:
+        declared = _declared_name(f)
+    except ValueError:  # roles.RolesError: unreadable
+        return f.stem == name
     return declared == name if declared is not None else f.stem == name
 
 
