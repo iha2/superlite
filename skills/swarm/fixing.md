@@ -2,11 +2,13 @@
 
 The coordinator never edits source or tests and never runs raw `pytest`. Every fix goes to a fix-only agent.
 
-| Tier | Agent | Use when |
+| Tier | Slot, default agent | Use when |
 |---|---|---|
-| 1 | `superlite:fixer-sonnet` (sonnet, medium) | Cause known, including a fully specified change (exact `file:line`); fix confined to one module, plus a regression test. |
-| 2 | `superlite:fixer-sonnet-high` (sonnet, high) | Cause known, but the fix spans modules or a seam, or a known probe class (deep recursion, huge input, protocol edge). |
-| 3 | `superlite:fixer-opus` (opus, high) | Cause unknown and needs diagnosis, or a lower tier failed 2 rounds. |
+| 1 | `fix.tier1`, default `superlite:fixer-sonnet` (sonnet, medium) | Cause known, including a fully specified change (exact `file:line`); fix confined to one module, plus a regression test. |
+| 2 | `fix.tier2`, default `superlite:fixer-sonnet-high` (sonnet, high) | Cause known, but the fix spans modules or a seam, or a known probe class (deep recursion, huge input, protocol edge). |
+| 3 | `fix.tier3`, default `superlite:fixer-opus` (opus, high) | Cause unknown and needs diagnosis, or a lower tier failed 2 rounds. |
+
+Launch what `agent_roles resolve fix.tierN` prints (the defaults above unless overridden).
 
 Haiku never fixes: a fix keeps a decision. Haiku stays only as `implementer-haiku` on `Kind: mechanical` tasks.
 
@@ -34,7 +36,7 @@ Next: <best next hypothesis, and which spans to read first>
 - **Final reviewer** only reports findings. They go to fixers, routed by tier and split by file.
 - **Lessons for fixers:** append `bash "$CLI" lessons brief --agent fixer --task Tn --file F` output (one call per finding file) to the fixer brief.
 - **Fixer contract:** fix only the named findings; one regression test per fix; run `bash "$CLI" run_tests --affected --files <touched files> --background` and wait only for that summary; `checkpoint <Tn>`; report a closed list. Never refactor, never touch files outside the finding.
-- Never pass `model` to a superlite agent call (it overrides the agent file). Never dispatch an extra or ad-hoc reviewer, and never `general-purpose` for build, review or fix work. An inadequate review gets a `Ruling:`.
+- Pass `model`/`effort` to a superlite agent call when a dispatch line prints them, or when `agent_roles status` shows a non-default agent, model or effort for that slot (then both resolved values); for the default agent with no override pass neither (they would override the agent file). Never dispatch an extra or ad-hoc reviewer, and never `general-purpose` for build, review or fix work. An inadequate review gets a `Ruling:`.
 - **Mechanical misses:** when an `implementer-haiku` task ends NEEDS_CONTEXT, BLOCKED or red, route it to tier 1 (`fixer-sonnet`) with a fix note, and run `superlite-cli routing miss --task Tn --plan PLAN` (logs `kind-miss Tn`; the task is never retried on Haiku) so the first-time pass rate of mechanical tasks can be measured.
 
 ## Fixer agent rules (shared by all three fixer files)

@@ -35,3 +35,17 @@ If you cannot choose a model per call, keep the tier in mind and do not let the 
 Antigravity has **no todo tool** (`manage_task` manages background processes: `list`/`kill`/`status`/`send_input`). When a skill says to keep a plan or todo list, maintain a **task artifact**: a markdown checklist saved with `write_to_file` (`IsArtifact: true`, `ArtifactMetadata.ArtifactType: "task"`), edited with `replace_file_content` / `multi_replace_file_content` as you go.
 
 At the start of a multi-step task, create the artifact listing every step (one per wave). Mark each done (`- [x]`) as you finish it and update it when the plan changes. Re-read it before starting each step once the conversation gets long.
+
+## Agent roles: overrides
+
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness antigravity`; use its agent, pass model and effort when you set them or replaced the agent (then both printed values: the tier's model applies to a swapped-in agent); with the default agent and no override pass neither, and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+
+| Field | Applies on Antigravity? |
+|---|---|
+| model | no |
+| effort | no |
+| agent | yes: path to an agent `.md` |
+| instructions | yes: always pasted at the end of the brief |
+| orchestrate | no: falls back to the main session |
+
+A configured orchestrator is not available here (no nested subagents): the main session keeps the role.

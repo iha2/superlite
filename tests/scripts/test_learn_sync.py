@@ -670,3 +670,15 @@ def test_final_sync_after_archive_collision_keeps_the_runs_learning_identity(env
     assert f"{learn._ck(env.sl)}|{RID}" in memo["final"]
     sync(env, RID, plan="p.md")  # a late checkpoint sync of the sealed run changes nothing
     assert [r["status"] for r in hist(env) if r["run"] == RID] == ["unfinished", "finished"]
+
+
+def test_sync_judges_tiers_by_the_runs_own_folder(env, monkeypatch, tmp_path):
+    import learn_signals
+    seen = []
+    real = learn_signals.agent_tiers
+    monkeypatch.setattr(learn_signals, "agent_tiers", lambda d, sl_dir=None: seen.append(sl_dir) or real(d, sl_dir))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    sync(env)
+    assert seen and Path(seen[0]) == env.sl

@@ -46,3 +46,17 @@ Leaf agents do not spawn children. Only the coordinator fans out.
 - One message: all `Task` calls for the wave (background when Multitask / multiple agents).
 - After DONE, keep the agent idle in the pool; next matching line uses `resume`.
 - If `Task` / Multitask is unavailable, use the skills' inline mode — do not invent tool calls.
+
+## Agent roles: overrides
+
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness cursor`; use its agent, pass model and effort when you set them or replaced the agent (then both printed values: the tier's model applies to a swapped-in agent); with the default agent and no override pass neither, and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+
+| Field | Applies on Cursor? |
+|---|---|
+| model | yes |
+| effort | no |
+| agent | yes: agent types |
+| instructions | yes: always pasted at the end of the brief |
+| orchestrate | no: falls back to the main session |
+
+A configured orchestrator is not available here (no nested subagents): the main session keeps the role.

@@ -436,7 +436,7 @@ def plan_dispatch(plan, pool, checkpointed, running, cap, cfg=None, batch=None):
     out = []
     for t in (t for t in ready if t in decided):
         d = decided[t] + f" tier={tier(t)}"
-        out.append((t, d + (f" agent={routing.tier_agent(cfg, tier(t))}" if decided[t] == "fresh" else "")))
+        out.append((t, d + (f" agent={routing.tier_agent(cfg, tier(t))}{routing.tier_suffix(tier(t))}" if decided[t] == "fresh" else "")))
     return out, {k: v for k, v in reasons.items() if k not in somewhere}
 
 
@@ -460,7 +460,7 @@ def run(plan, pool_path, ledger, checkpointed=None, running=None, cap=10, batch=
     if w0:  # first line, a lane agent
         cfg = routing.load_cfg()
         lt = (cfg.get("lane") or {}).get("tier", "haiku")
-        lines = [("T0", f"wave0 tier={lt} agent={routing.tier_agent(cfg, lt)}")] + lines
+        lines = [("T0", f"wave0 tier={lt} agent={routing.tier_agent(cfg, lt)}{routing.tier_suffix(lt)}")] + lines
     return lines, evict
 
 
@@ -482,6 +482,12 @@ def assign_main(argv):  # O(L + a*o*F*len)
     ap.add_argument("--pool", default=str(state.path(Path.cwd(), "pool.json")))
     ap.add_argument("--plan")
     a = ap.parse_args(argv)
+    import roles
+    try:
+        roles.snapshot(Path.cwd())  # invalid settings stop here, as in the main dispatch
+    except roles.RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
     pool = load_pool(a.pool)
     plan = a.plan or pool.get("plan") or nt.DEFAULT_PLAN
     graph, info, cfg = nt.taskgraph(plan), nt.parse_plan(plan), routing.load_cfg()
@@ -530,7 +536,13 @@ def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
     blocked = orchestrator.require(plan, "dispatch")  # human mode waits for approval
     if blocked:
         return blocked
-    lines, evict = run(plan, a.pool, a.ledger, a.checkpointed, a.running, cap, a.batch)
+    import roles
+    try:
+        roles.snapshot(Path.cwd())  # first: invalid settings remove the stale snapshot before anything else
+        lines, evict = run(plan, a.pool, a.ledger, a.checkpointed, a.running, cap, a.batch)
+    except roles.RolesError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     try:
         swarm = swarm_rows(plan, lines)
     except Exception as e:  # noqa: BLE001 | host block is optional; never break dispatch

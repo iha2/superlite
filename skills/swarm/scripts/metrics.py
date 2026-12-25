@@ -17,6 +17,7 @@ fix_notes, first_time_pass, done_s, start_lag_s, slack_s, on_critical_path. Offl
 of each file, well under a second for a normal run.
 """
 import argparse
+import functools
 import json
 import re
 import sys
@@ -25,6 +26,7 @@ from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import base  # noqa: E402
 import state  # noqa: E402
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
@@ -53,6 +55,42 @@ FIXER = re.compile(r"fixer|\bfix(?:es|ed)?\b|F-T\d+-\d+|re-?dispatch|rework", re
 def family(model) -> str | None:
     m = str(model or "").lower()
     return next((f for f in FAMILIES if f in m), None)
+
+
+@functools.lru_cache(maxsize=64)
+def _snapshot_at(path: str, mtime_ns: int) -> dict:
+    data = base.read_json(Path(path), {}) if mtime_ns else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _run_roles(sl_dir=None) -> dict:
+    """The measured run's own agent-roles snapshot ({"types", "slots"}), never the current settings: an
+    archived run is priced with the roles it ran with. {} when the run has none."""
+    d = Path(sl_dir) if sl_dir else state.run_dir(Path.cwd())
+    p = d / "agent-roles.resolved.json"
+    try:
+        return _snapshot_at(str(p), p.stat().st_mtime_ns)
+    except OSError:
+        return {}
+
+
+def _run_slot(agent_type, sl_dir=None) -> tuple[str, dict]:
+    snap = _run_roles(sl_dir)
+    t = str(agent_type or "")
+    types = snap.get("types") or {}
+    slot = types.get(t) or ""  # exact: the snapshot already holds the supported short names
+    return slot, (snap.get("slots") or {}).get(slot) or {}
+
+
+def is_fixer_type(agent_type, sl_dir=None) -> bool:
+    """An agent type the run's snapshot puts in a fix slot."""
+    return _run_slot(agent_type, sl_dir)[0].startswith("fix.")
+
+
+def type_family(agent_type, sl_dir=None) -> str | None:
+    """The model family an agent type runs on when the transcript names none: its slot's model in the run's
+    snapshot, else a family in its name."""
+    return family(_run_slot(agent_type, sl_dir)[1].get("model")) or family(agent_type)
 
 
 def load_prices(path=None) -> dict:  # O(file)
@@ -311,7 +349,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
 def agents_cost(sl_dir, prices=None) -> float:  # O(M + B)
     """Cost of every agent segment in metrics.jsonl, including ones not mapped to a plan task."""
     prices = prices or load_prices()
-    return sum(cost_of(s["tok"], prices.get(family(s["model"]) or family(a["type"]) or "sonnet") or prices["sonnet"])
+    return sum(cost_of(s["tok"], prices.get(family(s["model"]) or type_family(a["type"], sl_dir) or "sonnet") or prices["sonnet"])
                for a in agent_records(Path(sl_dir)) for s in a["segments"])
 
 
@@ -345,7 +383,9 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         return recs.setdefault(tid, {"task": tid, "builds": [], "fixes": []})
 
     for a in agents:
-        fixer = bool(FIXER.search(a["type"] + " " + a["desc"]))
+        slot = _run_slot(a["type"], sl_dir)[0]  # the run's snapshot knows the type: its slot decides, the name never
+        fixer = (slot.startswith("fix.") or bool(FIXER.search(a["desc"]))) if slot else \
+            bool(FIXER.search(a["type"] + " " + a["desc"]))
         segs = a["segments"]
         if not segs:  # no transcript: one segment from launch and stop times
             tid = a["hint"][0] if a["hint"] else None
@@ -356,7 +396,7 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         for i, s in enumerate(segs):
             if not s["tid"]:
                 continue
-            fam = family(s["model"]) or family(a["model"]) or family(a["type"]) or "sonnet"
+            fam = family(s["model"]) or family(a["model"]) or type_family(a["type"], sl_dir) or "sonnet"
             # the transcript's own first and last message times; the hook times (launch can be logged after the
             # agent started, even after its stop) only when the transcript has none
             st = s["first"] if s["first"] is not None else (a["start_ms"] or 0) / 1000.0

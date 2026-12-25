@@ -10,12 +10,13 @@ You are the coordinator. You decide, dispatch and rule; scripts do everything wi
 Shorthand (every agent brief states `SUPERLITE=<path>`):
 `SUPERLITE` = the plugin root, two levels above this skill's "Base directory for this skill: ..." path: `SUPERLITE="$(cd "<base dir>/../.." && pwd)"`, passing the base dir through `cygpath -u` first when that exists. `CLI="$SUPERLITE/skills/swarm/scripts/superlite-cli"`; always run it as `bash "$CLI" ...`. `PLAN` = the plan file; pass `--plan $PLAN` everywhere. Exit 3 means no Python: `bash "$CLI" incident add` it and continue.
 
-**You never edit code or run raw `pytest`; fixes go to fixer agents: tiers, escalation and contract in `fixing.md` (Fixing). Never pass `model`.**
+**You never edit code or run raw `pytest`; fixes go to fixer agents: tiers, escalation and contract in `fixing.md` (Fixing). Pass `model`/`effort` when a dispatch line prints them, or when `agent_roles status` shows a non-default agent, model or effort for that slot (then both resolved values).**
 
 **Rulings, not stalls.** Decide conflicts and plan defects yourself (**spec** binds when present: done+why outranks the plan's how; `superlite-cli agent_specs status`). Append `Ruling: <decision> - <why> - <cost if wrong>` to `.superlite/progress.md`.
 
 ## Setup
 
+- **Roles**: only the main session hands off. Run `bash "$CLI" agent_roles resolve orchestrate`. `agent=main`, a `warn:` line saying orchestrate falls back to the main session, or a brief that says you are the orchestrator subagent: continue here, never hand off again. Any other agent: after plan approval dispatch that one agent (brief: PLAN, SUPERLITE, "you are the orchestrator subagent: run superlite:swarm end to end without another handoff, return Ruling: lines verbatim") and relay its Ruling lines. Every other agent comes from `agent_roles resolve <slot>` (`implement.mechanical`, `implement.standard`, `fix.tier1..3`, `review`, `final_review`, `research`): launch what it prints, pass `model`/`effort` when either is set or the agent is replaced (then both printed values: a swapped-in agent runs on its tier's model, as `dispatch` prints), and neither for the default agent with no override (`agent_roles status` shows `(default)`), and paste an `instructions:` file's text at the end of that agent's brief. Reviews use `resolve review`, the final review `resolve final_review`.
 - **One feature, one worktree**: a feature (or colliding multi-file build) works only in its own worktree on `superlite/<topic>`: `superlite-cli session create --slug <topic> --worktree` if missing, then enter it (`session: create` / `enter` line; else `cd`). Write the start SHA to `.superlite/progress.md` (`- start <sha>`).
 - Wave 0 is never yours: when the machine plan is written, run `bash "$CLI" wave0 --plan $PLAN` and send Wave 0 in the same message as `lint --stable`. Lint skips START FIRST once the brief exists; `STUB UPDATE:` means refresh stubs. `wave0 --plan` reprints the line. Then `checkpoint T0` (tasks never wait for it) and `bash "$CLI" plan_tools adapter --plan $PLAN`.
 - Prime now: `bash "$CLI" build_prime --plan $PLAN` prints `hash size` and writes the slim `.superlite/prime.md` (rules, header, constraints, stable interfaces; `--prime full --spec SPEC --sections "1,3"` = whole plan). Start ready tasks now.
@@ -63,7 +64,7 @@ flowchart LR
   R1 & R2 --> X[fixes + regression tests] --> K[checkpoint again]
 ```
 
-- Matching tasks get `superlite:package-reviewer` on checkpoint, in the same message as the next dispatches; others, one review per checkpointed package. In the last package, review each task at checkpoint.
+- Matching tasks get the `review` agent (`agent_roles resolve review`, default `superlite:package-reviewer`) on checkpoint, in the same message as the next dispatches; others, one review per checkpointed package. In the last package, review each task at checkpoint.
 - Brief: `SUPERLITE=<path>`, checkpoint or range, spec slice, `PLAN`, files in scope, `incident hotspots` output, adapter path. It reviews, fixes with regression tests, logs; you checkpoint its fixes; its files are off limits meanwhile.
 
 ## Coordinator batching
@@ -86,7 +87,7 @@ flowchart TB
 
 1. Gate: every task checkpointed, every review reported and checkpointed, every seam `verified`.
 2. Build the packet now: `bash "$CLI" plan_tools packet --plan $PLAN --base <start-sha>` uses `.superlite/tests/summary.json`, probe results and incidents, and writes `.superlite/review-packet.md`. Its header says `FAST PATH` or `REVIEW REQUIRED`. In the same message start `bash "$CLI" run_tests --affected --background`; do not wait for it.
-3. Start `superlite:final-reviewer` at the same moment, fresh, brief = `SUPERLITE=<path>` and "read .superlite/review-packet.md", nothing more. The tree stays frozen. It answers in one turn from the packet only: `Verdict: APPROVED` or `CHANGES_REQUESTED` plus `file:line - problem - fix - tier N` lines. Pipe its reply into `bash "$CLI" review_findings record`.
+3. Start the `final_review` agent (`agent_roles resolve final_review`, default `superlite:final-reviewer`) at the same moment, fresh, brief = `SUPERLITE=<path>` and "read .superlite/review-packet.md", nothing more. The tree stays frozen. It answers in one turn from the packet only: `Verdict: APPROVED` or `CHANGES_REQUESTED` plus `file:line - problem - fix - tier N` lines. Pipe its reply into `bash "$CLI" review_findings record`.
 4. Red suite lines are findings too. Send all to fixers (`fixing.md`: tier by understanding, split by file), then `checkpoint Tn` per owning task and one more `run_tests --affected --background`. Leftovers: a `Ruling:`.
 5. Freeze and checkpoint without waiting on tests. Shipping runs the one blocking run (`run_tests --full --reuse` when the plan says `**Full suite:** yes`, else `run_tests --affected --base <start sha>`); red blocks merge and PR.
 

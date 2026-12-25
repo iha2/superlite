@@ -134,9 +134,50 @@ def load_resolved(plan=None) -> dict | None:  # O(file)
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _slot_default_agent(agent: str) -> str | None:  # O(slots)
+    """The default agent of the slot a custom agent type fills, else None (also when roles is unavailable or invalid)."""
+    try:
+        import roles
+        slot = roles.slot_for_type(agent, Path.cwd())
+        d = roles.DEFAULTS.get(slot) if slot else None
+    except (NotImplementedError, ValueError, OSError, AttributeError, ImportError):
+        return None
+    a = d.get("agent") if d else None
+    return a if a and a != "main" else None
+
+
+_MODEL_JOB = {"haiku": "mechanical", "sonnet": "build", "opus": "judge"}
+
+
+def _override_job(agent: str, resolved: dict) -> str | None:  # O(slots)
+    """The job for a role whose model or effort is configured: from the resolved model (sonnet at high effort
+    or above: build-hard), when the host profile has that job; None for unconfigured roles or invalid settings."""
+    try:
+        import roles
+        slot = roles.slot_for_type(agent, Path.cwd())
+        r = roles.resolve(slot, Path.cwd()) if slot else None
+    except (ValueError, OSError, ImportError):  # RolesError is a ValueError
+        return None
+    src = (r or {}).get("sources") or {}
+    if not r or all(src.get(f, "default") == "default" for f in ("model", "effort")) or not r.get("model"):
+        return None
+    job = _MODEL_JOB.get(r["model"])
+    if job == "build" and r["effort"] in ("high", "xhigh", "max"):
+        job = "build-hard"
+    return job if job in (resolved.get("jobs") or {}) else None
+
+
 def job_for(resolved: dict, *, tier=None, agent=None) -> str | None:
     if agent:
+        job = _override_job(agent, resolved)
+        if job:
+            return job
         m = resolved.get("agent_to_job") or {}
+        slot_agent = _slot_default_agent(agent)  # the default agent of the slot this type fills
+        if slot_agent and agent not in (slot_agent, slot_agent.split(":")[-1]):
+            job = m.get(slot_agent) or m.get(slot_agent.split(":")[-1])  # its slot's job, not a same-named built-in's
+            if job:
+                return job
         if agent in m:
             return m[agent]
         short = agent.split(":")[-1] if ":" in agent else agent
@@ -175,30 +216,41 @@ def parse_dispatch_line(line: str) -> dict | None:  # O(w)
     tier = tier_m.group(1) if tier_m else "sonnet"
     # resume: first agent= is the pool id; fresh: last agent= is the type
     agent = (agent_ms[0] if decision == "resume" else (agent_ms[-1] if agent_ms else None))
-    return {"tasks": tasks, "decision": decision, "tier": tier, "agent": agent}
+    model_m, effort_m = re.search(r"\bmodel=(\S+)", line), re.search(r"\beffort=(\S+)", line)
+    return {"tasks": tasks, "decision": decision, "tier": tier, "agent": agent,
+            "model": model_m.group(1) if model_m else None, "effort": effort_m.group(1) if effort_m else None}
+
+
+def _printed_job(parsed: dict, resolved: dict) -> str | None:
+    """The job for a dispatch line that prints the role's model (a configured slot): it names the slot's own
+    model even when one agent type fills two implement tiers."""
+    job = _MODEL_JOB.get(parsed.get("model") or "")
+    if job == "build" and parsed.get("effort") in ("high", "xhigh", "max"):
+        job = "build-hard"
+    return job if job and job in (resolved.get("jobs") or {}) else None
 
 
 def swarm_lines(dispatch_lines, resolved: dict) -> list[str]:  # O(R)
     """Group dispatch stdout lines into a SWARM block by tier. Multitask when agents>1."""
-    by_tier: dict[str, list[dict]] = {}
+    by_tier: dict[tuple, list[dict]] = {}
     for raw in dispatch_lines:
         parsed = parse_dispatch_line(raw)
         if not parsed:
             continue
         job = job_for(resolved, tier=parsed["tier"], agent=parsed["agent"] if parsed["decision"] == "fresh" else None)
         if parsed["decision"] == "fresh" and parsed["agent"]:
-            job = job_for(resolved, agent=parsed["agent"]) or job
+            job = _printed_job(parsed, resolved) or job_for(resolved, agent=parsed["agent"]) or job
         job = job or "build"
         parsed["job"] = job
         parsed["slug"] = slug_for(resolved, job)
-        by_tier.setdefault(parsed["tier"], []).append(parsed)
+        by_tier.setdefault((parsed["tier"], job), []).append(parsed)  # one group per tier and job
     if not by_tier:
         return []
     out = [
         "SWARM host=%s parallel=%s swarm_by=%s"
         % (resolved.get("host", "?"), resolved.get("parallel", "multitask"), resolved.get("swarm_by", "tier"))
     ]
-    for tier, items in by_tier.items():
+    for (tier, _job), items in by_tier.items():
         n = len(items)
         mode = "multitask" if n > 1 else "task"
         out.append(

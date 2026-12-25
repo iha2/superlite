@@ -132,8 +132,23 @@ def _read_tiers(plan_path: str, cfg=None) -> dict:  # O(stable.json) or a comput
     return tiers if tiers else tiers_for_plan(plan_path, cfg)
 
 
+def tier_slot(tier: str) -> str:
+    """The roles slot a routing tier builds in: haiku is the mechanical slot, every other tier the standard one."""
+    return "implement.mechanical" if tier == "haiku" else "implement.standard"
+
+
 def tier_agent(cfg: dict, tier: str) -> str:
-    return (cfg.get("tiers", {}).get(tier) or cfg["tiers"][cfg.get("default_tier", "sonnet")])["agent"]
+    """The slot's resolved agent when a setting overrides it, else the routing.json agent. RolesError propagates."""
+    configured = (cfg.get("tiers", {}).get(tier) or cfg["tiers"][cfg.get("default_tier", "sonnet")])["agent"]
+    import roles
+    r = roles.resolve(tier_slot(tier), Path.cwd())
+    return r["agent"] if (r.get("sources") or {}).get("agent", "default") != "default" else configured
+
+
+def tier_suffix(tier: str) -> str:
+    """` model=M effort=E[ instructions=P]` for the tier's slot, "" with no settings. RolesError propagates."""
+    import roles
+    return roles.dispatch_suffix(tier_slot(tier), Path.cwd())
 
 
 def tier_limits(cfg: dict, tier: str) -> dict:
@@ -153,7 +168,19 @@ def agent_tier(agent: dict, cfg: dict) -> str:  # O(tiers)
     for name, t in cfg.get("tiers", {}).items():
         if kind and (kind == t.get("agent") or kind == name):
             return name
-    return cfg.get("default_tier", "sonnet")
+    return _slot_tier(kind) or cfg.get("default_tier", "sonnet")
+
+
+def _slot_tier(kind: str) -> str | None:
+    """The routing tier of a configured implement agent type, via its role slot; None when it has none."""
+    if not kind:
+        return None
+    import roles
+    try:
+        slot = roles.slot_for_type(kind, Path.cwd())
+    except roles.RolesError:
+        return None
+    return {"implement.mechanical": "haiku", "implement.standard": "sonnet"}.get(slot or "")
 
 
 def miss(argv) -> int:
@@ -163,13 +190,19 @@ def miss(argv) -> int:
     ap.add_argument("--plan", required=True)
     ap.add_argument("--reason", default="NEEDS_CONTEXT, BLOCKED or red")
     a = ap.parse_args(argv)
+    import roles
+    try:  # the configured fix.tier1 agent, checked like every resolve: an invalid one is reported, never replaced
+        fixer = roles.resolve("fix.tier1", Path.cwd())["agent"].rsplit(":", 1)[-1]
+    except roles.RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
     import next_tasks as nt
     import plan_tools as pt
     log = pt.run_dir(a.plan) / "incidents.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     nt.add_incidents(str(log), [("-", 0, f"kind-miss {a.task}: {a.reason}", "assumption", "coordinator", "")])
     d = load_cfg().get("default_tier", "sonnet")
-    print(f"{a.task} kind-miss -> fixer-sonnet note={log.parent.name}/fixes/F-{a.task}-1.md tier={d} (never retried on haiku)")
+    print(f"{a.task} kind-miss -> {fixer} note={log.parent.name}/fixes/F-{a.task}-1.md tier={d} (never retried on haiku)")
     return 0
 
 
