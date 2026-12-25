@@ -247,6 +247,54 @@ def test_logout_keeps_what_the_user_set_after_the_login(box, text):
     assert not cloud_status._side(box.settings).exists()
 
 
+def test_a_change_saved_while_windows_blocks_the_replace_is_kept(box, monkeypatch):
+    cloud_status.install(box.settings, cmd(box.old))
+
+    def blocked_once(fn):  # as on Windows: another process holds the file, saves it, lets go; then the retry
+        with monkeypatch.context() as m:
+            m.setattr(cloud_status.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError()))
+            with pytest.raises(PermissionError):
+                fn()
+        box.settings.write_text('{"model": "just changed"}')
+        return fn()
+    monkeypatch.setattr(cloud_status.base, "_win_retry", blocked_once)
+    assert cloud_status.refresh(box.settings, box.new) is False
+    assert box.settings.read_text() == '{"model": "just changed"}'
+
+
+def test_a_logout_with_nothing_to_restore_writes_nothing(box):
+    box.settings.unlink()
+    box.settings.parent.rmdir()
+    cloud_status.restore(box.settings)
+    assert not box.settings.parent.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, reason="file modes")
+def test_cloud_logout_works_with_a_read_only_claude_folder(box):
+    home = box.tmp / "home"
+    env = {**os.environ, "CLAUDE_HOME": str(box.settings.parent), "SUPERLITE_HOME": str(home), "HOME": str(box.tmp)}
+    box.settings.parent.chmod(0o555)
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "skills" / "swarm" / "scripts" / "cloud.py"), "logout"],
+                           capture_output=True, text=True, env=env, cwd=box.tmp, timeout=60)
+    finally:
+        box.settings.parent.chmod(0o755)
+    assert (r.returncode, r.stdout) == (0, "logged out\n"), r.stderr
+
+
+def test_login_and_logout_go_on_without_a_lock_but_a_refresh_waits(box, monkeypatch):
+    def no_lock(f):
+        raise OSError("no locks on this disk")
+    monkeypatch.setattr(cloud_status.base, "_lock", no_lock)
+    cloud_status.install(box.settings, cmd(box.old))
+    assert line(box)["command"] == cmd(box.old)
+    with pytest.raises(OSError):
+        cloud_status.refresh(box.settings, box.new)
+    assert line(box)["command"] == cmd(box.old)
+    cloud_status.restore(box.settings)
+    assert box.settings.read_bytes() == ORIG.encode()
+
+
 @pytest.mark.parametrize("was, now, moves", [
     ("cache/a/superlite/4.8.0-rc1", "cache/a/superlite/4.8.0", True),
     ("cache/a/superlite/4.8.0-rc.2", "cache/a/superlite/4.8.0-rc.10", True),

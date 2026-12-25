@@ -43,19 +43,31 @@ def _side(settings: Path) -> Path:
     return settings.with_name(_PREV_NAME)
 
 
-def _locked(fn):
-    """One install, refresh or restore at a time, over both files: a logout never meets a half-done refresh."""
-    @functools.wraps(fn)
-    def run(settings, *args):
-        lock = Path(settings).with_name("superlite-statusline.lock")
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        with open(lock, "a+", encoding="utf-8") as f:
-            base._lock(f)
+def _locked(required: bool):
+    """One install, refresh or restore at a time, over both files: a logout never meets a half-done refresh.
+    Without `required` it goes on when no lock can be had (a read-only folder, a disk without locks)."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(settings, *args):
+            lock = Path(settings).with_name("superlite-statusline.lock")
+            f = None
             try:
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                f = open(lock, "a+", encoding="utf-8")
+                base._lock(f)
+            except OSError:
+                if f is not None:
+                    f.close()
+                if required:
+                    raise
                 return fn(settings, *args)
-            finally:
-                base._unlock(f)
-    return run
+            with f:
+                try:
+                    return fn(settings, *args)
+                finally:
+                    base._unlock(f)
+        return run
+    return wrap
 
 
 def _is_wrapper(cur) -> bool:
@@ -92,7 +104,7 @@ def _is_ours(cur, mem: dict, command: str | None) -> bool:
     return isinstance(written, dict) and written.get("command") == cur.get("command")
 
 
-@_locked
+@_locked(required=False)
 def install(settings: Path, command: str) -> None:
     """Point statusLine at command, remembering what was there. Calling it twice keeps the first memory."""
     settings = Path(settings)
@@ -161,14 +173,18 @@ def _replace_file(path: Path, data: bytes, expect: bytes | None = None) -> bool:
     With `expect`, only while the file still holds those bytes. True when written."""
     path = Path(os.path.realpath(path))
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+
+    def swap() -> bool:
+        if expect is not None and path.read_bytes() != expect:
+            return False
+        os.replace(tmp, path)
+        return True
+
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         shutil.copymode(path, tmp)
-        if expect is not None and path.read_bytes() != expect:
-            return False
-        base._win_retry(lambda: os.replace(tmp, path))  # on Windows a reader can block it for a moment
-        return True
+        return base._win_retry(swap)  # on Windows a reader can block it for a moment
     finally:
         Path(tmp).unlink(missing_ok=True)  # already moved, unless nothing was written
 
@@ -184,7 +200,7 @@ def _swap(text: str, data: dict, old: str, command: str) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
-@_locked
+@_locked(required=True)
 def refresh(settings: Path, root: Path) -> bool:
     """After an upgrade: point our own, outdated wrapper at the plugin folder `root`. True when it changed.
 
@@ -215,8 +231,14 @@ def refresh(settings: Path, root: Path) -> bool:
     return True
 
 
-@_locked
 def restore(settings: Path) -> None:
+    """Undo install, for a logout. Nothing is written, not even the lock, when there is nothing to undo."""
+    if _side(Path(settings)).exists():
+        _restore(settings)
+
+
+@_locked(required=False)
+def _restore(settings: Path) -> None:
     """Undo install. Byte-identical when settings.json is as install left it; else only statusLine is reverted,
     and only while it is still ours: a line the user set after the login stays."""
     settings = Path(settings)
