@@ -17,6 +17,7 @@ fix_notes, first_time_pass, done_s, start_lag_s, slack_s, on_critical_path. Offl
 of each file, well under a second for a normal run.
 """
 import argparse
+import functools
 import json
 import re
 import sys
@@ -55,17 +56,29 @@ def family(model) -> str | None:
     return next((f for f in FAMILIES if f in m), None)
 
 
+@functools.lru_cache(maxsize=256)
+def _slot_family(agent_type: str, cwd: str) -> str | None:
+    import roles
+    slot = roles.slot_for_type(agent_type, Path(cwd))
+    return family(roles.resolve(slot, Path(cwd))["model"]) if slot else None
+
+
+def is_fixer_type(agent_type) -> bool:
+    """A configured or custom agent type in a fix slot; False when roles cannot tell."""
+    try:
+        import roles
+        return (roles.slot_for_type(str(agent_type or ""), Path.cwd()) or "").startswith("fix.")
+    except (ImportError, ValueError, OSError):  # RolesError is a ValueError
+        return False
+
+
 def type_family(agent_type) -> str | None:
     """The model family an agent type runs on when the transcript names none: its role slot's resolved model
     (a configured or custom agent), else a family in its name."""
     try:
-        import roles
-        slot = roles.slot_for_type(str(agent_type or ""), Path.cwd())
-        if slot:
-            return family(roles.resolve(slot, Path.cwd())["model"]) or family(agent_type)
+        return _slot_family(str(agent_type or ""), str(Path.cwd())) or family(agent_type)
     except (ImportError, ValueError, OSError):  # RolesError is a ValueError
-        pass
-    return family(agent_type)
+        return family(agent_type)
 
 
 def load_prices(path=None) -> dict:  # O(file)
@@ -358,7 +371,7 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         return recs.setdefault(tid, {"task": tid, "builds": [], "fixes": []})
 
     for a in agents:
-        fixer = bool(FIXER.search(a["type"] + " " + a["desc"]))
+        fixer = is_fixer_type(a["type"]) or bool(FIXER.search(a["type"] + " " + a["desc"]))
         segs = a["segments"]
         if not segs:  # no transcript: one segment from launch and stop times
             tid = a["hint"][0] if a["hint"] else None

@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AGENTS = ROOT / "agents"
 
 REQUIRED = {
-    "orchestrate": {"Agent", "SendMessage", "Read", "Write", "Edit", "Bash"},
+    "orchestrate": {"Agent", "SendMessage", "Skill", "Read", "Write", "Edit", "Bash"},
     "implement.mechanical": {"Read", "Edit", "Write", "Bash"},
     "implement.standard": {"Read", "Edit", "Write", "Bash"},
     "fix.tier1": {"Read", "Edit", "Write", "Bash"},

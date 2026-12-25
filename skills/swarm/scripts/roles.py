@@ -43,7 +43,7 @@ DEFAULTS = {
 }
 _IMPL = frozenset({"Read", "Edit", "Write", "Bash"})
 REQUIRED_TOOLS = {
-    "orchestrate": frozenset({"Agent", "SendMessage", "Read", "Write", "Edit", "Bash"}),
+    "orchestrate": frozenset({"Agent", "SendMessage", "Skill", "Read", "Write", "Edit", "Bash"}),
     "implement.mechanical": _IMPL, "implement.standard": _IMPL,
     "fix.tier1": _IMPL, "fix.tier2": _IMPL, "fix.tier3": _IMPL, "review": _IMPL,
     "research": frozenset({"Read", "Bash", "WebSearch", "WebFetch"}),
@@ -273,15 +273,24 @@ def _names(agent: str) -> list[str]:
     return [agent] if short == agent else [agent, short]
 
 
+def _rank(slot: str) -> tuple[int, int]:
+    """Which slot a shared agent type maps to: an implement slot first (its batch guard is the strictest), then
+    fix slots by tier, then the rest; the later slot breaks a tie."""
+    kind = slot.split(".")[0]
+    return ({"implement": 2, "fix": 1}.get(kind, 0), SLOTS.index(slot))
+
+
 def _types(cwd: Path) -> dict[str, str]:
     """{agent type and short name: slot}. Each slot's resolved agent maps to it; when several slots resolve to
-    the same agent the later slot wins (fix.tier3 over fix.tier1), so a shared fixer is never ranked low.
+    the same agent, `_rank` picks: implement first, then the highest fix tier, so a shared fixer is never ranked
+    low and a shared implementer keeps the batch guard.
     Default agents no slot resolves to any more still map to their default slot."""
     out: dict[str, str] = {}
     for s in SLOTS:
         agent = _merge(s, cwd)[0]["agent"]
         for n in ([] if agent == "main" else _names(agent)):
-            out[n] = s
+            if n not in out or _rank(s) >= _rank(out[n]):
+                out[n] = s
     for s in SLOTS:
         for n in ([] if DEFAULTS[s]["agent"] == "main" else _names(DEFAULTS[s]["agent"])):
             out.setdefault(n, s)
@@ -310,8 +319,12 @@ def snapshot(cwd: Path) -> Path:
     """Write .superlite/agent-roles.resolved.json and one agent-roles/<slot>.md per slot with instructions
     (stale ones removed). Raises RolesError on invalid settings before writing anything."""
     cwd = Path(cwd)
-    slots = resolve_all(cwd)
     out = state.path(cwd, "agent-roles.resolved.json")
+    try:
+        slots = resolve_all(cwd)
+    except RolesError:
+        out.unlink(missing_ok=True)  # a stale snapshot would keep the hooks on the old settings
+        raise
     folder = state.path(cwd, "agent-roles")
     base.write_json(out, {"slots": slots, "types": _types(cwd)})
     want = {s: r["instructions"] for s, r in slots.items() if r["instructions"]}

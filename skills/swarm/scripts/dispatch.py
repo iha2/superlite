@@ -482,6 +482,12 @@ def assign_main(argv):  # O(L + a*o*F*len)
     ap.add_argument("--pool", default=str(state.path(Path.cwd(), "pool.json")))
     ap.add_argument("--plan")
     a = ap.parse_args(argv)
+    import roles
+    try:
+        roles.snapshot(Path.cwd())  # invalid settings stop here, as in the main dispatch
+    except roles.RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
     pool = load_pool(a.pool)
     plan = a.plan or pool.get("plan") or nt.DEFAULT_PLAN
     graph, info, cfg = nt.taskgraph(plan), nt.parse_plan(plan), routing.load_cfg()

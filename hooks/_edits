@@ -546,8 +546,8 @@ elif [ "${thit:-0}" = 1 ]; then
   msg="Blocked: BLOCKED task needs fixer tier ${NEED_TIER}. Launch the fixer one tier up, not ${hit}."
 else
   msg='Blocked: the superlite coordinator must not write project code. Dispatch it instead:'"$nl"
-  msg+='- Fix: give a fixer a finding id F-<Tn>-<n> and the note path .superlite/fixes/<id>.md, tiered per skills/swarm/fixing.md: known cause, one module -> fixer-sonnet; cross-module -> fixer-sonnet-high; unknown cause -> fixer-opus.'"$nl"
-  msg+='- Wave 0 skeleton/stub/config files belong to an implementer-haiku task.'"$nl"
+  msg+='- Fix: give a fixer a finding id F-<Tn>-<n> and the note path .superlite/fixes/<id>.md, tiered per skills/swarm/fixing.md: known cause, one module -> fix.tier1; cross-module -> fix.tier2; unknown cause -> fix.tier3 (agent_roles resolve fix.tierN; defaults fixer-sonnet, fixer-sonnet-high, fixer-opus).'"$nl"
+  msg+='- Wave 0 skeleton/stub/config files belong to an implement.mechanical task (default implementer-haiku).'"$nl"
   msg+='- New code belongs to an implementer task. You may write only docs/plans/**, SPEC*.md, docs/**/*.md, .agents/**, spikes/**/*.md, a root *.md file and .superlite/**.'
 fi
 printf '%s\n' "$msg" >&2

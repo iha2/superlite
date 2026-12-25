@@ -214,3 +214,68 @@ def test_cost_family_of_custom_type_uses_slot_model(tmp_path):
     _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
     assert metrics.type_family("myplug:deep") == "opus"
     assert metrics.type_family("superlite:implementer-haiku") == "haiku"
+
+
+def test_custom_orchestrator_without_skill_refused(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "orch", "Agent, SendMessage, Read, Write, Edit, Bash")
+    _project(tmp_path, {"orchestrate": {"agent": "myplug:orch"}})
+    with pytest.raises(roles.RolesError, match="Skill"):
+        roles.resolve("orchestrate", tmp_path)
+
+
+def test_agent_shared_across_kinds_keeps_implement_class(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "coder", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"implement.standard": {"agent": "my:coder"}, "review": {"agent": "my:coder"}})
+    assert roles.slot_for_type("my:coder", tmp_path) == "implement.standard"
+    _project(tmp_path, {"implement.mechanical": {"agent": "my:coder"}, "fix.tier1": {"agent": "my:coder"}})
+    assert roles.slot_for_type("my:coder", tmp_path) == "implement.mechanical"
+
+
+def test_shared_agent_across_kinds_drives_batch_guard(tmp_path):
+    """The hook reads the snapshot: a shared implement/review agent is still batch-guarded as an implementer."""
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "coder", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"implement.standard": {"agent": "my:coder"}, "review": {"agent": "my:coder"}})
+    snap = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))
+    assert snap["types"]["my:coder"] == "implement.standard"
+
+
+def test_invalid_settings_remove_stale_snapshot(tmp_path):
+    snap = roles.snapshot(tmp_path)
+    assert snap.is_file()
+    _project(tmp_path, {"review": {"model": "gpt-5"}})
+    with pytest.raises(roles.RolesError):
+        roles.snapshot(tmp_path)
+    assert not snap.exists()
+
+
+def test_dispatch_assign_refuses_invalid_settings(tmp_path, capsys):
+    import dispatch
+    _project(tmp_path, {"review": {"model": "gpt-5"}})
+    assert dispatch.assign_main(["--task", "T1", "--plan", str(tmp_path / "p.md")]) == 2
+    assert "agent_roles:" in capsys.readouterr().err
+
+
+def test_superlite_host_is_case_insensitive(monkeypatch):
+    monkeypatch.setenv("SUPERLITE_HOST", "Cursor")
+    assert agent_roles.main(["status"]) == 0
+
+
+def test_wave0_invalid_settings_write_nothing(tmp_path, capsys):
+    import wave0
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# p\n\n**Tech stack:** Python\n", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    _project(tmp_path, {"review": {"model": "gpt-5"}})
+    with pytest.raises(roles.RolesError):
+        wave0.write_brief(str(plan))
+    assert not (tmp_path / ".gitignore").exists()
+    assert not list(tmp_path.rglob("wave0.md"))
+
+
+def test_custom_fixer_segments_count_as_fixes(tmp_path):
+    import metrics
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "deep", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
+    assert metrics.is_fixer_type("myplug:deep") is True
+    assert metrics.is_fixer_type("myplug:other") is False

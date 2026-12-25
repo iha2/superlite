@@ -25,7 +25,7 @@ Superlite: parallel work, short reports.
 
 **Builds with 2+ tasks always run through `superlite:swarm`;** load it before writing the plan. No `general-purpose` agents for build or review. Build inline only when small (a few files, one chain); say so.
 
-**Final review always applies.** A non-trivial build ends with a fresh `superlite:final-reviewer` on the review packet before claiming done.
+**Final review always applies.** A non-trivial build ends with a fresh `final_review` agent (`agent_roles resolve final_review`) on the review packet before claiming done.
 
 **Tools.** `bash <skill-dir>/../swarm/scripts/superlite-cli <tool>`, never `python`. Incidents go to `.superlite/incidents.jsonl`; Graphify only if `superlite-cli graphify_gate` allows.
 

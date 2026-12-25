@@ -24,7 +24,7 @@ RolesError = roles.RolesError
 
 
 def _harness(args) -> str:
-    h = args.harness or os.environ.get("SUPERLITE_HOST", "").strip() or "claude-code"
+    h = (args.harness or os.environ.get("SUPERLITE_HOST", "") or "claude-code").strip().lower()
     if h not in roles.HARNESSES:
         raise RolesError(f"agent_roles: unknown harness \"{h}\". Allowed: {', '.join(roles.HARNESSES)}")
     return h

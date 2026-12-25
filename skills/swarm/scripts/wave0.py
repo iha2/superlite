@@ -220,6 +220,8 @@ def write_brief(plan_path: str, out_path: str | None = None):  # O(L + q*s)
     plan = pt.Plan.load(plan_path)
     task = find_wave0(plan)
     tid = task.id if task else "T0"
+    import roles
+    roles.snapshot(Path.cwd())  # invalid settings fail before any file is written; hooks read the fresh snapshot
     added = write_gitignore(plan, plan_path)  # before any agent runs
     out = Path(out_path) if out_path else sl_dir(plan_path) / "briefs" / "wave0.md"
     out.parent.mkdir(parents=True, exist_ok=True)

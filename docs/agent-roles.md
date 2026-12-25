@@ -55,7 +55,7 @@ A replacement agent must have the tools its role needs.
 
 | Slot | Needs |
 |---|---|
-| `orchestrate` | Agent, SendMessage, Read, Write, Edit, Bash |
+| `orchestrate` | Agent, SendMessage, Skill, Read, Write, Edit, Bash |
 | `implement.*`, `fix.*`, `review` | Read, Edit, Write, Bash |
 | `research` | Read, Bash, WebSearch, WebFetch |
 | `final_review` | Read; allows only Read, Grep, Glob |
