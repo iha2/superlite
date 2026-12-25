@@ -6,6 +6,7 @@ install/restore edit ~/.claude/settings.json and put it back byte for byte. Neve
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -25,7 +26,7 @@ import state  # noqa: E402
 
 SYNC_EVERY = 15.0
 _PREV_NAME = "superlite-statusline-prev.json"
-_WRAPPER = re.compile(r'bash "(.+)[/\\]skills[/\\]swarm[/\\]scripts[/\\]superlite-cli" cloud statusline')
+_WRAPPER = re.compile(r'bash "([^"\n]+)[/\\]skills[/\\]swarm[/\\]scripts[/\\]superlite-cli" cloud statusline')
 
 
 def _home() -> Path:
@@ -42,21 +43,46 @@ def _side(settings: Path) -> Path:
     return settings.with_name(_PREV_NAME)
 
 
-def _memory(side: Path) -> dict | None:
-    try:
-        mem = json.loads(side.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return mem if isinstance(mem, dict) else None
+def _locked(fn):
+    """One install, refresh or restore at a time, over both files: a logout never meets a half-done refresh."""
+    @functools.wraps(fn)
+    def run(settings, *args):
+        lock = Path(settings).with_name("superlite-statusline.lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "a+", encoding="utf-8") as f:
+            base._lock(f)
+            try:
+                return fn(settings, *args)
+            finally:
+                base._unlock(f)
+    return run
 
 
 def _is_wrapper(cur) -> bool:
     return isinstance(cur, dict) and _WRAPPER.fullmatch(str(cur.get("command"))) is not None
 
 
-def _is_ours(cur: dict, mem: dict, command: str) -> bool:
+def _memory(side: Path) -> dict | None:
+    """What install remembered; None while logged out. A damaged file, or one that remembers our own wrapper,
+    counts as: the user had no status line."""
+    try:
+        mem = json.loads(side.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    except ValueError:
+        mem = None
+    if not isinstance(mem, dict):
+        mem = {"existed": True}
+    if _is_wrapper(mem.get("prev")) or "written" not in mem:
+        mem.update(had=False, prev=None, written="")
+    return mem
+
+
+def _is_ours(cur, mem: dict, command: str | None) -> bool:
     """The statusLine is one of our wrappers: the new command, one the memory names, or any that looks like one
     (a refresh cut off between its two writes leaves the memory behind)."""
+    if not isinstance(cur, dict):
+        return False
     if cur.get("command") and cur.get("command") in (command, mem.get("command")) or _is_wrapper(cur):
         return True
     try:
@@ -66,6 +92,7 @@ def _is_ours(cur: dict, mem: dict, command: str) -> bool:
     return isinstance(written, dict) and written.get("command") == cur.get("command")
 
 
+@_locked
 def install(settings: Path, command: str) -> None:
     """Point statusLine at command, remembering what was there. Calling it twice keeps the first memory."""
     settings = Path(settings)
@@ -76,7 +103,7 @@ def install(settings: Path, command: str) -> None:
         raise ValueError("settings.json is not an object")
     cur = data.get("statusLine")
     mem = _memory(side)
-    if isinstance(cur, dict) and cur.get("command") == command and side.exists():
+    if isinstance(cur, dict) and cur.get("command") == command and mem is not None:
         return
     if isinstance(cur, dict) and mem is not None and _is_ours(cur, mem, command):
         if cur.get("command") != command:  # a newer plugin install: keep the original memory, update the command
@@ -147,15 +174,17 @@ def _replace_file(path: Path, data: bytes, expect: bytes | None = None) -> bool:
 
 
 def _swap(text: str, data: dict, old: str, command: str) -> str:
-    """settings.json with the command replaced; every other byte stays when the old one is found once."""
+    """settings.json with statusLine.command replaced and, when that string is easy to find, every other byte kept."""
+    data["statusLine"] = {**data["statusLine"], "command": command}
     for escaped in (True, False):
         was = json.dumps(old, ensure_ascii=escaped)
-        if text.count(was) == 1:
-            return text.replace(was, json.dumps(command, ensure_ascii=escaped))
-    data["statusLine"] = {**data["statusLine"], "command": command}
+        new = text.replace(was, json.dumps(command, ensure_ascii=escaped))
+        if text.count(was) == 1 and json.loads(new) == data:  # it was the status line, not the same text elsewhere
+            return new
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+@_locked
 def refresh(settings: Path, root: Path) -> bool:
     """After an upgrade: point our own, outdated wrapper at the plugin folder `root`. True when it changed.
 
@@ -186,19 +215,17 @@ def refresh(settings: Path, root: Path) -> bool:
     return True
 
 
+@_locked
 def restore(settings: Path) -> None:
-    """Undo install. Byte-identical when settings.json is as install left it; else only statusLine is reverted."""
+    """Undo install. Byte-identical when settings.json is as install left it; else only statusLine is reverted,
+    and only while it is still ours: a line the user set after the login stays."""
     settings = Path(settings)
     side = _side(settings)
-    if not side.exists():
-        return
-    try:
-        mem = json.loads(side.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        side.unlink(missing_ok=True)
+    mem = _memory(side)
+    if mem is None:
         return
     cur = settings.read_bytes().decode("utf-8") if settings.exists() else None
-    if cur == mem.get("written"):
+    if cur and cur == mem.get("written"):
         if mem.get("existed"):
             settings.write_bytes(mem["orig"].encode("utf-8"))
         else:
@@ -208,7 +235,7 @@ def restore(settings: Path) -> None:
             data = json.loads(cur)
         except ValueError:
             data = None
-        if isinstance(data, dict):
+        if isinstance(data, dict) and _is_ours(data.get("statusLine"), mem, mem.get("command")):
             if mem.get("had"):
                 data["statusLine"] = mem.get("prev")
             else:
@@ -234,12 +261,8 @@ def segment(attached: str | None = None) -> str:
 
 
 def _prev_output(stdin_text: str) -> str:
-    try:
-        mem = json.loads(_side(_claude_home() / "settings.json").read_text(encoding="utf-8"))
-        prev = mem.get("prev")
-        cmd = prev.get("command") if isinstance(prev, dict) else None
-    except (OSError, ValueError, AttributeError):
-        return ""
+    prev = (_memory(_side(_claude_home() / "settings.json")) or {}).get("prev")
+    cmd = prev.get("command") if isinstance(prev, dict) else None
     if not cmd:
         return ""
     try:

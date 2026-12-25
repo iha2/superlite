@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -70,7 +71,8 @@ def test_a_deleted_folder_is_repointed(box):
     assert line(box)["command"] == cmd(box.new)
 
 
-@pytest.mark.parametrize("case", ["newer", "same", "unversioned", "from_checkout", "own_line", "logged_out"])
+@pytest.mark.parametrize("case", ["newer", "same", "unversioned", "from_checkout", "own_line", "own_line_calls_ours",
+                                  "logged_out"])
 def test_left_alone(box, case):
     ours = box.new
     if case == "newer":  # an older version still running somewhere never takes the line back
@@ -88,6 +90,10 @@ def test_left_alone(box, case):
     elif case == "own_line":  # the user set another status line after the login
         cloud_status.install(box.settings, cmd(box.old))
         box.settings.write_text('{"statusLine": {"type": "command", "command": "echo other"}}')
+    elif case == "own_line_calls_ours":
+        cloud_status.install(box.settings, cmd(box.old))
+        both = {"statusLine": {"type": "command", "command": f'bash "/me/mine.sh"; {cmd(box.old)}'}}
+        box.settings.write_text(json.dumps(both))
     before = box.settings.read_bytes()
     assert cloud_status.refresh(box.settings, ours) is False
     assert box.settings.read_bytes() == before
@@ -172,6 +178,73 @@ def test_a_change_saved_meanwhile_is_kept(box, monkeypatch):
     monkeypatch.setattr(cloud_status.shutil, "copymode", busy)
     assert cloud_status.refresh(box.settings, box.new) is False
     assert box.settings.read_text() == '{"model": "just changed"}'
+
+
+def test_a_logout_during_a_refresh_waits_and_still_restores(box, monkeypatch):
+    cloud_status.install(box.settings, cmd(box.old))
+    real, out = cloud_status.base._win_retry, threading.Thread(target=cloud_status.restore, args=(box.settings,))
+
+    def logout_now(fn):  # right before the file is replaced
+        if out.ident is None:
+            out.start()
+            out.join(0.5)
+        return real(fn)
+    monkeypatch.setattr(cloud_status.base, "_win_retry", logout_now)
+    cloud_status.refresh(box.settings, box.new)
+    out.join(20)
+    assert not out.is_alive()
+    assert box.settings.read_bytes() == ORIG.encode()
+    assert not cloud_status._side(box.settings).exists()
+
+
+def test_the_same_command_elsewhere_in_the_file_is_not_touched(box):
+    cloud_status.install(box.settings, cmd(box.old))
+    data = {"note": cmd(box.old), **json.loads(box.settings.read_text(encoding="utf-8"))}
+    text = json.dumps(data)
+    head, tail = text.rsplit(json.dumps(cmd(box.old)), 1)
+    box.settings.write_text(head + json.dumps(cmd(box.old)).replace("/", "\\/") + tail)
+    assert cloud_status.refresh(box.settings, box.new)
+    got = json.loads(box.settings.read_text(encoding="utf-8"))
+    assert got["note"] == cmd(box.old) and got["statusLine"]["command"] == cmd(box.new)
+
+
+def test_a_memory_that_names_our_own_wrapper_is_no_previous_line(box, monkeypatch):
+    """An older login could remember our wrapper as the user's line: it would then start itself."""
+    cloud_status.install(box.settings, cmd(box.old))
+    side = cloud_status._side(box.settings)
+    mem = json.loads(side.read_text())
+    mem.update(prev={"type": "command", "command": cmd(box.old)}, had=True, orig=mem["written"])
+    side.write_text(json.dumps(mem))
+    monkeypatch.setenv("CLAUDE_HOME", str(box.settings.parent))
+    monkeypatch.setattr(cloud_status.subprocess, "run", lambda *a, **k: pytest.fail("started itself"))
+    assert cloud_status._prev_output("{}") == ""
+    assert cloud_status.refresh(box.settings, box.new)
+    cloud_status.restore(box.settings)
+    assert "statusLine" not in json.loads(box.settings.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("damaged", ["", "{broken", "[]"])
+def test_a_damaged_memory_still_lets_refresh_and_logout_work(box, damaged):
+    cloud_status.install(box.settings, cmd(box.old))
+    cloud_status._side(box.settings).write_text(damaged)
+    assert cloud_status.refresh(box.settings, box.new)
+    cloud_status._side(box.settings).write_text(damaged)
+    cloud_status.install(box.settings, cmd(box.new))  # a login with the same command
+    cloud_status.restore(box.settings)
+    data = json.loads(box.settings.read_text(encoding="utf-8"))
+    assert "statusLine" not in data and data["model"] == "opus"
+    assert not cloud_status._side(box.settings).exists()
+
+
+@pytest.mark.parametrize("text", ['{"statusLine": {"type": "command", "command": "echo other"}}', '{"model": "x"}', ""])
+def test_logout_keeps_what_the_user_set_after_the_login(box, text):
+    cloud_status.install(box.settings, cmd(box.old))
+    box.settings.write_text(box.settings.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    cloud_status.refresh(box.settings, box.new)  # an edited file: no byte-for-byte restore any more
+    box.settings.write_text(text)
+    cloud_status.restore(box.settings)
+    assert box.settings.read_text() == text
+    assert not cloud_status._side(box.settings).exists()
 
 
 @pytest.mark.parametrize("was, now, moves", [
