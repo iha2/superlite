@@ -818,3 +818,18 @@ def test_escaped_tool_names_refused(tmp_path, line):
     _def(tmp_path, f"---\nname: a\ndescription: x\ntools: Read, Edit, Write, Bash\n{line}---\n")
     with pytest.raises(roles.RolesError, match="escaped tool name"):
         agent_tools.check("review", "myplug:a", tmp_path)
+
+
+def test_instructions_path_opens_from_a_subdirectory(tmp_path, monkeypatch, capsys):
+    _git(tmp_path, "init", "-q")
+    _project(tmp_path, {"review": {"instructions": "Be strict."}})
+    sub = tmp_path / "src" / "deep"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    suffix = roles.dispatch_suffix("review", sub)
+    rel = suffix.split("instructions=")[1]
+    roles.snapshot(sub)
+    assert (sub / rel).read_text(encoding="utf-8") == "Be strict."
+    assert agent_roles.main(["resolve", "review"]) == 0
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("instructions: "))
+    assert (sub / line.split(": ", 1)[1]).is_file()

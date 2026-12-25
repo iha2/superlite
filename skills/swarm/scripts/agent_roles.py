@@ -178,7 +178,7 @@ def _resolve(cwd: Path, args) -> int:
         return 0
     print(f"{r['slot']} {_fields(r, False)}")
     if r["instructions"]:
-        print(f"instructions: {state.DIR_NAME}/agent-roles/{r['slot']}.md")
+        print(f"instructions: {roles.instructions_path(r['slot'], cwd)}")
     for w in r["warnings"]:
         print(f"warn: {w}")
     return 0

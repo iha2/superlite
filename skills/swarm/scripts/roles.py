@@ -377,8 +377,16 @@ def dispatch_suffix(slot: str, cwd: Path) -> str:
     if any(src[f] != "default" for f in ("agent", "model", "effort")):
         out += "".join(f" {f}={vals[f]}" for f in ("model", "effort") if vals[f])
     if vals["instructions"]:
-        out += f" instructions={state.DIR_NAME}/agent-roles/{slot}.md"
+        out += f" instructions={instructions_path(slot, cwd)}"
     return out
+
+
+def instructions_path(slot: str, cwd: Path) -> str:
+    """The slot's instructions file as the snapshot writes it, relative to cwd (posix), so it opens from any
+    folder of the checkout, not only its root."""
+    import os
+    p = state.path(Path(cwd), "agent-roles") / f"{slot}.md"
+    return Path(os.path.relpath(p, Path(cwd))).as_posix()
 
 
 def snapshot(cwd: Path, harness: str = "claude-code") -> Path:
