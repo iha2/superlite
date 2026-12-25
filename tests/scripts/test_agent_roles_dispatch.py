@@ -21,6 +21,7 @@ from test_dispatch_swarm import PLAN_PLAIN  # noqa: E402
 def isolated(tmp_path, monkeypatch):
     """No global preferences, no env layer; cwd is the temp project."""
     monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
     monkeypatch.delenv(roles.ENV, raising=False)
     monkeypatch.chdir(tmp_path)
 
@@ -32,7 +33,8 @@ def settings(tmp_path, agents):
 
 
 def define(tmp_path, name, tools="Read, Edit, Write, Bash"):
-    d = tmp_path / ".claude" / "agents"
+    """A plugin agent `my:<name>`: a plugin-qualified type resolves only inside that plugin's agents/."""
+    d = tmp_path / "claude-config" / "plugins" / "cache" / "my" / "agents"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{name}.md").write_text(f"---\nname: {name}\ndescription: x\ntools: {tools}\n---\nbody\n", encoding="utf-8")
 

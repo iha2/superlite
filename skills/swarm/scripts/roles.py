@@ -132,11 +132,16 @@ def _check_value(label: str, slot: str, f: str, v) -> None:
             raise RolesError(f"{where} must be a string")
         if len(v) > MAX_INSTRUCTIONS:
             raise RolesError(f"{where} has {len(v)} chars; the maximum is {MAX_INSTRUCTIONS}")
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError:
+            raise RolesError(f"{where} is not valid UTF-8 text (a lone surrogate such as \\ud800)") from None
 
 
-def layers(cwd: Path) -> list[tuple[str, Path, dict]]:
+def layers(cwd: Path, *, _skip: str | None = None) -> list[tuple[str, Path, dict]]:
     """[(origin, path, {slot: {field: value}})] highest priority first: env (only when set), project, global.
-    An absent file gives {}; a corrupt or invalid one raises RolesError. Origin is `env`, `project` or `global`."""
+    An absent file gives {}; a corrupt or invalid one raises RolesError. Origin is `env`, `project` or `global`.
+    `_skip` names an origin that is neither read nor validated (its agents are {}): the CLI replaces it."""
     cwd = Path(cwd)
     out = []
     env = os.environ.get(ENV, "").strip()
@@ -148,19 +153,42 @@ def layers(cwd: Path) -> list[tuple[str, Path, dict]]:
         except FileNotFoundError:
             raise RolesError(f"agent_roles: {label} does not exist") from None
         out.append(("env", p, _validate(label, data.get("agents"))))
-    p = state.path(cwd, "agents.json")
-    label = f"project {state.DIR_NAME}/agents.json"
-    try:
-        out.append(("project", p, _validate(label, _read(p, label).get("agents"))))
-    except FileNotFoundError:
-        out.append(("project", p, {}))
+    out.append(_file_layer("project", state.path(cwd, "agents.json"), f"project {state.DIR_NAME}/agents.json", _skip))
     p = agent_specs.preferences_path()
-    label = f"global {p}"
-    try:
-        out.append(("global", p, _validate(label, _read(p, label).get("agents"))))
-    except FileNotFoundError:
-        out.append(("global", p, {}))
+    out.append(_file_layer("global", p, f"global {p}", _skip))
     return out
+
+
+def _file_layer(origin: str, p: Path, label: str, skip: str | None) -> tuple[str, Path, dict]:
+    if origin == skip:
+        return origin, p, {}
+    try:
+        return origin, p, _validate(label, _read(p, label).get("agents"))
+    except FileNotFoundError:
+        return origin, p, {}
+
+
+def read_raw(origin: str, cwd: Path) -> tuple[Path, dict, dict]:
+    """(path, whole json document, its `agents` value unvalidated) of the project or global file; ({}, {}) when
+    absent. Slot keys are normalised where they name a slot. A corrupt file raises RolesError (it is never
+    overwritten)."""
+    p = state.path(Path(cwd), "agents.json") if origin == "project" else agent_specs.preferences_path()
+    label = f"project {state.DIR_NAME}/agents.json" if origin == "project" else f"global {p}"
+    try:
+        doc = _read(p, label)
+    except FileNotFoundError:
+        return p, {}, {}
+    raw = doc.get("agents")
+    if not isinstance(raw, dict):
+        return p, doc, {}
+    agents: dict = {}
+    for k, v in raw.items():
+        try:
+            k = normalise_slot(k)
+        except RolesError:
+            pass
+        agents[k] = dict(v) if isinstance(v, dict) else v
+    return p, doc, agents
 
 
 def _check_orchestrate(vals: dict, src: dict) -> None:
@@ -233,7 +261,7 @@ def resolve_all_with(lays, cwd: Path, harness: str = "claude-code") -> dict[str,
 
 def layers_replacing(cwd: Path, origin: str, agents: dict) -> list[tuple[str, Path, dict]]:
     """The current layers with the `origin` layer's agents replaced by `agents` (already validated)."""
-    return [(k, p, agents if k == origin else d) for k, p, d in layers(cwd)]
+    return [(k, p, agents if k == origin else d) for k, p, d in layers(cwd, _skip=origin)]
 
 
 def _types(cwd: Path) -> dict[str, str]:
@@ -241,9 +269,10 @@ def _types(cwd: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for configured in (True, False):
         for s in SLOTS:
-            agent = _merge(s, cwd)[0]["agent"] if configured else DEFAULTS[s]["agent"]
-            if agent == "main":
-                continue
+            vals, src = _merge(s, cwd) if configured else (DEFAULTS[s], None)
+            agent = vals["agent"]
+            if agent == "main" or (configured and src["agent"] == "default"):
+                continue  # the configured pass maps only explicitly assigned agents
             names = [agent]
             short = (Path(agent).stem if agent.endswith(".md") else agent.split(":")[-1])
             if short != agent:

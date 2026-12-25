@@ -56,19 +56,17 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
         searched.append(REPO_AGENTS)
         if (REPO_AGENTS / f"{name}.md").is_file():
             return REPO_AGENTS / f"{name}.md", searched
-    for d in _dirs(cwd):
-        searched.append(d)
-        if (d / f"{name}.md").is_file():
-            return d / f"{name}.md", searched
+    if not plugin:  # project and user agents are unqualified; a plugin:name never resolves to them
+        for d in _dirs(cwd):
+            searched.append(d)
+            if (d / f"{name}.md").is_file():
+                return d / f"{name}.md", searched
     plugins = _config_dir() / "plugins"
     searched.append(plugins)
-    if plugins.is_dir():
-        hits = _plugin_hits(plugins, name)
-        if plugin:
-            hits = [p for p in hits if plugin in p.parts] + [p for p in hits if plugin not in p.parts]
-        if hits:
-            return hits[0], searched
-    return None, searched
+    hits = _plugin_hits(plugins, name) if plugins.is_dir() else []
+    if plugin:  # only definitions inside the named plugin
+        hits = [p for p in hits if plugin in p.parts]
+    return (hits[0] if hits else None), searched
 
 
 def _frontmatter(path: Path) -> list[str]:
@@ -84,11 +82,24 @@ def _frontmatter(path: Path) -> list[str]:
     return out
 
 
+def _uncomment(text: str) -> str:
+    """`text` without a YAML comment: a `#` at the start or after whitespace, outside quotes."""
+    quote = ""
+    for i, ch in enumerate(text):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1].isspace()):
+            return text[:i].rstrip()
+    return text
+
+
 def _list_items(fm: list[str], start: int) -> list[str]:
     """The `- item` lines of a YAML list after frontmatter line `start`; a comment or blank line is skipped."""
     items: list[str] = []
     for nxt in fm[start:]:
-        s = nxt.strip()
+        s = _uncomment(nxt).strip()
         if s.startswith("- "):
             items.append(s[2:].strip())
         elif s and not s.startswith("#"):
@@ -97,7 +108,7 @@ def _list_items(fm: list[str], start: int) -> list[str]:
 
 
 def _inline_items(val: str) -> list[str]:
-    val = val.strip().strip("'\"").strip("[]")
+    val = _uncomment(val).strip().strip("'\"").strip("[]")
     return re.findall(r"[^,\s(]+(?:\([^)]*\))?", val)
 
 
@@ -109,7 +120,8 @@ def _field(path: Path, key: str) -> list[str] | None:
         m = pat.match(ln)
         if not m:
             continue
-        items = _inline_items(m.group(1)) if m.group(1) else _list_items(fm, i + 1)
+        val = _uncomment(m.group(1))
+        items = _inline_items(val) if val else _list_items(fm, i + 1)
         return [_norm(x) for x in items if _norm(x)]
     return None
 

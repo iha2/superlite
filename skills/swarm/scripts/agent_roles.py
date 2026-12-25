@@ -83,13 +83,14 @@ def _target(cwd: Path, is_global: bool):
 
 
 def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
-    """Validate the would-be layers by resolving every slot, then write; nothing is written on error."""
+    """Validate the would-be layers by resolving every slot, then write; nothing is written on error.
+    The rest of the target document (other preferences) is kept; it is read BOM-aware like the layers."""
     kind, path = _target(cwd, is_global)
     origin = f"global {path}" if is_global else f"project {state.DIR_NAME}/agents.json"
     new = roles.validate_agents(origin, agents)
     roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd)
-    doc = base.read_json(path, {})
-    doc = doc if isinstance(doc, dict) else {}
+    _p, doc, _raw = roles.read_raw(kind, cwd)
+    doc = dict(doc)
     if agents or not is_global:
         doc["agents"] = new
     else:
@@ -99,11 +100,9 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
 
 
 def _current(cwd: Path, is_global: bool) -> dict:
-    kind, _ = _target(cwd, is_global)
-    for k, _p, data in roles.layers(cwd):
-        if k == kind:
-            return {s: dict(v) for s, v in data.items()}
-    return {}
+    """The target file's agents, unvalidated, so set/unset can repair a bad saved value."""
+    _p, _doc, raw = roles.read_raw(_target(cwd, is_global)[0], cwd)
+    return {s: (dict(v) if isinstance(v, dict) else {}) for s, v in raw.items()}
 
 
 def _set(cwd: Path, args) -> int:
