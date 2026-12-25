@@ -383,7 +383,9 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         return recs.setdefault(tid, {"task": tid, "builds": [], "fixes": []})
 
     for a in agents:
-        fixer = is_fixer_type(a["type"], sl_dir) or bool(FIXER.search(a["type"] + " " + a["desc"]))
+        slot = _run_slot(a["type"], sl_dir)[0]  # the run's snapshot knows the type: its slot decides, the name never
+        fixer = (slot.startswith("fix.") or bool(FIXER.search(a["desc"]))) if slot else \
+            bool(FIXER.search(a["type"] + " " + a["desc"]))
         segs = a["segments"]
         if not segs:  # no transcript: one segment from launch and stop times
             tid = a["hint"][0] if a["hint"] else None

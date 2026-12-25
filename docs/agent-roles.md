@@ -20,7 +20,7 @@ If `orchestrate.agent` is not `main`, the subagent defaults to sonnet, medium.
 
 ## Fields
 
-- `agent`: an agent type, `main` (orchestrate only), or a path ending `.md`. Agent values are printable ASCII without quotes or backslashes (the hook guards match them byte for byte).
+- `agent`: an agent type, `main` (orchestrate only), or a path ending `.md`. Agent values are printable ASCII without quotes or backslashes (the hook guards match them byte for byte). Harness built-ins the hook guards exempt (`Explore`, `Plan`, `general-purpose`, `claude-code-guide`, `cursor-guide`) are refused.
 - `model`: `haiku`, `sonnet` or `opus`.
 - `effort`: `low`, `medium`, `high`, `xhigh` or `max`.
 - `instructions`: text appended to the brief, at most 2000 characters, valid UTF-8. An empty value (`instructions=`) overrides and switches off instructions inherited from a lower layer; `unset` removes the field.

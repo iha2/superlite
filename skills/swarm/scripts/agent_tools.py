@@ -191,7 +191,7 @@ def _inline_items(val: str) -> list[str]:
 def _field(path: Path, key: str) -> list[str] | None:
     """Raw tool names of a frontmatter key, or None when the key is absent."""
     fm = _frontmatter(path)
-    pat = re.compile(rf"^{re.escape(key)}\s*:\s*(.*?)\s*$", re.I)
+    pat = re.compile(rf"^{re.escape(key)}\s*:\s*(.*?)\s*$")  # keys are case-sensitive, as Claude Code reads them
     for i, ln in enumerate(fm):
         m = pat.match(ln)
         if not m:
@@ -238,7 +238,7 @@ def check(slot: str, agent: str, cwd: Path) -> None:
                   f"Create it there or run: superlite-cli agent_roles unset {slot} agent")
     fix = f"superlite-cli agent_roles unset {slot} agent"
     tools = parse_tools(found)
-    denied = frozenset(_field(found, "disallowedtools") or [])
+    denied = frozenset(_field(found, "disallowedTools") or [])
     shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"
     if slot == "final_review":
         ro = roles.ALLOWED_ONLY[slot]

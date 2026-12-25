@@ -647,3 +647,38 @@ def test_kind_miss_reports_invalid_fixer_instead_of_falling_back(tmp_path, capsy
     assert routing.miss(["--task", "T3", "--plan", str(plan)]) == 2
     out = capsys.readouterr()
     assert "agent_roles:" in out.err and "fixer-sonnet" not in out.out
+
+
+def test_miscased_tools_key_is_not_a_tools_list(tmp_path):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True)
+    (d / "ro.md").write_text("---\nname: ro\ndescription: x\nTools: Read, Grep, Glob\n---\n", encoding="utf-8")
+    assert agent_tools.parse_tools(d / "ro.md") is None
+    with pytest.raises(roles.RolesError, match="no tools line"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_disallowed_tools_key_exact_case(tmp_path):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True)
+    (d / "w.md").write_text("---\nname: w\ndescription: x\ntools: Read, Edit, Write, Bash\ndisallowedTools: Bash\n---\n",
+                            encoding="utf-8")
+    with pytest.raises(roles.RolesError, match="Bash"):
+        agent_tools.check("review", "myplug:w", tmp_path)
+
+
+@pytest.mark.parametrize("name", ["Explore", "Plan", "general-purpose", "claude-code-guide"])
+def test_hook_exempt_builtin_names_refused(tmp_path, name):
+    _project(tmp_path, {"implement.standard": {"agent": name}})
+    with pytest.raises(roles.RolesError, match="hook guards exempt"):
+        roles.resolve("implement.standard", tmp_path)
+
+
+def test_configured_implementer_with_fix_in_its_name_counts_as_build(tmp_path):
+    import metrics
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "fixer-builder", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"implement.standard": {"agent": "my:fixer-builder"}})
+    run = tmp_path / ".superlite"
+    roles.snapshot(tmp_path)
+    slot = metrics._run_slot("my:fixer-builder", run)[0]
+    assert slot == "implement.standard" and not metrics.is_fixer_type("my:fixer-builder", run)

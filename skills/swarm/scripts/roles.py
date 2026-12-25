@@ -22,6 +22,9 @@ FIELDS = ("agent", "model", "effort", "instructions")
 MODELS = ("haiku", "sonnet", "opus")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MAX_INSTRUCTIONS = 2000
+# Harness built-in agent types the hooks exempt or treat specially (hooks/_edits): never a role's agent
+HOOK_EXEMPT = frozenset({"Explore", "explore", "Plan", "claude-code-guide", "cursor-guide", "general-purpose",
+                         "generalPurpose"})
 HARNESSES = ("claude-code", "codex", "cursor", "gemini", "hermes", "muse", "antigravity", "pi", "opencode", "kimi")
 SUBAGENT_DEFAULTS = {"model": "sonnet", "effort": "medium"}
 
@@ -139,6 +142,9 @@ def _check_value(label: str, slot: str, f: str, v) -> None:
         if not v.isascii() or any(c in v for c in '"\\') or not v.isprintable() or any(c.isspace() for c in v):
             raise RolesError(f"{where} = {v!r} must be printable ASCII without spaces, quotes or backslashes "
                              "(the hook guards match agent types byte for byte)")
+        if v in HOOK_EXEMPT:
+            raise RolesError(f"{where} = {v!r} is a harness built-in the hook guards exempt; use a superlite agent "
+                             "or your own agent type")
         if v == "main" and slot != "orchestrate":
             raise RolesError(f"{where} = \"main\" is for orchestrate only")
     if f == "instructions":
