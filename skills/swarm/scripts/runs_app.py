@@ -4,8 +4,8 @@ Key names passed to key(k): "up" "down" "left" "right" "enter" "esc" "f1" "backs
 "ctrl-c", "[" "]" and printable characters as themselves (" " is space).
 key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd), "install"
 (runtime runs plan_view.install_cmd()), or None.
-Views: welcome, list, detail, help, plan_pick, plan_read, install.
-List: up/down/j/k move, enter open, p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
+Views: welcome, list, new, detail, help, plan_pick, plan_read, install.
+List: up/down/j/k move, enter open, n new run (runs_new form), p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
 ? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
 f1 help, ? help, v tool view and o preview only when the input is empty, up/down/pgup/pgdn scroll the feed, home top,
 end back to following the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
@@ -29,6 +29,8 @@ import plan_view  # noqa: E402
 import question_picker  # noqa: E402
 import run_previews  # noqa: E402
 import run_detail  # noqa: E402
+from runs_box import BoxMixin  # noqa: E402
+from runs_new import NewRunMixin  # noqa: E402
 import runs_model  # noqa: E402
 import runs_render  # noqa: E402
 import state  # noqa: E402
@@ -45,13 +47,13 @@ READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), (
               ("esc/←", "back")]
 EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f"}
 SCROLL_KEYS = ("pgup", "pgdn", "home", "end")
-PICKER_FOOT = "esc  type instead"
 
 
-class App:
+class App(NewRunMixin, BoxMixin):
     def __init__(self, provider, root, clock, size):
         self.p, self.root, self.clock, self.size = provider, Path(root), clock, size
         self.color, self.ascii = False, bool(os.environ.get("SUPERLITE_ASCII"))
+        self._new_init()
         self.which, self.conn, self.model = shutil.which, "live", runs_model.RunsModel(clock())
         self.verbose = False  # the run feed's tool view, kept across runs
         self._asked_innomd = self._confirm = False
@@ -109,11 +111,13 @@ class App:
         if self.conn in ("expired", "disconnected"):
             self.conn = "live"
         self.model.load(runs, now)
+        self._select_pending()
         self._sync_detail()
 
     def load_runs(self, runs: list) -> None:
         """Replace the list with a fresh snapshot (a reconnect) and sync the open detail."""
         self.model.load(runs, self.clock())
+        self._select_pending()
         self._sync_detail()
 
     def apply_runs(self, runs: list) -> None:
@@ -121,6 +125,7 @@ class App:
         now = self.clock()
         for r in runs:
             self.model.apply(r, now)
+        self._select_pending()
         self._sync_detail()
 
     def _sync_detail(self) -> None:
@@ -157,6 +162,7 @@ class App:
                        "access": "", "owner_handle": "", "started_by": "", "url": "", "waiting_on": None,
                        "given": False, "shared": False, **upd}
             self.model.apply(upd, now)
+            self._select_pending()
         if self.detail is not None and ref == self.detail.ref:
             self.detail.on_event(ev)
             if kind == "status" and d.get("to") != "waiting":
@@ -171,6 +177,9 @@ class App:
         self.model.touch(now)
         if k == "ctrl-c":
             return "quit"
+        self.poll_send()
+        if k == "newline" and self.view != "new":
+            k = "enter"  # a pasted or Ctrl-J newline is Enter everywhere but in the request
         return getattr(self, "_k_" + self.view)(k, now)
 
     def _k_welcome(self, k, now):
@@ -185,6 +194,8 @@ class App:
             m.select(-1)
         elif k in ("enter", "right"):
             self._open_detail()
+        elif k == "n":
+            self._open_new()
         elif k == "p":
             self._open_plan("list")
         elif k == "o":
@@ -494,6 +505,8 @@ class App:
             return plan_view.help_lines(cols, o)
         if v == "list":
             return runs_render.list_screen(self.model, now, cols, rows, o)
+        if v == "new":
+            return self._new_screen(cols, rows, o)
         toast = o.get("toast", "")
         rule = "─" * cols
         if v == "detail":
@@ -532,17 +545,6 @@ class App:
         out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
-    def _feed_rule(self, cols, feed, o):
-        """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""
-        if self._feed_top is None:
-            return "─" * cols
-        new = self._new_rows(feed)
-        tag = f"↓ {new} new · End to follow" if new else "↑ scrolled · End to follow"
-        if o.get("ascii"):
-            tag = runs_render._ascii(tag)
-        tag = runs_render._paint(tag, "1;33", o)
-        return runs_render.clip("─ " + tag + " " + "─" * cols, cols)
-
     def _input_box(self, d, cols, now, o):
         """The bordered input box rows and the cursor (row in box, cell col), None when there is none."""
         mode = d.mode()
@@ -570,26 +572,10 @@ class App:
             text, code = {"reopen": "⏎ send · ← back", "ended": "← back"}.get(mode, BOX_FOOT), "2"
         return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
 
-    def _picker_box(self, cols, w, now, o):
-        """The picker in the box, its rows windowed around the focus so the frame keeps a feed row."""
-        pk = self.picker
-        rows, cur = pk.rows(w, o)
-        cap = max(self.size()[1] - 6, 1)
-        start = 0
-        if len(rows) > cap:
-            start = min(max(pk.focus - cap // 2, 0), len(rows) - cap)
-            rows = rows[start:start + cap]
-        if cur is not None:
-            cur = (cur[0] - start, cur[1]) if 0 <= cur[0] - start < len(rows) else None
-        text, until = self._flash
-        if text and now < until:
-            foot, code = text, ("31" if text[0] in "✗⚿" else "32")
-        else:
-            foot, code = PICKER_FOOT, "2"
-        return runs_render.input_box(cols, o, pk.title(), rows, foot, tone="1;33", foot_code=code), cur
-
     def cursor(self):
         """Where the real cursor sits (1-based row, col), or None to hide it."""
+        if self.view == "new":
+            return self._new_cursor()
         if self.view != "detail" or self._confirm or self.detail is None or self.detail.mode() == "ended":
             return None
         cols, rows = self.size()

@@ -19,16 +19,17 @@ if _HERE not in sys.path:
 import cloud_client  # noqa: E402
 import runs_pane  # noqa: E402
 
-ENTER = "\x1b[?1049h\x1b[?25l"
-LEAVE = "\x1b[?25h\x1b[?1049l"
+ENTER = "\x1b[?1049h\x1b[?25l\x1b[?2004h"  # bracketed paste: a pasted line break must not be Enter
+LEAVE = "\x1b[?2004l\x1b[?25h\x1b[?1049l"
 BACKOFF = (1, 2, 4, 8)
 POLL_S = 10
 VERBS = ("open", "close", "auto", "prefer", "clean")
+PASTE_S = 5.0  # a paste with no end marker this old is over
 ESC_WAIT = 0.05  # a lone ESC this old is the Escape key, not the start of a split sequence
 KEY_NAMES = {
     "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
     "\x1b[C": "right", "\x1bOC": "right", "\x1b[D": "left", "\x1bOD": "left",
-    "\r": "enter", "\n": "enter", "\x1b": "esc", "\x7f": "backspace", "\x08": "backspace",
+    "\r": "enter", "\n": "newline", "\x1b": "esc", "\x7f": "backspace", "\x08": "backspace",
     "\x1bOP": "f1", "\x1b[11~": "f1", "\x1b[[A": "f1",
     "\x1b[5~": "pgup", "\x1b[6~": "pgdn", "\x03": "ctrl-c",
     "\t": "tab", "\x1b[Z": "shift-tab",
@@ -155,6 +156,9 @@ class Runtime:
         self._vt = None
         self._last = None
         self._last_tick = float("-inf")
+        self._pasting = None  # the time the open paste began, else None
+        if hasattr(app, "wake"):
+            app.wake = lambda: self.q.put(_WAKE)  # a finished send repaints at once
 
     # -- terminal -----------------------------------------------------
     def _write(self, s: str) -> None:
@@ -264,6 +268,17 @@ class Runtime:
         """Return "close" (q or Ctrl-C: leave, then close the pane) or None."""
         with self.lock:  # the stream thread updates the model under this lock
             self.app.model.touch(now)
+        if key in ("\x1b[200~", "\x1b[201~"):
+            self._pasting = now if key == "\x1b[200~" else None
+            return None
+        if self._pasting is not None and (key == "\x1b" or now - self._pasting > PASTE_S):
+            self._pasting = None  # an unterminated paste that went quiet: Enter is Enter again
+        elif self._pasting is not None:
+            self._pasting = now  # activity keeps a long paste open: only an idle one expires
+        if self._pasting is not None and key in ("\r", "\n"):  # a pasted line break is never Enter
+            with self.lock:
+                in_form = getattr(self.app, "view", "") == "new"
+            key = "\n" if in_form else " "
         key = KEY_NAMES.get(key, key)
         if key == "ctrl-c":
             return "close"
@@ -307,6 +322,10 @@ class Runtime:
         owner = self.owner_of() or self.owner_pid
         if owner is not None and not self.alive(owner):
             return "owner"
+        poll = getattr(self.app, "poll_send", None)
+        if poll is not None:
+            with self.lock:
+                poll()
         with self.lock:  # idle_left iterates the runs the stream thread adds under this lock
             left = self.app.model.idle_left(now)
         if left is not None and left <= 0:
@@ -518,6 +537,22 @@ def pane_cmd(owner: int, root=None) -> str:
     return f"bash {shlex.quote(str(cli))} runs_tui{at} --owner-pid {owner}"
 
 
+def _wire_send(app, provider) -> None:
+    """Give the app what the new-run form needs from the registry and the folder."""
+    import cloud_factory
+    import factory_registry
+    app.origin = lambda root: cloud_factory.origin_repo(str(root)) or ""
+    name = getattr(provider, "name", "")
+
+    def safe(fn, default):
+        try:
+            return fn(name)
+        except (OSError, ValueError, KeyError, factory_registry.FactoryError):
+            return default
+    app.orch_default = lambda: safe(factory_registry.orchestrator_default, "ai")
+    app.superlite_ok = lambda: safe(factory_registry.superlite_enabled, False)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="runs_tui")
     ap.add_argument("--idle", type=float, default=20, help="minutes idle before the pane closes (0 = never)")
@@ -546,6 +581,7 @@ def main(argv=None) -> int:
     app = runs_app.App(provider, root, time.time, lambda: tuple(shutil.get_terminal_size((100, 30))))
     import cloud_watch
     app.color = cloud_watch.use_color(sys.stdout)
+    _wire_send(app, provider)
     app.model.idle_s = a.idle * 60 if a.idle > 0 else 0
     rt = Runtime(app, provider, out=sys.stdout, raw_factory=lambda: term_io.RawInput(sys.stdin),
                  vt_factory=lambda: term_io.VTOutput(sys.stdout), owner_pid=a.owner_pid,
