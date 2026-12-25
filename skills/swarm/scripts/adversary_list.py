@@ -229,7 +229,7 @@ def _update(item: dict, c: dict) -> None:
                 line=c["line"], url=c["url"], text=clean(c["body"]), resolvable=c["resolvable"], closed=c["resolved"])
     # a note on an open item says why it is open (`mark ID open`): our earlier reply does not close it again
     if item["state"] == "open" and c["done"] and not item.get("again") and (lost or not item.get("note")):
-        item.update(state=c["done"]["state"], sha=c["done"]["sha"], note="")
+        item.update(state=c["done"]["state"], sha=c["done"]["sha"], note=line(c["done"].get("text", "")))
         item.pop("lost", None)
     # `replied` stands in for our reply only until a reading shows that one: deleted later, it is posted again
     done = c["done"]
@@ -244,7 +244,7 @@ def _update(item: dict, c: dict) -> None:
 def _follow_reply(item: dict, done: dict | None) -> None:
     """`onhost`: a reading showed our reply. One that no longer does, of the same posts, means it was deleted: the
     item is open again. Not for a state set by hand, nor for a reply the host does not show yet (`replied`)."""
-    if item["state"] not in ("fixed", "answered") or item.get("manual") or item.get("replied"):
+    if item["state"] == "open" or item.get("manual") or item.get("replied"):
         return
     if done:
         item["onhost"] = True

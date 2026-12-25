@@ -270,6 +270,8 @@ def _found(item: dict, comment: dict, text: str) -> bool:
 
 
 def _already_posted(item: dict, comment: dict, wanted: str, sha: str, text: str) -> bool:
+    if wanted == item["state"] == "needs me" and not item.get("manual") and item.get("note") != lst.line(text):
+        return False  # another question than the one we posted
     if item.get("replied") == comment["fp"] and item["state"] == wanted and not item.get("again"):
         made = item.get("sha", "")  # we posted it: a reading can lag behind our own reply
     else:

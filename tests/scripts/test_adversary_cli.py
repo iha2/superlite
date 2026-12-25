@@ -2112,3 +2112,41 @@ def test_the_skill_has_no_approval_step():
         text = (root / name).read_text(encoding="utf-8")
         for flag in ("--consent", "--approve-contract", "contract --approve", "--wait-approval", "[--push]", "--push lets"):
             assert flag not in text, (name, flag)
+
+
+def test_an_unsure_comment_can_be_fixed_later(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "not sure")
+    run("sync")
+    assert run("reply", "P1", "--fixed", fake.head(), "--text", "the old order, test_one")[0] == 0
+    item = listed(repo).get("P1")
+    assert (item["state"], item["note"]) == ("fixed", "") and len(fake.replies) == 2 and fake.resolved == ["thread:1"]
+
+
+@pytest.mark.parametrize("synced", [True, False])
+def test_another_unsure_question_is_posted_too(run, repo, fake, synced):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "which order?")
+    if synced:
+        run("sync")
+    for _ in range(2):
+        assert run("reply", "P1", "--unsure", "--text", "which order,\nand why?")[0] == 0
+    assert [r.split("\n\n<!--")[0] for r in fake.replies] == ["which order?", "which order,\nand why?"]
+    assert listed(repo).get("P1")["note"] == "which order, and why?"
+
+
+def test_a_deleted_unsure_reply_opens_the_comment_and_is_posted_again(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    unsure = ("reply", "P1", "--unsure", "--text", "which order?")
+    run(*unsure)
+    run("sync")
+    fake.threads["thread:1"]["messages"].pop()
+    out = run("watch", "--first", "--limit", "0")
+    assert out[0] == 0 and "our reply was deleted" in out[1]
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "open"
+    assert run(*unsure)[0] == 0 and len(fake.replies) == 2
+    assert listed(repo).get("P1")["state"] == "needs me"

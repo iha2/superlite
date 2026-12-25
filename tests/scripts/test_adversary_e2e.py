@@ -412,3 +412,34 @@ def test_a_draft_is_not_ready(world):
     settled(world)
     world.side.draft()
     world.not_ready("the PR is a draft")
+
+
+def test_a_doubt_stays_open_on_the_pr_and_survives_a_lost_list(world):
+    """A thread and, for each host, something a reply can only link to: a review body or a task."""
+    fake = world.side.fake
+    thread = world.side.thread("which order?", bot=True)
+    fake.add_review("which name?") if world.side.n == 9 else fake.add_task("which name?")
+    world.contract()
+    world.audit()
+    world.ok("sync")
+    world.ok("show", "--open")
+    for item in ("P1", "P2"):
+        world.ok("reply", item, "--unsure", "--text", f"Not sure about {item}: C1 does not say")
+    assert not world.side.resolved(thread)
+    posted = world.side.written()
+    lst.path_for(world.work, host.target(world.work, str(world.side.n))).unlink()
+    world.ok("sync")
+    status = world.ok("status")
+    for item in ("P1", "P2"):
+        assert f"{item} needs me" in status and f"Not sure about {item}: C1 does not say" in status
+        world.ok("show", item)
+        world.ok("reply", item, "--unsure", "--text", f"Not sure about {item}: C1 does not say")
+    assert world.side.written() == posted
+    world.contract()
+    world.audit()
+    world.reviewed()
+    world.not_ready("P1 needs me", "P2 needs me")
+    world.ok("reply", "P1", "--answered", "--text", "the old order")
+    world.ok("reply", "P2", "--fixed", world.head(), "--text", "renamed")
+    assert world.side.resolved(thread)
+    assert world.run("ready") == 0, world.out

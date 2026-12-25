@@ -24,6 +24,7 @@ import base  # noqa: E402
 
 MARK = re.compile(r"<!-- adversary(?::(?P<state>fixed|answered|unsure))?(?P<rest>[^>]*)-->")
 FIELD = re.compile(r"\b(sha|for|fp)=(\S+)")
+LINK = re.compile(r"(?:Re: )?https?://\S+\r?\n\r?\n")  # what an adapter puts before a reply that has no thread
 SHA = re.compile(r"\bFixed in ([0-9a-f]{7,40})\b")
 NUMBER = re.compile(r"#?([0-9]+)")
 SCP = re.compile(r"(?:[^@/:]+@)?(?P<host>[^/:]{2,}):(?P<path>.*)")
@@ -55,13 +56,15 @@ def marker(state: str, key: str, fp: str, sha: str = "") -> str:
 
 
 def read_marker(body: str) -> dict | None:
-    """{state, sha, for, fp} of our marker in body, else None. The old plugin's bare marker has no `for` or `fp`."""
+    """{state, sha, for, fp} of our marker in body, else None; a `needs me` one also has text,
+    the doubt it posted. The old plugin's bare marker has no `for` or `fp`."""
     m = MARK.search(body or "")
     if not m:
         return None
     out = {"state": m["state"] or "", "sha": "", "for": "", "fp": "", **dict(FIELD.findall(m["rest"]))}
     if out["state"] == "unsure":
-        out["state"] = "needs me"
+        text = body[:m.start()]
+        out.update(state="needs me", text=text[link.end():] if (link := LINK.match(text)) else text)
     if not out["state"]:
         old = SHA.search(body)
         out.update(state="fixed" if old else "answered", sha=old[1] if old else "")
