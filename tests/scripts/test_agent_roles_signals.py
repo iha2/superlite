@@ -46,22 +46,33 @@ def agents_dir(tmp_path):
     return d
 
 
+def _snap(tmp_path, slots):
+    """A run folder whose agent-roles snapshot holds the given {slot: (agent, model, agent_src, model_src)}."""
+    import json
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    body = {s: {"agent": a, "model": m, "sources": {"agent": sa, "model": sm}} for s, (a, m, sa, sm) in slots.items()}
+    (run / "agent-roles.resolved.json").write_text(json.dumps({"slots": body, "types": {}}), encoding="utf-8")
+    return run
+
+
 def test_overridden_model_is_requested(tmp_path, fake):
-    fake["over"]["fix.tier1"] = ("superlite:fixer-sonnet", "opus")
-    tiers = ls.agent_tiers(agents_dir(tmp_path))
+    run = _snap(tmp_path, {"fix.tier1": ("superlite:fixer-sonnet", "opus", "default", "project"),
+                           "fix.tier3": ("superlite:fixer-opus", "opus", "default", "default")})
+    tiers = ls.agent_tiers(agents_dir(tmp_path), run)
     assert tiers["fixer-sonnet"] == "opus"
     assert ls.model_mismatches([{"ev": "launch", "type": "superlite:fixer-sonnet", "model": "claude-opus-4"}], tiers) == []
 
 
 def test_custom_type_model(tmp_path, fake):
-    fake["over"]["fix.tier3"] = ("my:fix", "haiku")
-    tiers = ls.agent_tiers(agents_dir(tmp_path))
+    run = _snap(tmp_path, {"fix.tier3": ("my:fix", "haiku", "project", "project")})
+    tiers = ls.agent_tiers(agents_dir(tmp_path), run)
     assert tiers["fix"] == "haiku"
 
 
 def test_roles_error_falls_back(tmp_path, fake):
-    fake["err"] = True
-    tiers = ls.agent_tiers(agents_dir(tmp_path))
+    """A run without a snapshot (invalid settings remove it) keeps the agent files' tiers."""
+    tiers = ls.agent_tiers(agents_dir(tmp_path), tmp_path / "no-run")
     assert tiers == {"fixer-sonnet": "sonnet", "fixer-opus": "opus"}
 
 

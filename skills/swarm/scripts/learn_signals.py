@@ -110,8 +110,9 @@ def _family(model: str) -> str:  # O(1)
     return next((f for f in FAMILIES if f in low), low)
 
 
-def agent_tiers(agents_dir) -> dict:  # O(files)
-    """Agent type name -> requested model family, from each agent file's `model:` frontmatter line."""
+def agent_tiers(agents_dir, sl_dir=None) -> dict:  # O(files)
+    """Agent type name -> requested model family, from each agent file's `model:` frontmatter line, overlaid with
+    the configured roles of the run in `sl_dir` (its agent-roles snapshot; default: this checkout's run folder)."""
     out: dict = {}
     try:
         files = sorted(Path(agents_dir).glob("*.md"))
@@ -124,34 +125,43 @@ def agent_tiers(agents_dir) -> dict:  # O(files)
             continue
         if m:
             out[f.stem] = _family(m.group(1))
-    return _overlay_roles(out)
+    return _overlay_roles(out, sl_dir)
 
 
 def _short(agent: str) -> str:
     return agent.rsplit(":", 1)[-1].removesuffix(".md").rsplit("/", 1)[-1]
 
 
-def _overlay_roles(tiers: dict) -> dict:  # O(slots)
-    """Overlay configured slots' resolved models on the file tiers, keyed by the agent's short name. Only a name
-    some configured slot uses changes; every slot using that name counts, an unconfigured one with its file
-    model. A name that slots ask different models for maps to "" (ambiguous: never a mismatch, never inferred
-    from the spelling). Roles unavailable or invalid: the file tiers."""
+def _run_slots(sl_dir=None) -> dict:
+    """{slot: resolved} from the run's own agent-roles snapshot; {} when it has none."""
     try:
-        import roles
-        cwd = Path.cwd()
-        fams: dict = {}
-        configured: set = set()
-        for slot in roles.SLOTS:
-            r = roles.resolve(slot, cwd)
-            agent, src = str(r.get("agent") or ""), r.get("sources") or {}
-            if agent in ("", "main") or not r.get("model"):
-                continue
-            name = _short(agent)
-            is_set = any(src.get(f) != "default" for f in ("agent", "model"))
-            fams.setdefault(name, set()).add(_family(r["model"]) if is_set else tiers.get(name, _family(r["model"])))
-            configured |= {name} if is_set else set()
-    except (ValueError, OSError, AttributeError, ImportError):  # RolesError is a ValueError
-        return tiers
+        import base
+        import state
+        d = Path(sl_dir) if sl_dir else state.run_dir(Path.cwd())
+        snap = base.read_json(d / "agent-roles.resolved.json", {})
+    except (OSError, ValueError, ImportError):
+        return {}
+    slots = snap.get("slots") if isinstance(snap, dict) else None
+    return slots if isinstance(slots, dict) else {}
+
+
+def _overlay_roles(tiers: dict, sl_dir=None) -> dict:  # O(slots)
+    """Overlay the run's configured slots (from its snapshot, not the current settings) on the file tiers, keyed
+    by the agent's short name. Only a name some configured slot uses changes; every slot using that name counts,
+    an unconfigured one with its file model. A name that slots ask different models for maps to "" (ambiguous:
+    never a mismatch, never inferred from the spelling). No snapshot: the file tiers."""
+    fams: dict = {}
+    configured: set = set()
+    for r in _run_slots(sl_dir).values():
+        if not isinstance(r, dict):
+            continue
+        agent, src = str(r.get("agent") or ""), r.get("sources") or {}
+        if agent in ("", "main") or not r.get("model"):
+            continue
+        name = _short(agent)
+        is_set = any(src.get(f) != "default" for f in ("agent", "model"))
+        fams.setdefault(name, set()).add(_family(r["model"]) if is_set else tiers.get(name, _family(r["model"])))
+        configured |= {name} if is_set else set()
     out = dict(tiers)
     for name in configured:
         out[name] = next(iter(fams[name])) if len(fams[name]) == 1 else ""

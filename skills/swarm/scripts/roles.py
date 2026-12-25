@@ -281,7 +281,7 @@ def resolve_all_with(lays, cwd: Path, harness: str = "claude-code") -> dict[str,
     on disk. Raises RolesError like resolve_all (also for one agent shared by different roles); touches no
     module state."""
     slots = {s: resolve(s, cwd, harness, _lays=lays) for s in SLOTS}
-    _check_shared(slots)
+    _check_shared(slots, Path(cwd))
     return slots
 
 
@@ -289,21 +289,26 @@ def _role(slot: str) -> str:
     return slot.split(".")[0]
 
 
-def canonical(agent: str) -> str:
-    """A built-in agent's short name (`fixer-sonnet`) as its full type (`superlite:fixer-sonnet`); others as given."""
+def canonical(agent: str, cwd: Path | None = None) -> str:
+    """A built-in agent's short name (`fixer-sonnet`) as its full type (`superlite:fixer-sonnet`), unless a project
+    or user agent of that name exists (Claude Code launches that one); others as given."""
     if ":" in agent or agent.endswith(".md"):
         return agent
     full = f"superlite:{agent}"
-    return full if any(d["agent"] == full for d in DEFAULTS.values()) else agent
+    if not any(d["agent"] == full for d in DEFAULTS.values()):
+        return agent
+    import agent_tools  # lazy: agent_tools imports roles
+    own = cwd is not None and any((d / f"{agent}.md").is_file() for d in agent_tools.user_dirs(Path(cwd)))
+    return agent if own else full
 
 
-def _check_shared(slots: dict) -> None:
+def _check_shared(slots: dict, cwd: Path | None = None) -> None:
     """One agent may fill several slots of one role (implement tiers, fix tiers) but not different roles: the
     hook guards classify a launch by its agent type, so a fixer shared with review would lose its tier guard.
     Built-in short names count as their full type."""
     seen: dict[str, str] = {}
     for s, r in slots.items():
-        agent = canonical(r["agent"])
+        agent = canonical(r["agent"], cwd)
         if agent == "main":
             continue
         first = seen.setdefault(agent, s)
@@ -334,11 +339,11 @@ def _types(cwd: Path, agents: dict | None = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for s in SLOTS:  # exact configured types (and the full form of a built-in short name) first
         a = agents[s]
-        for n in ([] if a == "main" else {a, canonical(a)}):
+        for n in ([] if a == "main" else {a, canonical(a, cwd)}):
             out[n] = s
     exact = set(out)
     for s in SLOTS:  # generated short aliases never overwrite an exact type; a later tier wins among themselves
-        for n in ([] if agents[s] == "main" else _names(canonical(agents[s]))):
+        for n in ([] if agents[s] == "main" else _names(canonical(agents[s], cwd))):
             if n not in exact:
                 out[n] = s
     for s in SLOTS:

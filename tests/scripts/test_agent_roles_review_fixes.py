@@ -134,6 +134,7 @@ def _project(tmp_path, agents):
 def test_shared_agent_name_is_ambiguous_not_inferred(tmp_path):
     import learn_signals
     _project(tmp_path, {"fix.tier3": {"agent": "superlite:fixer-sonnet"}})  # tier3 asks opus, tier1 sonnet
+    roles.snapshot(tmp_path)  # learn signals judge a run by its own snapshot
     tiers = learn_signals.agent_tiers(SCRIPTS.parents[2] / "agents")
     assert tiers["fixer-sonnet"] == ""
     assert learn_signals.requested_family("superlite:fixer-sonnet", tiers) == ""
@@ -144,6 +145,7 @@ def test_shared_agent_name_is_ambiguous_not_inferred(tmp_path):
 def test_unshared_configured_model_still_overlays(tmp_path):
     import learn_signals
     _project(tmp_path, {"fix.tier1": {"model": "opus"}})
+    roles.snapshot(tmp_path)
     assert learn_signals.agent_tiers(SCRIPTS.parents[2] / "agents")["fixer-sonnet"] == "opus"
 
 
@@ -337,6 +339,7 @@ def test_path_agent_requested_family_uses_short_name(tmp_path):
     import learn_signals
     f = _agent(tmp_path / "custom", "fixer-opus", "Read, Edit, Write, Bash")
     _project(tmp_path, {"fix.tier3": {"agent": "custom/fixer-opus.md", "model": "haiku"}})
+    roles.snapshot(tmp_path)
     tiers = learn_signals.agent_tiers(tmp_path / "none")
     assert learn_signals.requested_family("custom/fixer-opus.md", tiers) == "haiku"
 
@@ -432,3 +435,20 @@ def test_builtin_short_name_counts_as_full_type_when_shared(tmp_path):
     _project(tmp_path, {"review": {"agent": "fixer-sonnet"}})
     with pytest.raises(roles.RolesError, match=r"fix\.tier1 and review"):
         roles.resolve_all(tmp_path)
+
+
+def test_learn_overlay_ignores_settings_changed_after_the_run(tmp_path):
+    import learn_signals
+    _project(tmp_path, {"fix.tier1": {"model": "opus"}})
+    roles.snapshot(tmp_path)
+    run = tmp_path / ".superlite"
+    _project(tmp_path, {"fix.tier1": {"model": "haiku"}})  # changed later, snapshot not refreshed
+    assert learn_signals.agent_tiers(SCRIPTS.parents[2] / "agents", run)["fixer-sonnet"] == "opus"
+
+
+def test_project_agent_named_like_a_builtin_is_the_users(tmp_path):
+    own = _agent(tmp_path / ".claude" / "agents", "implementer", "Read, Edit, Write, Bash")
+    assert agent_tools.find_definition("implementer", tmp_path)[0] == own
+    _project(tmp_path, {"review": {"agent": "implementer"}})
+    slots = roles.resolve_all(tmp_path)  # the user's own agent, not superlite:implementer: no cross-role share
+    assert slots["review"]["agent"] == "implementer"

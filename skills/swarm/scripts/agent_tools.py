@@ -25,6 +25,11 @@ def _dirs(cwd: Path) -> list[Path]:
     return [Path(cwd) / ".claude" / "agents", _config_dir() / "agents"]
 
 
+def user_dirs(cwd: Path) -> list[Path]:
+    """The project and user agent folders, which Claude Code searches for an unqualified agent name."""
+    return _dirs(cwd)
+
+
 def _plugin_hits(root: Path, name: str, max_dirs: int = 20000, max_depth: int = 8) -> list[Path]:
     """Sorted `**/agents/<name>.md` under root; symlinks are not followed and the walk is bounded."""
     hits: list[Path] = []
@@ -56,8 +61,9 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
         p = p if p.is_absolute() else cwd / p
         return (p if p.is_file() else None), [p]
     plugin, _, name = agent.rpartition(":")
-    if not plugin and (REPO_AGENTS / f"{name}.md").is_file() and _is_default_short(name):
-        plugin = "superlite"  # a default agent's short name (fixer-opus) is superlite's own agent
+    own = not plugin and any((d / f"{name}.md").is_file() for d in _dirs(cwd))
+    if not plugin and not own and (REPO_AGENTS / f"{name}.md").is_file() and _is_default_short(name):
+        plugin = "superlite"  # a default agent's short name, with no project/user agent of that name
     searched: list[Path] = []
     if plugin == "superlite":
         searched.append(REPO_AGENTS)
