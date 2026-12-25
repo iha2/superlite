@@ -176,7 +176,13 @@ if [ "$tool" = Agent ] || [ "$tool" = Task ]; then
       role=""
       if [ -n "$st" ] && [ -f "$sd/agent-roles.resolved.json" ]; then
         IFS= read -r -d '' sj < "$sd/agent-roles.resolved.json" || true
-        sj="${sj#*\"types\"}"
+        # The "types" object key: "types" followed by `: {` (a string value "types" is followed by , or }).
+        re_types='^[[:space:]]*:[[:space:]]*\{'
+        while [[ $sj == *'"types"'* ]]; do
+          sj="${sj#*\"types\"}"
+          [[ $sj =~ $re_types ]] && break
+        done
+        [[ $sj =~ $re_types ]] || sj=""
         re_role='^[[:space:]]*:[[:space:]]*"([a-z_.0-9]+)"'
         while [[ $sj == *"\"$st\""* ]]; do
           sj="${sj#*"\"$st\""}"

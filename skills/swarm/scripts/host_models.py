@@ -216,30 +216,41 @@ def parse_dispatch_line(line: str) -> dict | None:  # O(w)
     tier = tier_m.group(1) if tier_m else "sonnet"
     # resume: first agent= is the pool id; fresh: last agent= is the type
     agent = (agent_ms[0] if decision == "resume" else (agent_ms[-1] if agent_ms else None))
-    return {"tasks": tasks, "decision": decision, "tier": tier, "agent": agent}
+    model_m, effort_m = re.search(r"\bmodel=(\S+)", line), re.search(r"\beffort=(\S+)", line)
+    return {"tasks": tasks, "decision": decision, "tier": tier, "agent": agent,
+            "model": model_m.group(1) if model_m else None, "effort": effort_m.group(1) if effort_m else None}
+
+
+def _printed_job(parsed: dict, resolved: dict) -> str | None:
+    """The job for a dispatch line that prints the role's model (a configured slot): it names the slot's own
+    model even when one agent type fills two implement tiers."""
+    job = _MODEL_JOB.get(parsed.get("model") or "")
+    if job == "build" and parsed.get("effort") in ("high", "xhigh", "max"):
+        job = "build-hard"
+    return job if job and job in (resolved.get("jobs") or {}) else None
 
 
 def swarm_lines(dispatch_lines, resolved: dict) -> list[str]:  # O(R)
     """Group dispatch stdout lines into a SWARM block by tier. Multitask when agents>1."""
-    by_tier: dict[str, list[dict]] = {}
+    by_tier: dict[tuple, list[dict]] = {}
     for raw in dispatch_lines:
         parsed = parse_dispatch_line(raw)
         if not parsed:
             continue
         job = job_for(resolved, tier=parsed["tier"], agent=parsed["agent"] if parsed["decision"] == "fresh" else None)
         if parsed["decision"] == "fresh" and parsed["agent"]:
-            job = job_for(resolved, agent=parsed["agent"]) or job
+            job = _printed_job(parsed, resolved) or job_for(resolved, agent=parsed["agent"]) or job
         job = job or "build"
         parsed["job"] = job
         parsed["slug"] = slug_for(resolved, job)
-        by_tier.setdefault(parsed["tier"], []).append(parsed)
+        by_tier.setdefault((parsed["tier"], job), []).append(parsed)  # one group per tier and job
     if not by_tier:
         return []
     out = [
         "SWARM host=%s parallel=%s swarm_by=%s"
         % (resolved.get("host", "?"), resolved.get("parallel", "multitask"), resolved.get("swarm_by", "tier"))
     ]
-    for tier, items in by_tier.items():
+    for (tier, _job), items in by_tier.items():
         n = len(items)
         mode = "multitask" if n > 1 else "task"
         out.append(

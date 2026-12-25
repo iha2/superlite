@@ -510,3 +510,34 @@ def test_unused_builtin_short_name_keeps_its_default_slot(tmp_path):
     types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
     assert types["fixer-sonnet"] == "fix.tier1" and types["superlite:fixer-sonnet"] == "fix.tier1"
     assert types["my:fixer-sonnet"] == "review"
+
+
+def test_hook_types_key_not_confused_by_a_types_value(tmp_path):
+    """The hook finds the top-level types object, not an instructions value "types"."""
+    import subprocess, shutil, os
+    proj = tmp_path / "p"
+    (proj / ".superlite").mkdir(parents=True)
+    (proj / ".superlite" / "pool.json").write_text("{}")
+    (proj / ".superlite" / "dispatch.json").write_text(json.dumps({"batches": [["T1", "T2"]]}))
+    snap = {"slots": {"orchestrate": {"instructions": "types", "sources": {"model": "default"}}},
+            "types": {"model": "implement.standard"}}
+    (proj / ".superlite" / "agent-roles.resolved.json").write_text(json.dumps(snap, indent=1))
+    raw = json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "model", "prompt": "Build T1 now"}})
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(proj)}
+    env.pop("CLAUDE_CODE_SESSION_ID", None)
+    hook = SCRIPTS.parents[2] / "hooks" / "pre-tool"
+    r = subprocess.run([shutil.which("bash"), str(hook)], input=raw, capture_output=True, text=True, env=env)
+    assert r.returncode == 2 and "Printed batches" in r.stderr  # classified as an implementer: batch-guarded
+
+
+def test_swarm_uses_printed_model_and_groups_by_job():
+    import host_models
+    resolved = {"host": "cursor", "tier_to_job": {"sonnet": "build", "haiku": "mechanical"},
+                "agent_to_job": {"superlite:implementer": "build"},
+                "jobs": {"mechanical": "m", "build": "b", "build-hard": "bh", "judge": "j"}}
+    lines = ["T1 agent=a1 tier=sonnet", "T2 fresh tier=sonnet agent=my:coder model=opus effort=medium",
+             "T3 fresh tier=haiku agent=my:coder model=haiku effort=high"]
+    out = host_models.swarm_lines(lines, resolved)
+    assert "  tier=sonnet job=build slug=b mode=task agents=1" in out
+    assert "  tier=sonnet job=judge slug=j mode=task agents=1" in out
+    assert "  tier=haiku job=mechanical slug=m mode=task agents=1" in out
