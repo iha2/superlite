@@ -289,3 +289,28 @@ def test_failure_after_leaving_the_form_is_a_toast(fake, tmp_path, clock):
     assert woke.wait(5)
     a.poll_send()
     assert "quota exceeded" in text(a)
+
+
+def test_lost_paste_end_marker_does_not_turn_enter_into_newline(fake, tmp_path, clock):
+    import io
+    import runs_tui
+    a = make(fake, tmp_path, clock)
+    a.key("n")
+    a.form.focus = "request"
+    rt = runs_tui.Runtime(a, fake, out=io.StringIO(), raw_factory=lambda: None, close=lambda: None)
+    rt._handle_key("\x1b[200~", 0.0)
+    rt._handle_key("\r", 1.0)  # still pasting: a newline
+    assert a.form.request.buf == "\n"
+    rt._handle_key("\r", 100.0)  # the marker never came: Enter again, which refuses the empty repo/request here
+    assert rt._pasting is None
+
+
+def test_pasted_line_break_in_the_detail_box_is_a_space(fake, tmp_path, clock):
+    import io
+    import runs_tui
+    a = make(fake, tmp_path, clock)
+    a.key("enter")
+    rt = runs_tui.Runtime(a, fake, out=io.StringIO(), raw_factory=lambda: None, close=lambda: None)
+    for k in ["\x1b[200~", "a", "\r", "b", "\x1b[201~"]:
+        rt._handle_key(k, 0.0)
+    assert a.editor.buf == "a b"

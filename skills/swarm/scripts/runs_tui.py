@@ -24,6 +24,7 @@ LEAVE = "\x1b[?2004l\x1b[?25h\x1b[?1049l"
 BACKOFF = (1, 2, 4, 8)
 POLL_S = 10
 VERBS = ("open", "close", "auto", "prefer", "clean")
+PASTE_S = 5.0  # a paste with no end marker this old is over
 ESC_WAIT = 0.05  # a lone ESC this old is the Escape key, not the start of a split sequence
 KEY_NAMES = {
     "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
@@ -155,7 +156,7 @@ class Runtime:
         self._vt = None
         self._last = None
         self._last_tick = float("-inf")
-        self._pasting = False
+        self._pasting = None  # the time the open paste began, else None
         if hasattr(app, "wake"):
             app.wake = lambda: self.q.put(_WAKE)  # a finished send repaints at once
 
@@ -268,10 +269,14 @@ class Runtime:
         with self.lock:  # the stream thread updates the model under this lock
             self.app.model.touch(now)
         if key in ("\x1b[200~", "\x1b[201~"):
-            self._pasting = key == "\x1b[200~"
+            self._pasting = now if key == "\x1b[200~" else None
             return None
-        if self._pasting and key == "\r":
-            key = "\n"  # a pasted line break is a newline, never Enter
+        if self._pasting is not None and (key == "\x1b" or now - self._pasting > PASTE_S):
+            self._pasting = None  # a lost end marker must not turn Enter into a newline for good
+        if self._pasting is not None and key in ("\r", "\n"):  # a pasted line break is never Enter
+            with self.lock:
+                in_form = getattr(self.app, "view", "") == "new"
+            key = "\n" if in_form else " "
         key = KEY_NAMES.get(key, key)
         if key == "ctrl-c":
             return "close"
