@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import sys
@@ -183,3 +184,14 @@ def test_plan_404_still_raises_with_status():
         with pytest.raises(CloudError) as e:
             Client(URL, TOKEN).plan("r1")
     assert e.value.status == 404
+
+
+@pytest.mark.parametrize("when", ["connect", "read"])
+def test_cut_off_response_is_a_cloud_error(when):
+    broken = http.client.IncompleteRead(b"{") if when == "read" else http.client.BadStatusLine("")
+    resp = Resp()
+    resp.read = mock.Mock(side_effect=broken)
+    with mock.patch("urllib.request.urlopen", **({"return_value": resp} if when == "read" else {"side_effect": broken})):
+        with pytest.raises(CloudError) as e:
+            Client(URL, TOKEN).task("t_9")
+    assert str(e.value) == f"cloud unreachable: {URL}" and e.value.status is None

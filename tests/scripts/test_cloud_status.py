@@ -314,3 +314,31 @@ def test_status_is_fetched_only_for_an_entry_sync(env, monkeypatch, capsys, whic
     _run_main(monkeypatch, capsys)
     _run_main(monkeypatch, capsys)
     assert calls == [1]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_attached_shows_when_every_response_is_cut_off(env, monkeypatch, capsys, which):
+    import urllib.request
+
+    import cloud_client
+    (env / "sl" / "attach").mkdir(parents=True)
+    (env / "sl" / "attach" / "test-session.json").write_text(json.dumps({"run": "login_fix", "id": "t_9"}))
+
+    def cut_off(*a, **kw):
+        raise http.client.IncompleteRead(b"{")
+    monkeypatch.setattr(urllib.request, "urlopen", cut_off)
+    monkeypatch.setattr(cloud_status, "_make_client", lambda: cloud_client.Client("http://cloud.test:9", "tok"))
+    monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
+    assert _run_main(monkeypatch, capsys) == "ATTACHED login_fix"
+
+
+def test_plugin_entries_are_written_when_the_cloud_sync_fails(env, monkeypatch, capsys):
+    import factory_status
+    _status_client(monkeypatch, http.client.IncompleteRead(b"{"))
+    provider = types.SimpleNamespace(status=lambda: {"runs": [{"name": "r1", "status": "running"}]})
+    monkeypatch.setattr(factory_status, "_plugin_names", lambda: (["lab"], 2))
+    monkeypatch.setattr(factory_status, "_provider", lambda name: provider)
+    monkeypatch.setattr(cloud_status, "main", factory_status.main)
+    assert _run_main(monkeypatch, capsys) == ""
+    for kind in ("attach", "watch"):
+        assert (env / "ch" / "skills" / f"superlite-{kind}-lab-r1" / factory_status.MARKER).exists()
