@@ -285,7 +285,7 @@ class NewRunMixin:
         for run, until, sel_at in reversed(self._pending):  # the newest send wins
             ref = self._find_sent(run, run.get("name") or run.get("id") or "", list(m._runs.values()))
             if ref is None:
-                if now < until:
+                if now < until and not picked:  # a newer send already took the selection: older claims end
                     keep.append((run, until, sel_at))
                 continue
             if picked:
