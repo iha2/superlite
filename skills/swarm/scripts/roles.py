@@ -136,8 +136,8 @@ def _check_value(label: str, slot: str, f: str, v) -> None:
     if f == "agent":
         if not isinstance(v, str) or not v.strip():
             raise RolesError(f"{where} = {v!r} must be an agent type or a path ending .md")
-        if not v.isascii() or any(c in v for c in '"\\') or not v.isprintable():
-            raise RolesError(f"{where} = {v!r} must be printable ASCII without quotes or backslashes "
+        if not v.isascii() or any(c in v for c in '"\\') or not v.isprintable() or any(c.isspace() for c in v):
+            raise RolesError(f"{where} = {v!r} must be printable ASCII without spaces, quotes or backslashes "
                              "(the hook guards match agent types byte for byte)")
         if v == "main" and slot != "orchestrate":
             raise RolesError(f"{where} = \"main\" is for orchestrate only")
@@ -298,8 +298,8 @@ def canonical(agent: str, cwd: Path | None = None) -> str:
     if not any(d["agent"] == full for d in DEFAULTS.values()):
         return agent
     import agent_tools  # lazy: agent_tools imports roles
-    dirs = getattr(agent_tools, "user_dirs", None)
-    own = cwd is not None and dirs is not None and any((d / f"{agent}.md").is_file() for d in dirs(Path(cwd)))
+    has_own = getattr(agent_tools, "has_own", None)
+    own = cwd is not None and has_own is not None and has_own(agent, Path(cwd))
     return agent if own else full
 
 
@@ -375,13 +375,13 @@ def dispatch_suffix(slot: str, cwd: Path) -> str:
     return out
 
 
-def snapshot(cwd: Path) -> Path:
+def snapshot(cwd: Path, harness: str = "claude-code") -> Path:
     """Write .superlite/agent-roles.resolved.json and one agent-roles/<slot>.md per slot with instructions
     (stale ones removed). Raises RolesError on invalid settings before writing anything."""
     cwd = Path(cwd)
     out = state.path(cwd, "agent-roles.resolved.json")
     try:
-        slots = resolve_all(cwd)
+        slots = resolve_all(cwd, harness)
     except RolesError:
         out.unlink(missing_ok=True)  # a stale snapshot would keep the hooks on the old settings
         raise

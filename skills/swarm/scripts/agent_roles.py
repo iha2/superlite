@@ -105,6 +105,8 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
         agent = fields.get("agent")
         if agent and agent not in (roles.DEFAULTS[slot]["agent"], "main"):
             agent_tools.check(slot, agent, cwd)
+    if is_global:  # the global file must hold in every repo: on its own over the defaults, too
+        roles.resolve_all_with([("global", path, new)], cwd)
     roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd)
     _p, doc, _raw = roles.read_raw(kind, cwd)
     doc = dict(doc)
@@ -214,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "check":
             return _check(cwd, _harness(args))
         if args.cmd == "snapshot":
-            print(roles.snapshot(cwd))
+            print(roles.snapshot(cwd, _harness(args)))
             return 0
         if args.cmd == "set":
             return _set(cwd, args)

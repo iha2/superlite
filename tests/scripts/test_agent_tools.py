@@ -82,7 +82,7 @@ def test_not_found_lists_dirs(tmp_path):
 
 
 def test_missing_tools_message(tmp_path):
-    p = mk(tmp_path / ".claude" / "agents" / "strict.md", fm("Read, Grep"))
+    p = mk(tmp_path / ".claude" / "agents" / "strict.md", fm("Read, Grep").replace("name: x", "name: strict"))
     with pytest.raises(FakeErr) as e:
         agent_tools.check("review", "strict", tmp_path)
     s = str(e.value)

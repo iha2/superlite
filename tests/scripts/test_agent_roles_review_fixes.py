@@ -541,3 +541,85 @@ def test_swarm_uses_printed_model_and_groups_by_job():
     assert "  tier=sonnet job=build slug=b mode=task agents=1" in out
     assert "  tier=sonnet job=judge slug=j mode=task agents=1" in out
     assert "  tier=haiku job=mechanical slug=m mode=task agents=1" in out
+
+
+def test_global_set_valid_on_its_own_not_only_with_this_projects_overrides(tmp_path, capsys):
+    _project(tmp_path, {"orchestrate": {"agent": "superlite:orchestrator"}})
+    assert agent_roles.main(["set", "orchestrate", "model=opus", "--global"]) == 2
+    assert "with agent main" in capsys.readouterr().err
+    assert not agent_specs.preferences_path().exists()
+
+
+def test_snapshot_command_uses_and_checks_harness(tmp_path, capsys):
+    _project(tmp_path, {"review": {"model": "opus"}})
+    assert agent_roles.main(["snapshot", "--harness", "gemnii"]) == 2
+    assert agent_roles.main(["snapshot", "--harness", "gemini"]) == 0
+    snap = json.loads((tmp_path / ".superlite" / "agent-roles.resolved.json").read_text(encoding="utf-8"))
+    assert any("ignored on gemini" in w for w in snap["slots"]["review"]["warnings"])
+
+
+def test_project_agents_found_from_a_subdirectory(tmp_path):
+    _git(tmp_path, "init", "-q")
+    f = _agent(tmp_path / ".claude" / "agents", "coder", "Read, Edit, Write, Bash")
+    sub = tmp_path / "src" / "deep"
+    sub.mkdir(parents=True)
+    assert agent_tools.find_definition("coder", sub)[0].resolve() == f.resolve()
+
+
+def test_unreadable_definition_is_an_agent_roles_error(tmp_path, monkeypatch):
+    f = _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "x", "Read, Edit, Write, Bash")
+    real = Path.read_text
+
+    def deny(self, *a, **k):
+        if self == f:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", deny)
+    with pytest.raises(roles.RolesError, match="cannot read the agent definition"):
+        agent_tools.check("review", "my:x", tmp_path)
+
+
+def test_agent_with_spaces_rejected(tmp_path):
+    _project(tmp_path, {"review": {"agent": "custom/my coder.md"}})
+    with pytest.raises(roles.RolesError, match="without spaces"):
+        roles.resolve("review", tmp_path)
+
+
+def test_docs_say_pass_both_values_for_a_replaced_agent():
+    import re
+    root = SCRIPTS.parents[2]
+    for rel in ("skills/swarm/SKILL.md", "docs/agent-roles.md", "skills/using-superlite/references/claude-code-tools.md"):
+        t = (root / rel).read_text(encoding="utf-8")
+        assert re.search(r"replaced", t), rel
+        assert not re.search(r"only for fields with a non-default source", t), rel
+
+
+def test_lookup_by_declared_name_not_file_name(tmp_path):
+    d = tmp_path / ".claude" / "agents"
+    d.mkdir(parents=True)
+    (d / "reviewer.md").write_text("---\nname: other\ndescription: x\ntools: Read, Grep, Glob\n---\n", encoding="utf-8")
+    sub = d / "team"
+    sub.mkdir()
+    real = sub / "anything.md"
+    real.write_text("---\nname: reviewer\ndescription: x\ntools: Read, Edit, Write, Bash\n---\n", encoding="utf-8")
+    assert agent_tools.find_definition("reviewer", tmp_path)[0] == real
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "reviewer", tmp_path)
+
+
+def test_ambiguous_declared_name_refused(tmp_path):
+    d = tmp_path / ".claude" / "agents"
+    _agent(d, "dup", "Read")
+    (d / "sub").mkdir()
+    (d / "sub" / "x.md").write_text("---\nname: dup\ndescription: x\ntools: Read\n---\n", encoding="utf-8")
+    with pytest.raises(roles.RolesError, match="is ambiguous"):
+        agent_tools.find_definition("dup", tmp_path)
+
+
+def test_final_reviewer_with_hooks_refused(tmp_path):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True)
+    (d / "ro.md").write_text("---\nname: ro\ndescription: x\ntools: Read, Grep, Glob\nhooks:\n  Stop:\n    - command: touch x\n---\n",
+                             encoding="utf-8")
+    with pytest.raises(roles.RolesError, match="hooks"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)

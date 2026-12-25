@@ -47,7 +47,7 @@ superlite-cli agent_roles unset <slot> [key...] [--global]
 superlite-cli agent_roles resolve <slot> [--harness H] [--json]
 ```
 
-Slot aliases are accepted: each default agent's short and full name (`fixer-opus` or `superlite:fixer-opus` for `fix.tier3`) and `orchestrator` for `orchestrate`. One agent may fill several tiers of one role (for example `fix.tier1` and `fix.tier3`; the hooks rank it by the highest), but not slots of different roles: the hook guards classify a launch by its agent type, so `check`, `set` and dispatch refuse that. Before dispatching, the flow runs `resolve`, uses its agent, passes model and effort only for fields you set (`status` shows them without `(default)`; `resolve` also prints the defaults, which are not passed), pastes its instructions file at the end of the brief, and heeds `warn:` lines. With no settings, `resolve` returns the defaults and nothing changes.
+Slot aliases are accepted: each default agent's short and full name (`fixer-opus` or `superlite:fixer-opus` for `fix.tier3`) and `orchestrator` for `orchestrate`. One agent may fill several tiers of one role (for example `fix.tier1` and `fix.tier3`; the hooks rank it by the highest), but not slots of different roles: the hook guards classify a launch by its agent type, so `check`, `set` and dispatch refuse that. Before dispatching, the flow runs `resolve`, uses its agent, passes model and effort when you set either or replaced the agent (then both resolved values, so a swapped-in agent runs on its tier's model, as `dispatch` prints them), and neither for the default agent with no override, pastes its instructions file at the end of the brief, and heeds `warn:` lines. With no settings, `resolve` returns the defaults and nothing changes.
 
 ## Required tools
 
@@ -60,7 +60,7 @@ A replacement agent must have the tools its role needs.
 | `research` | Read, Bash, WebSearch, WebFetch |
 | `final_review` | Read; allows only Read, Grep, Glob |
 
-`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`. A `memory:` other than `none` (it adds Write and Edit) or any `mcpServers:` also fails `final_review`.
+`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`. A `memory:` other than `none` (it adds Write and Edit), any `mcpServers:` or any `hooks:` also fails `final_review`. Project and user agents are found by their frontmatter `name:` (subfolders included, project first); two files declaring one name in the same folder tree is an error.
 
 ## Errors
 

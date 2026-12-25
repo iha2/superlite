@@ -21,8 +21,18 @@ def _config_dir() -> Path:
     return Path(env).expanduser() if env else Path.home() / ".claude"
 
 
+def _checkout_root(cwd: Path) -> Path:
+    """The checkout holding cwd (Claude Code reads project agents from its root), else cwd itself."""
+    import base
+    import state
+    try:
+        return state.run_dir(Path(cwd)).parent
+    except (base.GitError, OSError):  # outside git or without git: the cwd
+        return Path(cwd)
+
+
 def _dirs(cwd: Path) -> list[Path]:
-    return [Path(cwd) / ".claude" / "agents", _config_dir() / "agents"]
+    return [_checkout_root(cwd) / ".claude" / "agents", _config_dir() / "agents"]
 
 
 def user_dirs(cwd: Path) -> list[Path]:
@@ -30,18 +40,57 @@ def user_dirs(cwd: Path) -> list[Path]:
     return _dirs(cwd)
 
 
+def _declared_name(f: Path) -> str | None:
+    """The frontmatter `name:` of an agent file (Claude Code dispatches by it), None when it has none."""
+    for ln in _frontmatter(f):
+        m = re.match(r"^name\s*:\s*(.*?)\s*$", ln)
+        if m:
+            return _uncomment(m.group(1)).strip().strip("'\"")
+    return None
+
+
+def _is_named(f: Path, name: str) -> bool:
+    declared = _declared_name(f)
+    return declared == name if declared is not None else f.stem == name
+
+
+def _md_files(d: Path, max_depth: int = 4, max_files: int = 2000) -> list[Path]:
+    """`*.md` under d, subfolders included (Claude Code reads them), bounded and without following symlinks."""
+    out: list[Path] = []
+    base = len(d.parts)
+    for dirpath, dirnames, files in os.walk(d, followlinks=False):
+        dirnames.sort()
+        if len(Path(dirpath).parts) - base >= max_depth:
+            dirnames[:] = []
+        out += [Path(dirpath) / f for f in sorted(files) if f.endswith(".md")]
+        if len(out) >= max_files:
+            break
+    return out
+
+
+def named_in(d: Path, name: str) -> list[Path]:
+    """The agent files in folder d that declare `name` (by frontmatter name:, else file stem)."""
+    return [f for f in _md_files(d) if _is_named(f, name)] if d.is_dir() else []
+
+
+def has_own(name: str, cwd: Path) -> bool:
+    """A project or user agent declares `name` (it then wins over a built-in of the same short name)."""
+    return any(named_in(d, name) for d in _dirs(cwd))
+
+
 def _plugin_hits(root: Path, name: str, max_dirs: int = 20000, max_depth: int = 8) -> list[Path]:
-    """Sorted `**/agents/<name>.md` under root; symlinks are not followed and the walk is bounded."""
+    """Sorted agent files in `**/agents/` under root that declare `name`; symlinks are not followed and the walk is
+    bounded."""
     hits: list[Path] = []
     seen = 0
     base = len(root.parts)
-    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+    for dirpath, dirnames, files in os.walk(root, followlinks=False):
         seen += 1
         d = Path(dirpath)
         if seen > max_dirs or len(d.parts) - base >= max_depth:
             dirnames[:] = []
-        if d.name == "agents" and (d / f"{name}.md").is_file():
-            hits.append(d / f"{name}.md")
+        if d.name == "agents":
+            hits += [d / f for f in files if f.endswith(".md") and _is_named(d / f, name)]
         dirnames.sort()
         if seen > max_dirs:
             break
@@ -61,7 +110,7 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
         p = p if p.is_absolute() else cwd / p
         return (p if p.is_file() else None), [p]
     plugin, _, name = agent.rpartition(":")
-    own = not plugin and any((d / f"{name}.md").is_file() for d in _dirs(cwd))
+    own = not plugin and has_own(name, cwd)
     if not plugin and not own and (REPO_AGENTS / f"{name}.md").is_file() and _is_default_short(name):
         plugin = "superlite"  # a default agent's short name, with no project/user agent of that name
     searched: list[Path] = []
@@ -70,10 +119,15 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
         if (REPO_AGENTS / f"{name}.md").is_file():
             return REPO_AGENTS / f"{name}.md", searched
     if not plugin:  # project and user agents are unqualified; a plugin:name never resolves to them
-        for d in _dirs(cwd):
+        for d in _dirs(cwd):  # project beats user, as in Claude Code
             searched.append(d)
-            if (d / f"{name}.md").is_file():
-                return d / f"{name}.md", searched
+            hits = named_in(d, name)
+            if len(hits) > 1:
+                import roles  # lazy: roles imports this module
+                raise roles.RolesError(f'agent_roles: agent "{name}" is ambiguous: {", ".join(map(str, hits))} all '
+                                       "declare that name. Keep one or rename the others")
+            if hits:
+                return hits[0], searched
     plugins = _config_dir() / "plugins"
     searched.append(plugins)
     hits = _plugin_hits(plugins, name) if plugins.is_dir() else []
@@ -83,7 +137,11 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
 
 
 def _frontmatter(path: Path) -> list[str]:
-    text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as e:
+        import roles  # lazy: roles imports this module
+        raise roles.RolesError(f"agent_roles: cannot read the agent definition {path} ({e.strerror or e})") from None
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return []
@@ -146,13 +204,14 @@ def _norm(tool: str) -> str:
 
 def _write_capable_keys(path: Path) -> str:
     """The frontmatter key that lets an agent write despite a read-only tools list (as the hook's read-only check
-    reads it): `memory:` other than none (it adds Write and Edit) or any `mcpServers:`; "" when none."""
+    reads it): `memory:` other than none (it adds Write and Edit), any `mcpServers:`, or any `hooks:` (its commands
+    run whatever the tools allow); "" when none."""
     for ln in _frontmatter(path):
-        m = re.match(r"^(memory|mcpServers)\s*:\s*(.*?)\s*$", ln)
+        m = re.match(r"^(memory|mcpServers|hooks)\s*:\s*(.*?)\s*$", ln)
         if not m:
             continue
         val = _uncomment(m.group(2)).strip().strip("'\"")
-        if m.group(1) == "mcpServers" or val not in ("", "none"):
+        if m.group(1) in ("mcpServers", "hooks") or val not in ("", "none"):
             return f"{m.group(1)}: {val}".rstrip(": ")
     return ""
 

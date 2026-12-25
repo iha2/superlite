@@ -40,7 +40,7 @@ Use `write_todos` for checklist tracking, one todo per wave, marking in_progress
 
 ## Agent roles: overrides
 
-The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness muse`; use its agent, pass model and effort only when you set them (the defaults are not passed), and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness muse`; use its agent, pass model and effort when you set them or replaced the agent (then both printed values: the tier's model applies to a swapped-in agent); with the default agent and no override pass neither, and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
 
 | Field | Applies on Muse? |
 |---|---|
