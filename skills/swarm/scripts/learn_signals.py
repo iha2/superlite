@@ -161,7 +161,7 @@ def _overlay_roles(tiers: dict) -> dict:  # O(slots)
 def requested_family(agent_type: str, tiers: dict) -> str:  # O(families)
     """The model an agent type asks for: its agent file's model (`superlite:fixer-opus` -> opus), else a family named
     in the type (`implementer-haiku` -> haiku), else "" (unknown, so never a mismatch)."""
-    name = str(agent_type or "").rsplit(":", 1)[-1]
+    name = _short(str(agent_type or ""))
     if name in tiers:
         return tiers[name]
     return next((f for f in FAMILIES if f in name.lower()), "")

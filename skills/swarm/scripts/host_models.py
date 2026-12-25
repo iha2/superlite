@@ -146,8 +146,32 @@ def _slot_default_agent(agent: str) -> str | None:  # O(slots)
     return a if a and a != "main" else None
 
 
+_MODEL_JOB = {"haiku": "mechanical", "sonnet": "build", "opus": "judge"}
+
+
+def _override_job(agent: str, resolved: dict) -> str | None:  # O(slots)
+    """The job for a role whose model or effort is configured: from the resolved model (sonnet at high effort
+    or above: build-hard), when the host profile has that job; None for unconfigured roles or invalid settings."""
+    try:
+        import roles
+        slot = roles.slot_for_type(agent, Path.cwd())
+        r = roles.resolve(slot, Path.cwd()) if slot else None
+    except (ValueError, OSError, ImportError):  # RolesError is a ValueError
+        return None
+    src = (r or {}).get("sources") or {}
+    if not r or all(src.get(f, "default") == "default" for f in ("model", "effort")) or not r.get("model"):
+        return None
+    job = _MODEL_JOB.get(r["model"])
+    if job == "build" and r["effort"] in ("high", "xhigh", "max"):
+        job = "build-hard"
+    return job if job in (resolved.get("jobs") or {}) else None
+
+
 def job_for(resolved: dict, *, tier=None, agent=None) -> str | None:
     if agent:
+        job = _override_job(agent, resolved)
+        if job:
+            return job
         m = resolved.get("agent_to_job") or {}
         if agent in m:
             return m[agent]

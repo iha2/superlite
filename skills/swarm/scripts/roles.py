@@ -188,7 +188,10 @@ def read_raw(origin: str, cwd: Path) -> tuple[Path, dict, dict]:
             k = normalise_slot(k)
         except RolesError:
             pass
-        agents[k] = dict(v) if isinstance(v, dict) else v
+        if isinstance(v, dict) and isinstance(agents.get(k), dict):
+            agents[k].update(v)  # aliases of one slot merge, the later key winning per field, as in _validate
+        else:
+            agents[k] = dict(v) if isinstance(v, dict) else v
     return p, doc, agents
 
 
@@ -254,13 +257,35 @@ def resolve(slot: str, cwd: Path, harness: str = "claude-code", *, _lays=None) -
 
 
 def resolve_all(cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
-    return {s: resolve(s, cwd, harness) for s in SLOTS}
+    return resolve_all_with(layers(Path(cwd)), cwd, harness)
 
 
 def resolve_all_with(lays, cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
     """resolve_all over the given layers [(origin, path, agents)] highest priority first, instead of the files
-    on disk. Raises RolesError like resolve_all; touches no module state."""
-    return {s: resolve(s, cwd, harness, _lays=lays) for s in SLOTS}
+    on disk. Raises RolesError like resolve_all (also for one agent shared by different roles); touches no
+    module state."""
+    slots = {s: resolve(s, cwd, harness, _lays=lays) for s in SLOTS}
+    _check_shared(slots)
+    return slots
+
+
+def _role(slot: str) -> str:
+    return slot.split(".")[0]
+
+
+def _check_shared(slots: dict) -> None:
+    """One agent may fill several slots of one role (implement tiers, fix tiers) but not different roles: the
+    hook guards classify a launch by its agent type, so a fixer shared with review would lose its tier guard."""
+    seen: dict[str, str] = {}
+    for s, r in slots.items():
+        agent = r["agent"]
+        if agent == "main":
+            continue
+        first = seen.setdefault(agent, s)
+        if _role(first) != _role(s):
+            src = r["sources"]["agent"] if r["sources"]["agent"] != "default" else slots[first]["sources"]["agent"]
+            raise RolesError(f'agent_roles: {src} config: agent "{agent}" fills both {first} and {s}; one agent may '
+                             "serve several tiers of one role, not different roles. Give one of them another agent")
 
 
 def layers_replacing(cwd: Path, origin: str, agents: dict) -> list[tuple[str, Path, dict]]:
@@ -273,24 +298,18 @@ def _names(agent: str) -> list[str]:
     return [agent] if short == agent else [agent, short]
 
 
-def _rank(slot: str) -> tuple[int, int]:
-    """Which slot a shared agent type maps to: an implement slot first (its batch guard is the strictest), then
-    fix slots by tier, then the rest; the later slot breaks a tie."""
-    kind = slot.split(".")[0]
-    return ({"implement": 2, "fix": 1}.get(kind, 0), SLOTS.index(slot))
-
-
-def _types(cwd: Path) -> dict[str, str]:
-    """{agent type and short name: slot}. Each slot's resolved agent maps to it; when several slots resolve to
-    the same agent, `_rank` picks: implement first, then the highest fix tier, so a shared fixer is never ranked
-    low and a shared implementer keeps the batch guard.
+def _types(cwd: Path, agents: dict | None = None) -> dict[str, str]:
+    """{agent type and short name: slot} from each slot's resolved agent (`agents`: {slot: agent}, else merged
+    from the files once). Several slots of one role sharing an agent map to the later one (fix.tier3 over
+    fix.tier1), so a shared fixer is never ranked low; different roles never share one (`_check_shared`).
     Default agents no slot resolves to any more still map to their default slot."""
+    if agents is None:
+        lays = layers(Path(cwd))
+        agents = {s: _merge(s, cwd, lays)[0]["agent"] for s in SLOTS}
     out: dict[str, str] = {}
     for s in SLOTS:
-        agent = _merge(s, cwd)[0]["agent"]
-        for n in ([] if agent == "main" else _names(agent)):
-            if n not in out or _rank(s) >= _rank(out[n]):
-                out[n] = s
+        for n in ([] if agents[s] == "main" else _names(agents[s])):
+            out[n] = s
     for s in SLOTS:
         for n in ([] if DEFAULTS[s]["agent"] == "main" else _names(DEFAULTS[s]["agent"])):
             out.setdefault(n, s)
@@ -326,7 +345,7 @@ def snapshot(cwd: Path) -> Path:
         out.unlink(missing_ok=True)  # a stale snapshot would keep the hooks on the old settings
         raise
     folder = state.path(cwd, "agent-roles")
-    base.write_json(out, {"slots": slots, "types": _types(cwd)})
+    base.write_json(out, {"slots": slots, "types": _types(cwd, {s: r["agent"] for s, r in slots.items()})})
     want = {s: r["instructions"] for s, r in slots.items() if r["instructions"]}
     if want:
         folder.mkdir(parents=True, exist_ok=True)

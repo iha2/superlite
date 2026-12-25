@@ -223,20 +223,34 @@ def test_custom_orchestrator_without_skill_refused(tmp_path):
         roles.resolve("orchestrate", tmp_path)
 
 
-def test_agent_shared_across_kinds_keeps_implement_class(tmp_path):
+def test_agent_shared_across_roles_rejected(tmp_path, capsys):
     _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "coder", "Read, Edit, Write, Bash")
     _project(tmp_path, {"implement.standard": {"agent": "my:coder"}, "review": {"agent": "my:coder"}})
-    assert roles.slot_for_type("my:coder", tmp_path) == "implement.standard"
-    _project(tmp_path, {"implement.mechanical": {"agent": "my:coder"}, "fix.tier1": {"agent": "my:coder"}})
-    assert roles.slot_for_type("my:coder", tmp_path) == "implement.mechanical"
+    with pytest.raises(roles.RolesError, match=r"fills both implement\.standard and review"):
+        roles.resolve_all(tmp_path)
+    with pytest.raises(roles.RolesError):
+        roles.snapshot(tmp_path)
+    assert agent_roles.main(["check"]) == 2
 
 
-def test_shared_agent_across_kinds_drives_batch_guard(tmp_path):
-    """The hook reads the snapshot: a shared implement/review agent is still batch-guarded as an implementer."""
-    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "coder", "Read, Edit, Write, Bash")
-    _project(tmp_path, {"implement.standard": {"agent": "my:coder"}, "review": {"agent": "my:coder"}})
-    snap = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))
-    assert snap["types"]["my:coder"] == "implement.standard"
+def test_fixer_default_shared_with_review_rejected(tmp_path):
+    _project(tmp_path, {"review": {"agent": "superlite:fixer-sonnet"}})
+    with pytest.raises(roles.RolesError, match=r"fix\.tier1 and review"):
+        roles.resolve_all(tmp_path)
+
+
+def test_set_refuses_cross_role_share(tmp_path, capsys):
+    assert agent_roles.main(["set", "review", "agent=superlite:fixer-sonnet"]) == 2
+    assert "one agent may serve several tiers of one role" in capsys.readouterr().err
+    assert not (tmp_path / ".superlite" / "agents.json").exists()
+
+
+def test_shared_within_one_role_allowed(tmp_path):
+    _project(tmp_path, {"fix.tier1": {"agent": "superlite:fixer-opus"}})
+    slots = roles.resolve_all(tmp_path)
+    assert slots["fix.tier1"]["agent"] == slots["fix.tier3"]["agent"] == "superlite:fixer-opus"
+    types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
+    assert types["superlite:fixer-opus"] == "fix.tier3"
 
 
 def test_invalid_settings_remove_stale_snapshot(tmp_path):
@@ -279,3 +293,56 @@ def test_custom_fixer_segments_count_as_fixes(tmp_path):
     _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
     assert metrics.is_fixer_type("myplug:deep") is True
     assert metrics.is_fixer_type("myplug:other") is False
+
+
+def test_resolve_refreshes_snapshot_without_instructions(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "fx", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier3": {"agent": "my:fx"}})
+    assert agent_roles.main(["resolve", "fix.tier3"]) == 0
+    _project(tmp_path, {"fix.tier1": {"agent": "my:fx"}})
+    assert agent_roles.main(["resolve", "fix.tier1"]) == 0
+    types = json.loads((tmp_path / ".superlite" / "agent-roles.resolved.json").read_text(encoding="utf-8"))["types"]
+    assert types["my:fx"] == "fix.tier1"
+
+
+def test_global_set_checks_agent_even_when_project_overrides(tmp_path, capsys):
+    _project(tmp_path, {"review": {"agent": "superlite:package-reviewer"}})
+    assert agent_roles.main(["set", "review", "agent=my:missing", "--global"]) == 2
+    assert "cannot check the tools" in capsys.readouterr().err
+    assert not agent_specs.preferences_path().exists()
+
+
+def test_empty_instructions_override_inherited(tmp_path):
+    assert agent_roles.main(["set", "review", "instructions=Be strict.", "--global"]) == 0
+    assert roles.resolve("review", tmp_path)["instructions"] == "Be strict."
+    assert agent_roles.main(["set", "review", "instructions="]) == 0
+    r = roles.resolve("review", tmp_path)
+    assert r["instructions"] == "" and r["sources"]["instructions"] == "project"
+
+
+def test_cursor_job_follows_configured_model(tmp_path):
+    import host_models
+    resolved = {"agent_to_job": {"superlite:fixer-opus": "judge"}, "tier_to_job": {},
+                "jobs": {"mechanical": "m", "build": "b", "build-hard": "bh", "judge": "j"}}
+    assert host_models.job_for(resolved, agent="superlite:fixer-opus") == "judge"
+    _project(tmp_path, {"fix.tier3": {"model": "haiku"}})
+    assert host_models.job_for(resolved, agent="superlite:fixer-opus") == "mechanical"
+    _project(tmp_path, {"fix.tier3": {"model": "sonnet"}})
+    assert host_models.job_for(resolved, agent="superlite:fixer-opus") == "build-hard"
+
+
+def test_path_agent_requested_family_uses_short_name(tmp_path):
+    import learn_signals
+    f = _agent(tmp_path / "custom", "fixer-opus", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier3": {"agent": "custom/fixer-opus.md", "model": "haiku"}})
+    tiers = learn_signals.agent_tiers(tmp_path / "none")
+    assert learn_signals.requested_family("custom/fixer-opus.md", tiers) == "haiku"
+
+
+def test_alias_keys_of_one_slot_merge_on_raw_read(tmp_path):
+    _project(tmp_path, {"fixer-opus": {"model": "haiku"}, "fix.tier3": {"effort": "max"}})
+    _p, _doc, raw = roles.read_raw("project", tmp_path)
+    assert raw["fix.tier3"] == {"model": "haiku", "effort": "max"}
+    assert agent_roles.main(["set", "review", "effort=high"]) == 0
+    r = roles.resolve("fix.tier3", tmp_path)
+    assert (r["model"], r["effort"]) == ("haiku", "max")

@@ -23,7 +23,7 @@ If `orchestrate.agent` is not `main`, the subagent defaults to sonnet, medium.
 - `agent`: an agent type, `main` (orchestrate only), or a path ending `.md`.
 - `model`: `haiku`, `sonnet` or `opus`.
 - `effort`: `low`, `medium`, `high`, `xhigh` or `max`.
-- `instructions`: text appended to the brief, at most 2000 characters.
+- `instructions`: text appended to the brief, at most 2000 characters, valid UTF-8. An empty value (`instructions=`) overrides and switches off instructions inherited from a lower layer; `unset` removes the field.
 
 There is no `tools` field; any other key is an error.
 
@@ -47,7 +47,7 @@ superlite-cli agent_roles unset <slot> [key...] [--global]
 superlite-cli agent_roles resolve <slot> [--harness H] [--json]
 ```
 
-Slot aliases are accepted: each default agent's short name (`fixer-opus` for `fix.tier3`) and `orchestrator` for `orchestrate`. Before dispatching, the flow runs `resolve`, uses its agent, passes model and effort only for fields you set (`status` shows them without `(default)`; `resolve` also prints the defaults, which are not passed), pastes its instructions file at the end of the brief, and heeds `warn:` lines. With no settings, `resolve` returns the defaults and nothing changes.
+Slot aliases are accepted: each default agent's short and full name (`fixer-opus` or `superlite:fixer-opus` for `fix.tier3`) and `orchestrator` for `orchestrate`. One agent may fill several tiers of one role (for example `fix.tier1` and `fix.tier3`; the hooks rank it by the highest), but not slots of different roles: the hook guards classify a launch by its agent type, so `check`, `set` and dispatch refuse that. Before dispatching, the flow runs `resolve`, uses its agent, passes model and effort only for fields you set (`status` shows them without `(default)`; `resolve` also prints the defaults, which are not passed), pastes its instructions file at the end of the brief, and heeds `warn:` lines. With no settings, `resolve` returns the defaults and nothing changes.
 
 ## Required tools
 

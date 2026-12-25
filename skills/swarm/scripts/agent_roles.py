@@ -71,6 +71,11 @@ def _check(cwd: Path, harness: str) -> int:
             roles.resolve(s, cwd, harness)
         except RolesError as e:
             errs.append(str(e))
+    if not errs:
+        try:
+            roles.resolve_all(cwd, harness)  # across slots: one agent shared by different roles
+        except RolesError as e:
+            errs.append(str(e))
     for e in errs:
         print(e, file=sys.stderr)
     if errs:
@@ -91,6 +96,11 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
     kind, path = _target(cwd, is_global)
     origin = f"global {path}" if is_global else f"project {state.DIR_NAME}/agents.json"
     new = roles.validate_agents(origin, agents)
+    import agent_tools
+    for slot, fields in new.items():  # checked even when a higher layer overrides it here
+        agent = fields.get("agent")
+        if agent and agent not in (roles.DEFAULTS[slot]["agent"], "main"):
+            agent_tools.check(slot, agent, cwd)
     roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd)
     _p, doc, _raw = roles.read_raw(kind, cwd)
     doc = dict(doc)
@@ -116,10 +126,7 @@ def _set(cwd: Path, args) -> int:
         if "=" not in kv:
             raise RolesError(f'agent_roles: "{kv}" is not key=value; allowed keys: {", ".join(roles.FIELDS)}')
         k, v = kv.split("=", 1)
-        if k == "instructions" and v == "":
-            cfg.pop(k, None)
-        else:
-            cfg[k] = v
+        cfg[k] = v  # an empty instructions value overrides (disables) inherited instructions; unset removes it
     if not cfg:
         cur.pop(slot)
     _write_validated(cwd, args.is_global, cur)
@@ -155,8 +162,7 @@ def _unset(cwd: Path, args) -> int:
 
 def _resolve(cwd: Path, args) -> int:
     r = roles.resolve(args.slot, cwd, _harness(args))
-    if r["instructions"]:
-        roles.snapshot(cwd)  # the instructions file the harness reads must exist
+    roles.snapshot(cwd)  # the hooks classify the launch that follows from this snapshot; instructions files too
     if args.json:
         print(json.dumps(r, indent=1))
         return 0
