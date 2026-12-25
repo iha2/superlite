@@ -2,6 +2,8 @@
 # SessionStart hook for the superlite plugin: after an upgrade, point the status line command that a
 # factory login saved at this version. Fail-open and silent; one file test while logged out.
 
+# Claude Code's settings only: Copilot CLI, Cursor and Muse run superlite from plugin folders of their own.
+[ -z "${COPILOT_CLI:-}${CURSOR_PLUGIN_ROOT:-}${MUSE_PLUGIN_ROOT:-}" ] || exit 0
 [ -f "${CLAUDE_HOME:-${HOME:-}/.claude}/superlite-statusline-prev.json" ] || exit 0
 SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || exit 0
 bash "${SCRIPT_DIR}/../skills/swarm/scripts/superlite-cli" cloud_status refresh </dev/null >/dev/null 2>&1 || true

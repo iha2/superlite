@@ -317,21 +317,26 @@ def test_a_read_only_settings_file_is_left_alone(box):
 
 
 @pytest.mark.skipif(not BASH, reason="bash not available")
-@pytest.mark.parametrize("logged_in", [True, False])
+@pytest.mark.parametrize("logged_in, host", [(True, None), (False, None), (True, "COPILOT_CLI"),
+                                             (True, "CURSOR_PLUGIN_ROOT"), (True, "MUSE_PLUGIN_ROOT")])
 @pytest.mark.parametrize("python", [
     lambda box: {"SUPERLITE_PYTHON": sys.executable},
     pytest.param(lambda box: {"SUPERLITE_PYTHON": f"{sys.executable} -I"},
                  marks=pytest.mark.skipif(" " in sys.executable, reason="a path with spaces")),
 ], ids=["one-word", "two-words"])
-def test_the_session_start_hook_repoints(box, logged_in, python):
+def test_the_session_start_hook_repoints(box, logged_in, host, python):
     """The real hook from a real version folder: the next session is enough."""
     shutil.copytree(ROOT / "hooks", box.new / "hooks")
     shutil.copytree(ROOT / "skills" / "swarm" / "scripts", box.new / "skills" / "swarm" / "scripts",
                     dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     if logged_in:
         cloud_status.install(box.settings, cmd(box.old))
-    env = {**os.environ, "CLAUDE_HOME": str(box.settings.parent), **python(box)}
+    others = ("COPILOT_CLI", "CURSOR_PLUGIN_ROOT", "MUSE_PLUGIN_ROOT")
+    env = {**{k: v for k, v in os.environ.items() if k not in others},
+           "CLAUDE_HOME": str(box.settings.parent), **python(box)}
+    if host:  # another program with a plugin folder of its own: not its settings
+        env[host] = "1"
     r = subprocess.run([BASH, str(box.new / "hooks" / "statusline-refresh")], input="{}", capture_output=True,
                        text=True, env=env, cwd=box.tmp, timeout=60)
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    assert line(box)["command"] == (cmd(box.new) if logged_in else "echo mine")
+    assert line(box)["command"] == (cmd(box.old if host else box.new) if logged_in else "echo mine")
