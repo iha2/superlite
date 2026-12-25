@@ -21,6 +21,7 @@ Skills speak in Claude Code's tool names. On Gemini CLI they resolve as follows.
 | Plan or todo list | `write_todos` (statuses: pending, in_progress, completed, cancelled, blocked); one item per wave |
 | Multiple parallel dispatches | multiple `invoke_agent` calls in the same response |
 | Open a plan or spec for the user (`open_in_harness`) | no open tool: path + five-line summary in chat |
+| Monitor (superlite:adversary's watch) | no wake-up: `watch --first --limit 540` in the foreground with `run_shell_command` |
 
 ## Instructions file
 

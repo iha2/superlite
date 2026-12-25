@@ -31,10 +31,17 @@ def path(start: Path, name: str) -> Path:
 
 def hub_root(start: Path) -> Path:
     """The main checkout of the repo containing `start`: itself unless it is a linked worktree, then the first entry
-    of `git worktree list` (git lists a --separate-git-dir checkout by its git dir, so that case is not asked)."""
+    of `git worktree list`. Git lists a submodule and a --separate-git-dir checkout by the git dir: of those it is the
+    checkout whose .claude/worktrees holds `start`."""
     git_dir, common, top = base.git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
                                     "--show-toplevel", cwd=Path(start)).stdout.splitlines()[:3]
     if git_dir == common:
         return Path(top)
     first = base.git("worktree", "list", "--porcelain", cwd=Path(start)).stdout.splitlines()[0]
-    return Path(first[len("worktree "):])
+    listed, home = Path(first[len("worktree "):]), Path(top).parent
+    if listed.resolve() == Path(common).resolve() and (home.parent.name, home.name) == (".claude", "worktrees"):
+        around = base.git("rev-parse", "--path-format=absolute", "--git-dir", "--show-toplevel", cwd=home.parent.parent,
+                          check=False).stdout.splitlines()
+        if len(around) == 2 and Path(around[0]).resolve() == listed.resolve():
+            return Path(around[1])
+    return listed

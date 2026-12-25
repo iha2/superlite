@@ -20,6 +20,7 @@ Skills speak in Claude Code's tool names. On Muse they resolve as follows.
 | `AskUserQuestion` | `request_user_input` |
 | Plan or todo list | `write_todos`, or a markdown task file via `write_file`/`edit_file` |
 | Open a plan or spec for the user (`open_in_harness`) | no open tool: path + five-line summary in chat |
+| Monitor (superlite:adversary's watch) | no wake-up: `watch --first --limit 540` in the foreground with `bash` |
 
 ## Instructions file
 

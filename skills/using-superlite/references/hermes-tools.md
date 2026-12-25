@@ -21,6 +21,7 @@ Skills speak in Claude Code's tool names. On Hermes Agent they resolve as follow
 | `AskUserQuestion` | ask in plain text, batching up to 4 questions in one message |
 | Plan or todo list | `todo` tool (one item per wave) |
 | Open a plan or spec for the user (`open_in_harness`) | no open tool: path + five-line summary in chat |
+| Monitor (superlite:adversary's watch) | no wake-up: `watch --first --limit 540` in the foreground with `terminal` |
 
 ## Instructions file
 

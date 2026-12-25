@@ -318,7 +318,7 @@ def test_innomd_handoff_restores():
 
     r.run_cmd = run_cmd
     assert r.run() == 0
-    assert ran == [["innomd", "/tmp/p.md"]]
+    assert ran == [["innomd", "-W", "/tmp/p.md"]]
     i = log.index("cmd")
     assert log[i - 1] == "raw-"
     assert log[i + 1] == "raw+"
@@ -1054,3 +1054,8 @@ def test_stream_picks_up_a_reopened_run_after_a_clean_end(tmp_path):
     assert ends == [1.0, 1.0]  # two clean ends: the stream asked again after the first
     assert app.detail.run["status"] == "queued" and app.detail.mode() == "nudge"
     assert app.model._runs[app.detail.ref]["status"] == "queued"
+
+
+def test_innomd_watches_the_file_without_plan_view(monkeypatch):
+    monkeypatch.setitem(sys.modules, "plan_view", None)  # its import fails
+    assert runs_tui.Runtime._innomd_cmd("/t/p.md") == ["innomd", "-W", "/t/p.md"]
