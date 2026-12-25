@@ -260,3 +260,32 @@ def test_provisional_row_is_dropped_when_the_real_run_arrives(fake, tmp_path, cl
     real = dict(fake._runs["me/sent-run-1"], ref="id-sent-run-1")  # the legacy adapter's canonical ref
     a.apply_runs([real])
     assert "me/sent-run-1" not in a.model._runs and a.model.selected()["ref"] == "id-sent-run-1"
+
+
+def test_pasted_line_break_is_a_newline_not_enter(fake, tmp_path, clock):
+    import io
+    import runs_tui
+    a = make(fake, tmp_path, clock)
+    a.key("n")
+    a.form.focus = "request"
+    rt = runs_tui.Runtime(a, fake, out=io.StringIO(), raw_factory=lambda: None, close=lambda: None)
+    for k in ["\x1b[200~", "a", "\r", "b", "\x1b[201~"]:
+        rt._handle_key(k, 0.0)
+    assert a.form.request.buf == "a\nb" and not a._sending
+    assert runs_tui.ENTER.endswith("\x1b[?2004h") and "2004l" in runs_tui.LEAVE
+
+
+def test_failure_after_leaving_the_form_is_a_toast(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    fake.send_gate = threading.Event()
+    fake.send_error = cloud_client.CloudError("quota exceeded")
+    woke = threading.Event()
+    a.wake = woke.set
+    fill(a)
+    a.key("enter")
+    a.key("esc")
+    assert a.view == "list" and "still sending" in text(a)
+    fake.send_gate.set()
+    assert woke.wait(5)
+    a.poll_send()
+    assert "quota exceeded" in text(a)

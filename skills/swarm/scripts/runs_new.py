@@ -188,6 +188,7 @@ class NewRunMixin:
         if self._sending:  # one send at a time: Enter again does nothing, the form stays as it is
             if k == "esc":
                 self.view = "list"
+                self._set_toast("still sending in the background")
             return
         res = f.key(k)
         if res == "cancel":
@@ -247,6 +248,8 @@ class NewRunMixin:
         if res[0] == "err":
             if f is not None:
                 f.error = "✗ " + clean(res[1])
+            if self.view != "new":  # the form is not on screen: say so where the user is
+                self._set_toast("✗ send failed: " + res[1] + " · n reopens the form")
             return
         _, run, runs, notes = res
         self.form = None

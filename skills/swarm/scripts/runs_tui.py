@@ -19,8 +19,8 @@ if _HERE not in sys.path:
 import cloud_client  # noqa: E402
 import runs_pane  # noqa: E402
 
-ENTER = "\x1b[?1049h\x1b[?25l"
-LEAVE = "\x1b[?25h\x1b[?1049l"
+ENTER = "\x1b[?1049h\x1b[?25l\x1b[?2004h"  # bracketed paste: a pasted line break must not be Enter
+LEAVE = "\x1b[?2004l\x1b[?25h\x1b[?1049l"
 BACKOFF = (1, 2, 4, 8)
 POLL_S = 10
 VERBS = ("open", "close", "auto", "prefer", "clean")
@@ -155,6 +155,7 @@ class Runtime:
         self._vt = None
         self._last = None
         self._last_tick = float("-inf")
+        self._pasting = False
         if hasattr(app, "wake"):
             app.wake = lambda: self.q.put(_WAKE)  # a finished send repaints at once
 
@@ -266,6 +267,11 @@ class Runtime:
         """Return "close" (q or Ctrl-C: leave, then close the pane) or None."""
         with self.lock:  # the stream thread updates the model under this lock
             self.app.model.touch(now)
+        if key in ("\x1b[200~", "\x1b[201~"):
+            self._pasting = key == "\x1b[200~"
+            return None
+        if self._pasting and key == "\r":
+            key = "\n"  # a pasted line break is a newline, never Enter
         key = KEY_NAMES.get(key, key)
         if key == "ctrl-c":
             return "close"
