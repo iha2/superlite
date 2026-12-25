@@ -501,3 +501,12 @@ def test_builtin_short_name_keeps_builtin_slot_against_plugin_alias(tmp_path):
     types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
     assert types["my:fixer-sonnet"] == "review"
     assert types["fixer-sonnet"] == "fix.tier1"  # launching `fixer-sonnet` runs superlite's tier-1 fixer
+
+
+def test_unused_builtin_short_name_keeps_its_default_slot(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "other" / "agents", "x", "Read, Edit, Write, Bash")
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "fixer-sonnet", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier1": {"agent": "other:x"}, "review": {"agent": "my:fixer-sonnet"}})
+    types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
+    assert types["fixer-sonnet"] == "fix.tier1" and types["superlite:fixer-sonnet"] == "fix.tier1"
+    assert types["my:fixer-sonnet"] == "review"

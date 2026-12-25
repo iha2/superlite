@@ -347,13 +347,13 @@ def _types(cwd: Path, agents: dict | None = None) -> dict[str, str]:
         for n in ([] if agents[s] == "main" else _names(canonical(agents[s], cwd))):
             if n not in exact:
                 out[n] = s
+    for s in SLOTS:
+        for n in ([] if DEFAULTS[s]["agent"] == "main" else _names(DEFAULTS[s]["agent"])):
+            out.setdefault(n, s)
     for full, s in list(out.items()):  # a built-in's short name launches the built-in: it keeps that slot
         short = full.split(":")[-1]
         if full.startswith("superlite:") and short not in exact and canonical(short, cwd) == full:
             out[short] = s
-    for s in SLOTS:
-        for n in ([] if DEFAULTS[s]["agent"] == "main" else _names(DEFAULTS[s]["agent"])):
-            out.setdefault(n, s)
     return out
 
 
