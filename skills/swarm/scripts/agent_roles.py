@@ -119,15 +119,18 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
 
 
 def _current(cwd: Path, is_global: bool) -> dict:
-    """The target file's agents, unvalidated, so set/unset can repair a bad saved value."""
+    """The target file's agents, unvalidated, so set/unset can repair a bad saved value. Malformed slots are kept
+    as they are: only the slot being edited is replaced, the others still fail validation."""
     _p, _doc, raw = roles.read_raw(_target(cwd, is_global)[0], cwd)
-    return {s: (dict(v) if isinstance(v, dict) else {}) for s, v in raw.items()}
+    return {s: (dict(v) if isinstance(v, dict) else v) for s, v in raw.items()}
 
 
 def _set(cwd: Path, args) -> int:
     slot = roles.normalise_slot(args.slot)
     cur = _current(cwd, args.is_global)
-    cfg = cur.setdefault(slot, {})
+    if not isinstance(cur.get(slot), dict):
+        cur[slot] = {}  # the slot being set: a malformed value here is replaced
+    cfg = cur[slot]
     for kv in args.pairs:
         if "=" not in kv:
             raise RolesError(f'agent_roles: "{kv}" is not key=value; allowed keys: {", ".join(roles.FIELDS)}')
@@ -154,7 +157,7 @@ def _unset(cwd: Path, args) -> int:
     if slot not in cur:
         print(f"nothing to unset for {slot}")
         return 0
-    if args.keys:
+    if args.keys and isinstance(cur[slot], dict):
         for k in args.keys:
             cur[slot].pop(k, None)
         if not cur[slot]:

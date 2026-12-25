@@ -793,3 +793,28 @@ def test_multiline_or_unfinished_tools_value_refused(tmp_path, tools):
 def test_one_line_quoted_tools_value_still_passes(tmp_path):
     _def(tmp_path, '---\nname: a\ndescription: x\ntools: "Read, Grep, Glob"\n---\n')
     agent_tools.check("final_review", "myplug:a", tmp_path)
+
+
+def test_set_keeps_unrelated_malformed_slot_and_refuses(tmp_path, capsys):
+    _project(tmp_path, {"review": "opus"})
+    assert agent_roles.main(["set", "research", "effort=high"]) == 2
+    assert json.loads((tmp_path / ".superlite" / "agents.json").read_text())["agents"] == {"review": "opus"}
+
+
+def test_set_repairs_the_malformed_slot_it_edits(tmp_path):
+    _project(tmp_path, {"review": "opus"})
+    assert agent_roles.main(["set", "review", "model=opus"]) == 0
+    assert roles.resolve("review", tmp_path)["model"] == "opus"
+
+
+def test_unset_malformed_slot_removes_it(tmp_path):
+    _project(tmp_path, {"review": "opus"})
+    assert agent_roles.main(["unset", "review", "model"]) == 0
+    assert "review" not in json.loads((tmp_path / ".superlite" / "agents.json").read_text())["agents"]
+
+
+@pytest.mark.parametrize("line", ['disallowedTools: "Ba\\u0073h"\n', "disallowedTools:\n  - \"Ba\\u0073h\"\n"])
+def test_escaped_tool_names_refused(tmp_path, line):
+    _def(tmp_path, f"---\nname: a\ndescription: x\ntools: Read, Edit, Write, Bash\n{line}---\n")
+    with pytest.raises(roles.RolesError, match="escaped tool name"):
+        agent_tools.check("review", "myplug:a", tmp_path)

@@ -315,6 +315,10 @@ def check(slot: str, agent: str, cwd: Path) -> None:
                   f"frontmatter key as a plain `key: value` line and tools as `tools: Read, Grep` or a `- item` list, or run: {fix}")
     tools = parse_tools(found)
     denied = frozenset(_field(found, "disallowedTools") or [])
+    escaped = sorted(t for t in (tools or frozenset()) | denied if "\\" in t)
+    if escaped:  # YAML escapes are not decoded here: refuse rather than misread a tool name
+        raise err(f'agent_roles: {slot}.agent "{agent}": cannot read the escaped tool name {escaped[0]!r} in {found} '
+                  f"for sure. Write tool names plainly, or run: {fix}")
     shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"
     if slot == "final_review":
         ro = roles.ALLOWED_ONLY[slot]
