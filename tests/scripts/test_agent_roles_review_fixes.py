@@ -452,3 +452,21 @@ def test_project_agent_named_like_a_builtin_is_the_users(tmp_path):
     _project(tmp_path, {"review": {"agent": "implementer"}})
     slots = roles.resolve_all(tmp_path)  # the user's own agent, not superlite:implementer: no cross-role share
     assert slots["review"]["agent"] == "implementer"
+
+
+def test_snapshot_types_for_project_agent_named_like_a_builtin(tmp_path):
+    _agent(tmp_path / ".claude" / "agents", "implementer", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"review": {"agent": "implementer"}})
+    types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
+    assert types["implementer"] == "review"
+    assert types["superlite:implementer"] == "implement.standard"
+
+
+def test_cursor_job_for_project_agent_named_like_a_builtin(tmp_path):
+    import host_models
+    _agent(tmp_path / ".claude" / "agents", "final-reviewer", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"review": {"agent": "final-reviewer"}})
+    resolved = {"agent_to_job": {"superlite:package-reviewer": "build", "final-reviewer": "judge",
+                                 "superlite:final-reviewer": "judge"}, "tier_to_job": {}, "jobs": {}}
+    assert host_models.job_for(resolved, agent="final-reviewer") == "build"
+    assert host_models.job_for(resolved, agent="superlite:final-reviewer") == "judge"

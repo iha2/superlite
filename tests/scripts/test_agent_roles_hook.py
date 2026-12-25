@@ -119,3 +119,11 @@ def test_prefix_type_not_confused(proj):
     snap(proj, {"my:fix": "fix.tier1", "my:fixer": "fix.tier3"})
     assert agent(proj, "my:fix", "Fix BLOCKED T2").returncode == 2
     assert agent(proj, "my:fixer", "Fix BLOCKED T2").returncode == 0
+
+
+def test_project_agent_named_like_builtin_follows_its_snapshot_slot(proj):
+    """A project `implementer` configured as the reviewer is not batch-guarded; superlite's implementer still is."""
+    put(proj, "dispatch.json", {"batches": [["T1", "T2"]]})
+    snap(proj, {"implementer": "review", "superlite:implementer": "implement.standard"})
+    assert agent(proj, "implementer", "Review T1 now").returncode == 0
+    assert agent(proj, "superlite:implementer", "Build T1 now").returncode == 2

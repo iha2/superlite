@@ -173,15 +173,16 @@ def job_for(resolved: dict, *, tier=None, agent=None) -> str | None:
         if job:
             return job
         m = resolved.get("agent_to_job") or {}
+        slot_agent = _slot_default_agent(agent)  # the default agent of the slot this type fills
+        if slot_agent and agent not in (slot_agent, slot_agent.split(":")[-1]):
+            job = m.get(slot_agent) or m.get(slot_agent.split(":")[-1])  # its slot's job, not a same-named built-in's
+            if job:
+                return job
         if agent in m:
             return m[agent]
         short = agent.split(":")[-1] if ":" in agent else agent
         if short in m:
             return m[short]
-        slot_agent = _slot_default_agent(agent)  # a custom type: its slot's default agent
-        job = (m.get(slot_agent) or m.get(slot_agent.split(":")[-1])) if slot_agent else None
-        if job:
-            return job  # else fall through to the tier
     if tier:
         return (resolved.get("tier_to_job") or {}).get(tier)
     return None
