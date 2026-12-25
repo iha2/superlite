@@ -1,0 +1,175 @@
+"""The runs TUI new-run form: open, validate, send off-thread, fail, double Enter."""
+import threading
+import time
+
+import pytest
+
+from test_runs_app import clock, fake, make, text  # noqa: F401  (also puts the scripts on sys.path)
+
+import cloud_client  # noqa: E402
+import factory_api  # noqa: E402
+import runs_new  # noqa: E402
+
+
+def sync(a):
+    """Run the send job inline (the app's spawn hook), then apply it as the runtime tick does."""
+    a.spawn = lambda fn: (fn(), a.poll_send())
+    return a
+
+
+def typed(a, s):
+    for ch in s:
+        a.key(ch)
+
+
+def fill(a, repo="acme/app", request="add a health check"):
+    a.key("n")
+    a.form.repo.buf, a.form.repo.cur = repo, len(repo)
+    a.form.focus = "request"
+    typed(a, request)
+
+
+def test_n_opens_form_prefilled_from_origin(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.origin = lambda root: "acme/app"
+    assert a.key("n") is None
+    assert a.view == "new"
+    out = text(a)
+    assert "acme/app" in out and "new run" in out
+    assert a.form.focus == "request"  # repo is filled, so typing goes to the request
+    assert a.cursor() is not None
+
+
+def test_form_edits_repo_request_and_approver(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.key("n")
+    assert a.form.focus == "repo"  # no origin: the repo is typed first
+    typed(a, "acme/app")
+    a.key("tab")
+    typed(a, "one")
+    a.key("newline")
+    typed(a, "two")
+    assert a.form.request.buf == "one\ntwo"
+    assert "two" in text(a)
+    a.key("up")
+    assert a.form.request.cur <= 3
+    a.key("tab")
+    assert a.form.approver == "ai"
+    a.key("y")
+    assert a.form.approver == "human"
+    a.key("a")
+    assert a.form.approver == "ai"
+    assert a.form.repo.buf == "acme/app"
+
+
+def test_esc_goes_back_without_sending(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fill(a)
+    a.key("esc")
+    assert a.view == "list" and a.form is None
+    assert not [c for c in fake.calls if c[0] == "send"]
+
+
+@pytest.mark.parametrize("repo,request_,msg", [("", "do it", "repo is missing"), ("acme/app", "  ", "request is empty"),
+                                                ("acme app", "x", "one word")])
+def test_refuses_empty_repo_or_request(fake, tmp_path, clock, repo, request_, msg):
+    a = sync(make(fake, tmp_path, clock))
+    fill(a, repo, request_)
+    a.key("enter")
+    assert a.view == "new"
+    assert msg in text(a)
+    assert not [c for c in fake.calls if c[0] == "send"]
+
+
+def test_send_uses_superlite_and_selects_the_new_run(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fill(a)
+    a.key("tab")  # approver
+    a.key("y")
+    a.key("enter")
+    sends = [c for c in fake.calls if c[0] == "send"]
+    assert len(sends) == 1
+    _, prompt, repo, superlite, orch = sends[0]
+    assert prompt == factory_api.superlite_prompt("add a health check", "human")
+    assert (repo, superlite, orch) == ("acme/app", True, "human")
+    assert a.view == "list" and a.form is None
+    assert a.model.selected()["ref"] == "me/sent-run-1"
+    assert "sent-run-1" in text(a)
+
+
+def test_new_run_shows_even_when_a_filter_hides_it(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    a.model.filters["status"] = "done"
+    fill(a)
+    a.key("enter")
+    assert a.model.selected()["ref"] == "me/sent-run-1"
+
+
+def test_failure_shows_reason_and_keeps_the_text(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.send_error = cloud_client.CloudError("quota exceeded")
+    fill(a, request="line one")
+    a.key("enter")
+    assert a.view == "new"
+    assert "quota exceeded" in text(a)
+    assert a.form.repo.buf == "acme/app" and a.form.request.buf == "line one"
+    fake.send_error = None
+    a.key("enter")  # retry works
+    assert a.view == "list"
+
+
+def test_send_does_not_block_and_double_enter_sends_once(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    woke = threading.Event()
+    a.wake = woke.set
+    fake.send_gate = threading.Event()
+    fill(a)
+    t0 = time.monotonic()
+    a.key("enter")
+    a.key("enter")
+    a.key("enter")
+    assert time.monotonic() - t0 < 1  # the keys returned while the send is parked
+    assert "sending" in text(a)
+    fake.send_gate.set()
+    assert woke.wait(5)
+    a.poll_send()
+    assert len([c for c in fake.calls if c[0] == "send"]) == 1
+    assert a.view == "list" and a.model.selected()["ref"] == "me/sent-run-1"
+
+
+def test_factory_that_cannot_send_says_so(fake, tmp_path, clock):
+    fake.caps = frozenset({"visible_runs"})
+    a = make(fake, tmp_path, clock)
+    a.key("n")
+    assert a.view == "list" and a.form is None
+    assert "cannot start runs" in text(a)
+
+
+def test_superlite_off_refuses(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    a.superlite_ok = lambda: False
+    fill(a)
+    a.key("enter")
+    assert a.view == "new" and "superlite is off" in text(a)
+    assert not [c for c in fake.calls if c[0] == "send"]
+
+
+def test_n_is_plain_text_in_the_detail_editor(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    a.key("enter")
+    assert a.view == "detail"
+    a.key("n")
+    assert a.view == "detail" and a.editor.buf == "n"
+
+
+def test_footer_and_help_list_n(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+    assert "n new" in text(a)
+    a.key("?")
+    assert "new run" in text(a)
+
+
+def test_newline_key_is_enter_outside_the_form():
+    import runs_tui
+    assert runs_tui.KEY_NAMES["\n"] == "newline" and runs_tui.KEY_NAMES["\r"] == "enter"
+    assert runs_new.Form().focus == "repo"

@@ -66,9 +66,14 @@ def _err(status, message):
 
 
 class FakeFactory:
+    name = "superlite-cloud"
+    caps = frozenset({"send", "visible_runs", "runs"})
+
     def __init__(self, clock=time.time, script=True):
         self.clock = clock
         self.script = script
+        self.send_error = None  # an exception the next send raises
+        self.send_gate = None  # a threading.Event: send waits for it
         self.reopens = True  # False: an older cloud that refuses every ended run
         self.calls = []
         self._runs = {}
@@ -121,6 +126,18 @@ class FakeFactory:
     def visible_runs(self):
         self._check(("visible_runs",))
         return [dict(r) for r in self._runs.values()]
+
+    def send(self, prompt, title=None, repo=None, base=None, superlite=False, orchestrator="ai"):
+        self.calls.append(("send", prompt, repo, superlite, orchestrator))
+        if self.send_gate is not None:
+            self.send_gate.wait(5)
+        if self.send_error is not None:
+            raise self.send_error
+        name = f"sent-run-{sum(1 for c in self.calls if c[0] == 'send')}"
+        run = _run(name, "queued", None, "", "", None, 0, False, False, self.clock())
+        self._runs[run["ref"]] = run
+        self._emit("status", run, to="queued")
+        return {"id": f"id-{name}", "name": name, "status": "queued", "owner": "me", "title": "", "url": run["url"]}
 
     def task(self, ref):
         self._check(("task", ref))
