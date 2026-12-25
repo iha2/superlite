@@ -193,12 +193,19 @@ def _unsupported(path: Path) -> str:
     a plain `key: value` (an escaped key, say), or a tools/disallowedTools value that is an unfinished `[` list, a
     block scalar, an anchor or an alias. The guard refuses those rather than guess."""
     fm = _frontmatter(path)
+    first = next((ln for ln in fm if ln.strip() and not ln.lstrip().startswith("#")), "")
+    if first[:1].isspace():
+        return first.strip()[:60]  # indented root keys: not read as top-level here
+    seen: set = set()
     for i, ln in enumerate(fm):
         if not ln.strip() or ln[0].isspace() or ln.lstrip().startswith(("#", "- ")):
             continue
         kv = _key_line(ln)
         if not kv:
             return ln.strip()[:60]
+        if kv[0] in seen:
+            return f"{kv[0]}: (declared twice)"  # which declaration a loader keeps is not ours to guess
+        seen.add(kv[0])
         key, val = kv[0], _uncomment(kv[1]).strip()
         if key in ("tools", "disallowedTools") and _odd_tools_value(val, fm[i + 1:]):
             return f"{key}: {val}"[:60]
@@ -315,8 +322,8 @@ def check(slot: str, agent: str, cwd: Path) -> None:
                   f"frontmatter key as a plain `key: value` line and tools as `tools: Read, Grep` or a `- item` list, or run: {fix}")
     tools = parse_tools(found)
     denied = frozenset(_field(found, "disallowedTools") or [])
-    escaped = sorted(t for t in (tools or frozenset()) | denied if "\\" in t)
-    if escaped:  # YAML escapes are not decoded here: refuse rather than misread a tool name
+    escaped = sorted(t for t in (tools or frozenset()) | denied if "\\" in t or t.startswith(("*", "&")))
+    if escaped:  # YAML escapes, anchors and aliases are not resolved here: refuse rather than misread a tool name
         raise err(f'agent_roles: {slot}.agent "{agent}": cannot read the escaped tool name {escaped[0]!r} in {found} '
                   f"for sure. Write tool names plainly, or run: {fix}")
     shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"

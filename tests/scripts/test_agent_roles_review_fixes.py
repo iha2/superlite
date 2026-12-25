@@ -833,3 +833,21 @@ def test_instructions_path_opens_from_a_subdirectory(tmp_path, monkeypatch, caps
     assert agent_roles.main(["resolve", "review"]) == 0
     line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("instructions: "))
     assert (sub / line.split(": ", 1)[1]).is_file()
+
+
+def test_indented_root_frontmatter_refused(tmp_path):
+    _def(tmp_path, "---\n  name: a\n  description: x\n  tools: Read\n---\n")
+    with pytest.raises(roles.RolesError, match="cannot read"):
+        agent_tools.check("review", "myplug:a", tmp_path)
+
+
+def test_alias_in_tool_list_refused(tmp_path):
+    _def(tmp_path, "---\nname: a\ndescription: &blocked Bash\ntools: Read, Edit, Write, Bash\ndisallowedTools:\n  - *blocked\n---\n")
+    with pytest.raises(roles.RolesError, match="cannot read the escaped tool name"):
+        agent_tools.check("review", "myplug:a", tmp_path)
+
+
+def test_duplicate_tools_key_refused(tmp_path):
+    _def(tmp_path, "---\nname: a\ndescription: x\ntools: Read, Grep, Glob\ntools: Read, Write\n---\n")
+    with pytest.raises(roles.RolesError, match="declared twice"):
+        agent_tools.check("final_review", "myplug:a", tmp_path)
