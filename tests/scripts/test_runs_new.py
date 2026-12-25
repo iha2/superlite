@@ -408,3 +408,16 @@ def test_spawn_failure_leaves_the_form_usable(fake, tmp_path, clock):
     sync(a)
     a.key("enter")
     assert a.view == "list"
+
+
+def test_older_pending_selecting_does_not_block_the_newer_one(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("down")
+    fill(a)
+    a.key("enter")
+    fill(a)
+    a.key("enter")
+    a.apply_runs([dict(fake._runs["me/sent-run-1"])])  # the older row arrives first
+    assert a.model.selected()["ref"] == "me/sent-run-1"
+    a.apply_runs([dict(fake._runs["me/sent-run-2"])])  # the user never moved: the newer one is selected too
+    assert a.model.selected()["ref"] == "me/sent-run-2"

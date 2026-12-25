@@ -296,4 +296,5 @@ class NewRunMixin:
                 m._sel = ref
             else:
                 self._set_toast("✔ " + clean(run.get("name") or "the sent run") + " is in the list")
-        self._pending = keep[::-1]
+        # an automatic selection is not the user moving: the runs still waiting follow the new pin
+        self._pending = [(r, u, m._sel if picked else sel) for r, u, sel in keep[::-1]]
