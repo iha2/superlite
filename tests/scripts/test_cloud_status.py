@@ -21,8 +21,8 @@ def env(tmp_path, monkeypatch):
 
 
 def test_segment():
-    assert cloud_status.segment({"runs": [RUN], "notices": []}) == "login_fix running · step 14 · editing api.py"
-    assert cloud_status.segment({"runs": [RUN], "notices": []}, attached="login_fix") == "ATTACHED login_fix"
+    assert cloud_status.segment() == ""
+    assert cloud_status.segment("login_fix") == "ATTACHED login_fix"
 
 
 def test_roundtrip_with_prev(env):
@@ -94,19 +94,17 @@ def test_wraps_prev(env, monkeypatch, capsys):
     s.write_text(json.dumps({"statusLine": {"type": "command", "command": "echo PREV"}}))
     cloud_status.install(s, CMD)
     _fake_client(monkeypatch, {"runs": [RUN], "notices": []})
-    assert _run_main(monkeypatch, capsys) == "PREV · login_fix running · step 14 · editing api.py"
+    assert _run_main(monkeypatch, capsys) == "PREV"
 
 
-def test_notice(env):
-    st = {"runs": [], "notices": [{"id": 3, "task": "login_fix", "text": "login_fix from chris", "seen": 0}]}
-    assert cloud_status.segment(st) == "new: login_fix from chris"
-    st["notices"][0]["seen"] = 1
-    assert cloud_status.segment(st) == ""
-
-
-def test_rename_shown():
-    r = dict(RUN, last_event={"type": "rename", "from": "login_fix", "to": "login_fix_3"})
-    assert cloud_status.segment({"runs": [r], "notices": []}) == "renamed login_fix to login_fix_3"
+@pytest.mark.parametrize("status", [
+    {"runs": [RUN], "notices": []},
+    {"runs": [dict(RUN, status="failed")], "notices": []},
+    {"runs": [dict(RUN, last_event={"type": "rename", "from": "login_fix", "to": "login_fix_3"})], "notices": []},
+    {"runs": [], "notices": [{"id": 3, "task": "login_fix", "text": "login_fix from chris", "seen": 0}]}])
+def test_run_state_is_never_shown(env, monkeypatch, capsys, status):
+    _fake_client(monkeypatch, status)
+    assert _run_main(monkeypatch, capsys) == ""
 
 
 def test_offline(env, monkeypatch, capsys):
@@ -199,13 +197,6 @@ def test_attached_lost_run_detaches(env, monkeypatch, capsys):
     monkeypatch.setattr(cloud_status, "_make_client", lambda: C())
     assert _run_main(monkeypatch, capsys) == ""
     assert not (env / "sl" / "attach" / "test-session.json").exists()
-
-
-def test_attached_shows_new_notice():
-    st = {"runs": [], "notices": [{"id": 3, "text": "gift from pat", "seen": 0}]}
-    assert cloud_status.segment(st, attached="login_fix") == "ATTACHED login_fix · new: gift from pat"
-    st["notices"][0]["seen"] = 1
-    assert cloud_status.segment(st, attached="login_fix") == "ATTACHED login_fix"
 
 
 def _attached_client(monkeypatch, task):

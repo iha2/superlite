@@ -81,7 +81,7 @@ def test_cloud_only_identical(tmp_path):
     try:
         a = e2e.status_line(env, via="cloud")
         b = e2e.status_line(env)
-        assert a == b == "login_fix running · step 14 · editing api.py"
+        assert a == b == ""
     finally:
         stop()
 
@@ -109,20 +109,19 @@ def test_plugin_segment(tmp_path):
     env = e2e.env(tmp_path)
     _login(env)
     _state(env)
-    assert e2e.status_line(env) == "1a2b3c4d running"
+    assert e2e.status_line(env) == ""
     _attach(env)
     assert e2e.status_line(env) == "ATTACHED 1a2b3c4d"
     stop = _cloud(env)  # two logged in: the label carries the kind
     try:
-        assert e2e.status_line(env) == \
-            "login_fix running · step 14 · editing api.py · ATTACHED lab(mem) 1a2b3c4d"
+        assert e2e.status_line(env) == "ATTACHED lab(mem) 1a2b3c4d"
         (Path(env["SUPERLITE_HOME"]) / "attach" / "test-session.json").unlink()
-        assert e2e.status_line(env).endswith(" · lab(mem) 1a2b3c4d running")
+        assert e2e.status_line(env) == ""
     finally:
         stop()
 
 
-def test_notice_once(tmp_path):
+def test_notice_is_not_shown(tmp_path):
     env = e2e.env(tmp_path)
     kind = tmp_path / "nk"
     (kind / "factory").mkdir(parents=True)
@@ -133,28 +132,9 @@ def test_notice_once(tmp_path):
     env["SUPERLITE_FACTORY_PATH"] = os.pathsep.join([env["SUPERLITE_FACTORY_PATH"], str(kind)])
     _login(env, kind="nmem")
     _state(env)
-    assert e2e.status_line(env) == "1a2b3c4d running"
-    _state(env, "done")
-    assert e2e.status_line(env) == "new: 1a2b3c4d done"
     assert e2e.status_line(env) == ""
-
-
-def test_notice_keeps_its_label_with_several_factories(tmp_path):
-    env = e2e.env(tmp_path)
-    kind = tmp_path / "nk"
-    (kind / "factory").mkdir(parents=True)
-    (kind / "superlite-factory.json").write_text(json.dumps(
-        {"api": 1, "kind": "nmem", "label": "Notice mem", "module": "factory/k.py", "entry": "create"}))
-    (kind / "factory" / "k.py").write_text(NOTICE_KIND)
-    env["MEMKIND_PY"] = str(e2e.MEMKIND / "factory" / "memkind.py")
-    env["SUPERLITE_FACTORY_PATH"] = os.pathsep.join([env["SUPERLITE_FACTORY_PATH"], str(kind)])
-    _login(env, kind="nmem")
     _state(env, "done")
-    stop = _cloud(env)
-    try:
-        assert e2e.status_line(env).endswith(" · lab(nmem) new: 1a2b3c4d done")
-    finally:
-        stop()
+    assert e2e.status_line(env) == ""
 
 
 def test_ended_detaches(tmp_path):
@@ -198,11 +178,11 @@ def test_cloud_entries_untouched(tmp_path):
     assert (cloud_dir / cloud_entries.MARKER).exists()
 
 
-def test_queued_run_shows_in_segment(tmp_path):
+def test_queued_run_is_not_shown(tmp_path):
     env = e2e.env(tmp_path)
     _login(env)
     _state(env, "queued")
-    assert e2e.status_line(env) == "1a2b3c4d queued"
+    assert e2e.status_line(env) == ""
 
 
 def test_entry_description_is_valid_yaml(tmp_path):

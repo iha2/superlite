@@ -1,4 +1,4 @@
-"""Status line for plugin factories: wraps the user's status line and adds one segment per logged-in factory.
+"""Status line for plugin factories: wraps the user's status line and adds `ATTACHED <run>` while attached.
 
 With only superlite-cloud logged in this is cloud_status byte for byte. Plugin runs get their own
 attach/watch entries (marker .superlite-factory-entry); cloud entries are never touched.
@@ -78,16 +78,13 @@ def _cloud_part(attached_cloud: bool):
         return "", None
     st = client.status()
     name = cloud_status._attached_name(client) if attached_cloud else None
-    return cloud_status.segment(st, name), st
+    return cloud_status.segment(name), st
 
 
 def _plugin_part(name: str, attached: bool, many: bool) -> tuple[str, dict]:
     """(segment, status) for one plugin factory. Detaches when the attached run ended or is gone."""
     p = _provider(name)
     st = p.status()
-    runs = [r for r in st.get("runs") or [] if isinstance(r, dict)]
-    new = next((f"new: {n.get('text', '')}" for n in st.get("notices") or [] if not n.get("seen")), "")
-    label = _label(name, many)
     ref = None
     if attached:
         cur = _attach_state()
@@ -102,15 +99,7 @@ def _plugin_part(name: str, attached: bool, many: bool) -> tuple[str, dict]:
                 _clear_attach()
                 ref = None
     if ref:
-        return " · ".join(x for x in (f"ATTACHED {label} {ref}" if many else f"ATTACHED {ref}", new) if x), st
-    if new:
-        return (f"{label} {new}" if many else new), st
-    for r in runs:
-        if r.get("status") == "running":
-            return (f"{label} {r.get('name')} running" if many else f"{r.get('name')} running"), st
-    if runs:
-        text = f"{runs[0].get('name')} {runs[0].get('status', '')}".strip()
-        return (f"{label} {text}" if many else text), st
+        return (f"ATTACHED {_label(name, many)} {ref}" if many else f"ATTACHED {ref}"), st
     return "", st
 
 

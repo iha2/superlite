@@ -1,4 +1,6 @@
-"""Status line for live cloud runs: wraps the user's own status line, adds one cloud segment.
+"""Status line wrapper: prints the user's own status line, plus `ATTACHED <run>` while this session is attached.
+
+Run states and notices are never shown here; `/superlite:runs` lists them. Each refresh also syncs the run entries.
 
 install/restore edit ~/.claude/settings.json and put it back byte for byte. Never prints the token.
 """
@@ -130,28 +132,8 @@ def _attached_name(client) -> str | None:
     return live["run"]
 
 
-def segment(status: dict, attached: str | None = None) -> str:
-    new = next((f"new: {n.get('text', '')}" for n in status.get("notices") or [] if not n.get("seen")), "")
-    if attached:
-        return f"ATTACHED {attached} · {new}" if new else f"ATTACHED {attached}"
-    if new:
-        return new
-    runs = status.get("runs") or []
-    for r in runs:
-        ev = r.get("last_event") or {}
-        if ev.get("type") == "rename":
-            return f"renamed {ev.get('from')} to {ev.get('to')}"
-    for r in runs:
-        if r.get("status") == "running":
-            parts = [f"{r['name']} running"]
-            if r.get("step") is not None:
-                parts.append(f"step {r['step']}")
-            if r.get("doing"):
-                parts.append(str(r["doing"]))
-            return " · ".join(parts)
-    if runs:
-        return f"{runs[0]['name']} {runs[0].get('status', '')}".strip()
-    return ""
+def segment(attached: str | None = None) -> str:
+    return f"ATTACHED {attached}" if attached else ""
 
 
 def _prev_output(stdin_text: str) -> str:
@@ -220,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         client = _make_client()
         if client is not None:
             st = client.status()
-            seg = segment(st, _attached_name(client))
+            seg = segment(_attached_name(client))
             try:
                 _maybe_sync(client, status=st)
             except Exception:
