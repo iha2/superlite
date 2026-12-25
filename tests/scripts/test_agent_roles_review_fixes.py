@@ -212,6 +212,7 @@ def test_cost_family_of_custom_type_uses_slot_model(tmp_path):
     import metrics
     _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "deep", "Read, Edit, Write, Bash")
     _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
+    roles.snapshot(tmp_path)  # metrics prices a run with the roles it ran with: its snapshot
     assert metrics.type_family("myplug:deep") == "opus"
     assert metrics.type_family("superlite:implementer-haiku") == "haiku"
 
@@ -291,6 +292,7 @@ def test_custom_fixer_segments_count_as_fixes(tmp_path):
     import metrics
     _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "deep", "Read, Edit, Write, Bash")
     _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
+    roles.snapshot(tmp_path)
     assert metrics.is_fixer_type("myplug:deep") is True
     assert metrics.is_fixer_type("myplug:other") is False
 
@@ -392,3 +394,41 @@ def test_dispatch_invalid_settings_remove_stale_snapshot(tmp_path):
     plan.write_text("# p\n", encoding="utf-8")
     assert dispatch.main(["--plan", str(plan), "--pool", str(tmp_path / "pool.json")]) == 2
     assert not snap.exists()
+
+
+def test_metrics_use_the_measured_runs_snapshot_not_current_settings(tmp_path, monkeypatch):
+    import metrics
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "deep", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep"}})
+    run = tmp_path / ".superlite" / "runs" / "r1"
+    run.mkdir(parents=True)
+    (run / "agent-roles.resolved.json").write_text(json.dumps(
+        json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))), encoding="utf-8")
+    _project(tmp_path, {"fix.tier3": {"agent": "myplug:deep", "model": "haiku"}})  # settings changed later
+    roles.snapshot(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    assert metrics.type_family("myplug:deep", run) == "opus"
+    assert metrics.is_fixer_type("myplug:deep", run) is True
+    assert metrics.type_family("myplug:deep", tmp_path / "none") is None
+
+
+def test_non_ascii_agent_rejected(tmp_path):
+    _project(tmp_path, {"review": {"agent": "custom/révision.md"}})
+    with pytest.raises(roles.RolesError, match="printable ASCII"):
+        roles.resolve("review", tmp_path)
+
+
+def test_exact_type_beats_generated_short_alias(tmp_path):
+    _agent(tmp_path / ".claude" / "agents", "coder", "Read, Edit, Write, Bash")
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "coder", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"implement.standard": {"agent": "coder"}, "review": {"agent": "my:coder"}})
+    types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
+    assert types["coder"] == "implement.standard" and types["my:coder"] == "review"
+
+
+def test_builtin_short_name_counts_as_full_type_when_shared(tmp_path):
+    _project(tmp_path, {"review": {"agent": "fixer-sonnet"}})
+    with pytest.raises(roles.RolesError, match=r"fix\.tier1 and review"):
+        roles.resolve_all(tmp_path)

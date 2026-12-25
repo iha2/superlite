@@ -136,6 +136,9 @@ def _check_value(label: str, slot: str, f: str, v) -> None:
     if f == "agent":
         if not isinstance(v, str) or not v.strip():
             raise RolesError(f"{where} = {v!r} must be an agent type or a path ending .md")
+        if not v.isascii() or any(c in v for c in '"\\') or not v.isprintable():
+            raise RolesError(f"{where} = {v!r} must be printable ASCII without quotes or backslashes "
+                             "(the hook guards match agent types byte for byte)")
         if v == "main" and slot != "orchestrate":
             raise RolesError(f"{where} = \"main\" is for orchestrate only")
     if f == "instructions":
@@ -286,12 +289,21 @@ def _role(slot: str) -> str:
     return slot.split(".")[0]
 
 
+def canonical(agent: str) -> str:
+    """A built-in agent's short name (`fixer-sonnet`) as its full type (`superlite:fixer-sonnet`); others as given."""
+    if ":" in agent or agent.endswith(".md"):
+        return agent
+    full = f"superlite:{agent}"
+    return full if any(d["agent"] == full for d in DEFAULTS.values()) else agent
+
+
 def _check_shared(slots: dict) -> None:
     """One agent may fill several slots of one role (implement tiers, fix tiers) but not different roles: the
-    hook guards classify a launch by its agent type, so a fixer shared with review would lose its tier guard."""
+    hook guards classify a launch by its agent type, so a fixer shared with review would lose its tier guard.
+    Built-in short names count as their full type."""
     seen: dict[str, str] = {}
     for s, r in slots.items():
-        agent = r["agent"]
+        agent = canonical(r["agent"])
         if agent == "main":
             continue
         first = seen.setdefault(agent, s)
@@ -320,9 +332,15 @@ def _types(cwd: Path, agents: dict | None = None) -> dict[str, str]:
         lays = layers(Path(cwd))
         agents = {s: _merge(s, cwd, lays)[0]["agent"] for s in SLOTS}
     out: dict[str, str] = {}
-    for s in SLOTS:
-        for n in ([] if agents[s] == "main" else _names(agents[s])):
+    for s in SLOTS:  # exact configured types (and the full form of a built-in short name) first
+        a = agents[s]
+        for n in ([] if a == "main" else {a, canonical(a)}):
             out[n] = s
+    exact = set(out)
+    for s in SLOTS:  # generated short aliases never overwrite an exact type; a later tier wins among themselves
+        for n in ([] if agents[s] == "main" else _names(canonical(agents[s]))):
+            if n not in exact:
+                out[n] = s
     for s in SLOTS:
         for n in ([] if DEFAULTS[s]["agent"] == "main" else _names(DEFAULTS[s]["agent"])):
             out.setdefault(n, s)
