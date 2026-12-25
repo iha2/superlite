@@ -72,6 +72,7 @@ class FakeFactory:
     def __init__(self, clock=time.time, script=True):
         self.clock = clock
         self.script = script
+        self.list_error = None  # raised by visible_runs once a send has happened
         self.send_error = None  # an exception the next send raises
         self.send_gate = None  # a threading.Event: send waits for it
         self.reopens = True  # False: an older cloud that refuses every ended run
@@ -125,6 +126,8 @@ class FakeFactory:
 
     def visible_runs(self):
         self._check(("visible_runs",))
+        if self.list_error is not None and any(c[0] == "send" for c in self.calls):
+            raise self.list_error
         return [dict(r) for r in self._runs.values()]
 
     def send(self, prompt, title=None, repo=None, base=None, superlite=False, orchestrator="ai"):

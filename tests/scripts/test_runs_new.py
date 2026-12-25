@@ -173,3 +173,40 @@ def test_newline_key_is_enter_outside_the_form():
     import runs_tui
     assert runs_tui.KEY_NAMES["\n"] == "newline" and runs_tui.KEY_NAMES["\r"] == "enter"
     assert runs_new.Form().focus == "repo"
+
+
+def test_list_failing_after_a_send_still_selects_the_sent_run(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("list down")
+    fill(a)
+    a.key("enter")
+    assert a.view == "list" and not a._sending
+    assert a.model.selected()["ref"] == "me/sent-run-1"  # the fallback row from the send reply
+
+
+def test_unexpected_send_exception_never_leaves_it_sending(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+
+    class Odd(BaseException):
+        pass
+    fake.send_error = KeyError("boom")  # a LookupError: a provider-shaped failure
+    fill(a)
+    a.key("enter")
+    assert a.view == "new" and not a._sending and "boom" in text(a)
+    # an exception outside SEND_ERRORS still posts a result, so the form unlocks
+    fake.send_error = Odd()
+    a.spawn = lambda fn: threading.Thread(target=lambda: _swallow(fn)).start()
+    a.key("enter")
+    for _ in range(100):
+        a.poll_send()
+        if not a._sending:
+            break
+        time.sleep(0.02)
+    assert not a._sending and "failed unexpectedly" in text(a)
+
+
+def _swallow(fn):
+    try:
+        fn()
+    except BaseException:  # noqa: BLE001 - the test thread ends on the odd exception, as a real one would
+        pass

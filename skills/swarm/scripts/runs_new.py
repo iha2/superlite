@@ -210,7 +210,7 @@ class NewRunMixin:
 
     def _send_job(self, repo, request, orch):
         """The send thread: never touches the app, only posts its result to the queue."""
-        notes = []
+        notes, res = [], ("err", "the send failed unexpectedly")  # an exception outside SEND_ERRORS still posts this
         try:
             p = self.p
             text = factory_api.superlite_prompt(request, orch)
@@ -224,12 +224,14 @@ class NewRunMixin:
             run = p.send(text, repo=repo, superlite=True, **extra)
             try:
                 runs = list(p.visible_runs())
-            except PROVIDER_ERRORS:  # the run was sent; the list catches up on its own
+            except cloud_client.PROVIDER_ERRORS:  # the run was sent; the list catches up on its own
                 runs = []
-            self._sent.put(("ok", run if isinstance(run, dict) else {}, runs, notes))
+            res = ("ok", run if isinstance(run, dict) else {}, runs, notes)
         except SEND_ERRORS as e:  # a failure is shown and the form is kept
-            self._sent.put(("err", str(e) or e.__class__.__name__))
-        self.wake()
+            res = ("err", str(e) or e.__class__.__name__)
+        finally:  # the form must never stay on "sending…"
+            self._sent.put(res)
+            self.wake()
 
     def poll_send(self):
         """Apply a finished send (called from the runtime tick and every key, under its lock)."""
