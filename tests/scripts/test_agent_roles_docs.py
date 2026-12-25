@@ -76,3 +76,11 @@ def test_swarm_names_resolved_review_agents():
     assert not re.search(r"Start `superlite:final-reviewer`", t)
     assert not re.search(r"Matching tasks get `superlite:package-reviewer`", t)
     assert re.search(r"agent_roles resolve final_review", t) and re.search(r"agent_roles resolve review", t)
+
+
+def test_skills_dispatch_fixers_through_agent_roles():
+    """A skill that hands work to a fixer names the slot's resolved agent, not a fixed agent type alone."""
+    for p in sorted((ROOT / "skills").glob("*/SKILL.md")):
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            if re.search(r"give the fix to", ln) or re.search(r"\bdispatch\w* (?:a|the) `superlite:fixer-", ln):
+                assert re.search(r"agent_roles resolve fix\.tier", ln), f"{p.relative_to(ROOT)}: {ln[:120]}"
