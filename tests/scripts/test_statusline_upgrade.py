@@ -114,16 +114,102 @@ def test_a_linked_settings_file_stays_a_link_and_keeps_its_mode(box):
     assert [p.name for p in box.tmp.glob("*.tmp*")] == []
 
 
+def test_a_half_finished_refresh_never_loses_the_users_line(box, monkeypatch):
+    cloud_status.install(box.settings, cmd(box.old))
+    real = cloud_status._replace_file
+
+    def fail_on_memory(path, *a):
+        if path.name == cloud_status._PREV_NAME:
+            raise OSError("disk full")
+        return real(path, *a)
+    monkeypatch.setattr(cloud_status, "_replace_file", fail_on_memory)
+    with pytest.raises(OSError):
+        cloud_status.refresh(box.settings, box.new)
+    monkeypatch.setattr(cloud_status, "_replace_file", real)
+    newer, newest = box.new.with_name("4.11.0"), box.new.with_name("4.12.0")
+    cli(newer), cli(newest)
+    assert cloud_status.refresh(box.settings, newer)  # the next upgrade still works
+    monkeypatch.setattr(cloud_status, "_replace_file", fail_on_memory)
+    with pytest.raises(OSError):
+        cloud_status.refresh(box.settings, newest)
+    cloud_status.install(box.settings, cmd(box.new.with_name("4.13.0")))  # and so does a login
+    cloud_status.restore(box.settings)
+    assert line(box) == {"type": "command", "command": "echo mine", "padding": 0}
+
+
+def test_a_login_without_its_memory_never_remembers_our_own_wrapper(box):
+    cloud_status.install(box.settings, cmd(box.old))
+    cloud_status._side(box.settings).unlink()
+    cloud_status.install(box.settings, cmd(box.new))
+    assert json.loads(cloud_status._side(box.settings).read_text())["prev"] is None
+    cloud_status.restore(box.settings)
+    assert "statusLine" not in json.loads(box.settings.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("twice", [False, True])
+def test_unescaped_letters_in_the_path_survive(box, twice):
+    old, new = box.tmp / "Zoë" / "superlite" / "4.6.1", box.tmp / "Zoë" / "superlite" / "4.7.0"
+    cli(old), cli(new)
+    cloud_status.install(box.settings, cmd(old))
+    data = json.loads(box.settings.read_text(encoding="utf-8"))
+    if twice:
+        data["note"] = cmd(old)
+    text = json.dumps(data, ensure_ascii=False, indent=None if not twice else 2) + "\n"
+    box.settings.write_text(text, encoding="utf-8")
+    assert cloud_status.refresh(box.settings, new)
+    data["statusLine"]["command"] = cmd(new)
+    want = json.dumps(data, ensure_ascii=False, indent=None if not twice else 2) + "\n"
+    assert box.settings.read_text(encoding="utf-8") == want
+
+
+def test_a_change_saved_meanwhile_is_kept(box, monkeypatch):
+    cloud_status.install(box.settings, cmd(box.old))
+    real = cloud_status.shutil.copymode
+
+    def busy(src, dst):  # claude code saves its settings while ours are being written
+        real(src, dst)
+        box.settings.write_text('{"model": "just changed"}')
+    monkeypatch.setattr(cloud_status.shutil, "copymode", busy)
+    assert cloud_status.refresh(box.settings, box.new) is False
+    assert box.settings.read_text() == '{"model": "just changed"}'
+
+
+@pytest.mark.parametrize("was, now, moves", [
+    ("cache/a/superlite/4.8.0-rc1", "cache/a/superlite/4.8.0", True),
+    ("cache/a/superlite/4.8.0-rc.2", "cache/a/superlite/4.8.0-rc.10", True),
+    ("cache/a/superlite/4.8.0", "cache/a/superlite/4.8.0-rc1", False),
+    ("cache/a/superlite/4.8.0", "cache/b/superlite/4.9.0", True),  # reinstalled from another marketplace
+    ("cache/a/superlite/4.8.0", "other/a/superlite/4.9.0", False),
+    ("cache/a/superlite/4.8.0", "cache/a/other/4.9.0", False),
+])
+def test_which_version_folder_is_newer(box, was, now, moves):
+    cli(box.tmp / was), cli(box.tmp / now)
+    assert cloud_status._outdated(cmd(box.tmp / was), box.tmp / now) is moves
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, reason="file modes")
+def test_a_read_only_settings_file_is_left_alone(box):
+    cloud_status.install(box.settings, cmd(box.old))
+    box.settings.chmod(0o444)
+    assert cloud_status.refresh(box.settings, box.new) is False
+    assert line(box)["command"] == cmd(box.old)
+
+
 @pytest.mark.skipif(not BASH, reason="bash not available")
 @pytest.mark.parametrize("logged_in", [True, False])
-def test_the_session_start_hook_repoints(box, logged_in):
+@pytest.mark.parametrize("python", [
+    lambda box: {"SUPERLITE_PYTHON": sys.executable},
+    pytest.param(lambda box: {"SUPERLITE_PYTHON": f"{sys.executable} -I"},
+                 marks=pytest.mark.skipif(" " in sys.executable, reason="a path with spaces")),
+], ids=["one-word", "two-words"])
+def test_the_session_start_hook_repoints(box, logged_in, python):
     """The real hook from a real version folder: the next session is enough."""
     shutil.copytree(ROOT / "hooks", box.new / "hooks")
     shutil.copytree(ROOT / "skills" / "swarm" / "scripts", box.new / "skills" / "swarm" / "scripts",
                     dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     if logged_in:
         cloud_status.install(box.settings, cmd(box.old))
-    env = {**os.environ, "CLAUDE_HOME": str(box.settings.parent), "SUPERLITE_PYTHON": sys.executable}
+    env = {**os.environ, "CLAUDE_HOME": str(box.settings.parent), **python(box)}
     r = subprocess.run([BASH, str(box.new / "hooks" / "statusline-refresh")], input="{}", capture_output=True,
                        text=True, env=env, cwd=box.tmp, timeout=60)
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")

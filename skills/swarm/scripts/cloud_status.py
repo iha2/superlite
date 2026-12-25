@@ -50,9 +50,14 @@ def _memory(side: Path) -> dict | None:
     return mem if isinstance(mem, dict) else None
 
 
+def _is_wrapper(cur) -> bool:
+    return isinstance(cur, dict) and _WRAPPER.fullmatch(str(cur.get("command"))) is not None
+
+
 def _is_ours(cur: dict, mem: dict, command: str) -> bool:
-    """The statusLine is one of our wrappers: the new command, or the one the first install wrote."""
-    if cur.get("command") and cur.get("command") in (command, mem.get("command")):
+    """The statusLine is one of our wrappers: the new command, one the memory names, or any that looks like one
+    (a refresh cut off between its two writes leaves the memory behind)."""
+    if cur.get("command") and cur.get("command") in (command, mem.get("command")) or _is_wrapper(cur):
         return True
     try:
         written = json.loads(mem.get("written") or "")["statusLine"]
@@ -85,9 +90,12 @@ def install(settings: Path, command: str) -> None:
         return
     memory = {"existed": raw is not None, "orig": raw.decode("utf-8") if raw is not None else None,
               "had": "statusLine" in data, "prev": cur}
+    lost = _is_wrapper(cur)  # our own wrapper with its memory gone: never remember it as the user's line
+    if lost:
+        memory.update(had=False, prev=None)
     data["statusLine"] = {"type": "command", "command": command}
     out = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-    memory["written"] = out.decode("utf-8")
+    memory["written"] = "" if lost else out.decode("utf-8")
     memory["command"] = command
     side.parent.mkdir(parents=True, exist_ok=True)
     side.write_text(json.dumps(memory), encoding="utf-8")
@@ -95,14 +103,18 @@ def install(settings: Path, command: str) -> None:
 
 
 def _version(root: Path) -> tuple | None:
-    """The version a plugin folder is named after (cache/superlite/4.6.1), or None."""
-    m = re.match(r"\d+(?:\.\d+)+", root.name)
-    return tuple(int(n) for n in m.group().split(".")) if m else None
+    """The version a plugin folder is named after (cache/<marketplace>/superlite/4.6.1), as a sort key, or None.
+    A pre-release (4.8.0-rc1) comes before its final version."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)+)(?:-([\w.-]+))?(?:\+.*)?", root.name)
+    if not m:
+        return None
+    pre = tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.findall(r"\d+|[A-Za-z]+", m.group(2) or ""))
+    return tuple(int(n) for n in m.group(1).split(".")), not m.group(2), pre
 
 
 def _outdated(command: str, root: Path) -> bool:
-    """The wrapper runs from an older version folder beside `root`, or from a folder that is gone.
-    A folder without a version (a marketplace copy, a checkout) is updated in place: leave it."""
+    """The wrapper runs from an older version folder of this plugin in the same plugin cache, or from a folder
+    that is gone. A folder without a version (a marketplace copy, a checkout) is updated in place: leave it."""
     m = _WRAPPER.fullmatch(command)
     if not m:
         return False
@@ -110,31 +122,49 @@ def _outdated(command: str, root: Path) -> bool:
     if not (old / "skills" / "swarm" / "scripts" / "superlite-cli").exists():
         return True
     was, now = _version(old), _version(root)
-    return bool(was and now and was < now and old.resolve().parent == root.resolve().parent)
+    if not was or not now or was >= now:
+        return False
+    old, root = old.resolve(), root.resolve()
+    return old.parent == root.parent or (old.parent.name == root.parent.name
+                                         and old.parents[2:3] == root.parents[2:3])
 
 
-def _replace_file(path: Path, data: bytes) -> None:
-    """Write `path` in one step, through a link and with its mode kept: other sessions read it meanwhile."""
+def _replace_file(path: Path, data: bytes, expect: bytes | None = None) -> bool:
+    """Write `path` in one step, through a link and with its mode kept: other sessions read it meanwhile.
+    With `expect`, only while the file still holds those bytes. True when written."""
     path = Path(os.path.realpath(path))
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         shutil.copymode(path, tmp)
+        if expect is not None and path.read_bytes() != expect:
+            return False
         base._win_retry(lambda: os.replace(tmp, path))  # on Windows a reader can block it for a moment
+        return True
     finally:
-        Path(tmp).unlink(missing_ok=True)  # already moved, unless the write failed
+        Path(tmp).unlink(missing_ok=True)  # already moved, unless nothing was written
+
+
+def _swap(text: str, data: dict, old: str, command: str) -> str:
+    """settings.json with the command replaced; every other byte stays when the old one is found once."""
+    for escaped in (True, False):
+        was = json.dumps(old, ensure_ascii=escaped)
+        if text.count(was) == 1:
+            return text.replace(was, json.dumps(command, ensure_ascii=escaped))
+    data["statusLine"] = {**data["statusLine"], "command": command}
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 def refresh(settings: Path, root: Path) -> bool:
     """After an upgrade: point our own, outdated wrapper at the plugin folder `root`. True when it changed.
 
     Runs unasked at session start, so it touches nothing but that command: not another status line, not a
-    file it cannot read, and nothing while logged out."""
+    file it cannot read or the user made read-only, and nothing while logged out."""
     settings = Path(settings)
     side = _side(settings)
     mem = _memory(side)
-    if mem is None or not settings.exists():
+    if mem is None or not os.access(settings, os.R_OK | os.W_OK):
         return False
     raw = settings.read_bytes()
     try:
@@ -145,16 +175,11 @@ def refresh(settings: Path, root: Path) -> bool:
     cur = data.get("statusLine") if isinstance(data, dict) else None
     old = cur.get("command") if isinstance(cur, dict) else None
     command = f'bash "{root / "skills" / "swarm" / "scripts" / "superlite-cli"}" cloud statusline'
-    if not isinstance(old, str) or old == command or not _is_ours(cur, mem, command) or not _outdated(old, root):
+    if not isinstance(old, str) or old == command or not _outdated(old, root):
         return False
-    if text.count(json.dumps(old)) == 1:
-        new = text.replace(json.dumps(old), json.dumps(command))  # the rest stays byte for byte
-    else:
-        data["statusLine"] = {**cur, "command": command}
-        new = json.dumps(data, indent=2) + "\n"
-    if settings.read_bytes() != raw:
-        return False  # someone else is writing it: the next session tries again
-    _replace_file(settings, new.encode("utf-8"))
+    new = _swap(text, data, old, command)
+    if not _replace_file(settings, new.encode("utf-8"), raw):
+        return False  # changed meanwhile: the next session tries again
     mem["written"] = new if text == mem.get("written") else ""
     mem["command"] = command
     _replace_file(side, json.dumps(mem).encode("utf-8"))
