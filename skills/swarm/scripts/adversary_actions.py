@@ -337,17 +337,19 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
     if _already_posted(item, comment, wanted, sha, text):
         done = comment["done"]
         shown = bool(done) and (done["fp"], done["state"], done["sha"]) == (comment["fp"], wanted, sha)
+        had = now.get("had")
         unshown = "" if shown else now.get("replied", "")  # nothing was posted: no more is remembered than before
         print(f"{item['id']}: already replied")
     else:
         body = f"Fixed in {sha[:7]}: {text}" if sha else text
         url = _send(pr, now, comment, f"{body}\n\n{host.marker(wanted, item['key'], comment['fp'], sha)}", _digest(text))
         print(f"{item['id']}: replied {url}")
+        had = comment["ours"]
         unshown = comment["fp"]  # what `replied` keeps: no reading shows this reply yet
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
     moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
     if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note=lst.line(text) if args.unsure else "", again=False,
-                     replied=unshown, onhost=not unshown, lost=False, older=False, manual=False):
+                     replied=unshown, had=had, onhost=not unshown, lost=False, older=False, manual=False):
         raise Refused(moved)
     closes = wanted == "fixed" or wanted == "answered" and comment["bot"]
     close = closes and comment["resolvable"] and not comment["resolved"]

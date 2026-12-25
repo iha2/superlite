@@ -12,7 +12,8 @@ Comment: replied (the fp of our reply no reading has shown yet), key, fp, author
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, marked, or our reply is gone: see
 `stamp`), onhost (a reading showed our reply), lost (open because it was then deleted), manual (state set by `mark`),
-ours (replies of ours last seen there), older (open because our last reply was deleted, an earlier one is still there),
+ours (replies of ours last seen there), older (what our last reply said: open because it
+was deleted while an earlier one is still there), had (replies of ours there before the one in `replied`),
 sent {fp, at, ours (our replies there before it)} (a reply given to the host whose answer has not come).
 
 Locks, beside the list: `<list>.lock` for one read and write of the file, never held across a host call (`edit`);
@@ -74,10 +75,15 @@ def _about(item: dict) -> str:
     return f"{item['kind']} from @{item['author']}{where}"
 
 
+def _note(state: str, note: str) -> str:
+    """A note for display. The question of a `needs me` criterion is only on the list, so it is never cut."""
+    return clean(note, max(len(note), 1) if state == "needs me" else 160)
+
+
 def summary(cl: Checklist, item: dict) -> str:
     """One item on one line, safe to print: the contract's words for a criterion, only who and where for a comment."""
     if item["id"][0] == "C":
-        note = f" ({clean(item['note'], 160)})" if item.get("note") else ""
+        note = f" ({_note(cl.state(item), item['note'])})" if item.get("note") else ""
         return f"{item['id']} {cl.state(item)}: {line(item['text'])}{note}"
     return f"{item['id']} {cl.state(item)}: {_about(item)}"
 
@@ -191,7 +197,7 @@ class Checklist:
         note = i.get("note") or i.get("evidence") or ""
         if state != i["state"]:
             note = f"check again: last checked at {str(i.get('head'))[:7]}"
-        tail = " - ".join(clean(x, 160) for x in (i.get("sha", "")[:7], note) if x)
+        tail = " - ".join(x for x in (clean(i.get("sha", "")[:7]), _note(state, note)) if x)
         text = line(i["text"]) if i["id"][0] == "C" else clean(who + i["text"], 150)
         if i["id"][0] == "P" and not comment_text:
             text = _about(i)
@@ -234,8 +240,14 @@ def _update(item: dict, c: dict) -> None:
         item.pop("lost", None)
     # `replied` stands in for our reply only until a reading shows that one: deleted later, it is posted again
     done = c["done"]
-    if done and done["fp"] == c["fp"] and _said(done) == _said(item):
+    shown = done and done["fp"] == c["fp"] and _said(done) == _said(item)
+    if shown or item.get("had") is not None and c["ours"] > item["had"] + 1:  # ours arrived, and a newer one after it
         item.pop("replied", None)
+        item.pop("had", None)
+    older = item.get("older")
+    if older and done and item["state"] == "open" and list(_said(done)) == older:  # the last reply is back
+        item.update(state=older[0], sha=older[1], note=older[2])
+        item.pop("older")
     sent = item.get("sent")
     if sent and (back or changed or reopened or item["state"] not in UNHANDLED and c["ours"] > sent["ours"]):
         item.pop("sent")  # the reply it stood for is known to be there, or the next one answers something new
@@ -257,7 +269,8 @@ def _follow_reply(item: dict, done: dict | None, ours: int) -> None:
     if item["state"] == "open" or item.get("manual") or item.get("replied"):
         return
     if done and ours < before and _said(done) != _said(item):
-        item.update(state="open", note="our reply was deleted on the host", sha="", older=True)
+        item.update(older=list(_said(item)))
+        item.update(state="open", note="our reply was deleted on the host", sha="")
         item.pop("onhost", None)
         changed_outside(item)
     elif done:

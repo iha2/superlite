@@ -2269,3 +2269,40 @@ def test_a_mark_by_hand_is_not_undone_by_an_older_reply(run, repo, fake):
     run("mark", "P1", "needs-me", "--note", "ask ann")
     run("sync")
     assert (listed(repo).get("P1")["state"], listed(repo).get("P1")["note"]) == ("needs me", "ask ann")
+
+
+@pytest.mark.parametrize("last", [("--unsure", "which name?", "needs me"), ("--answered", "the old order", "answered")])
+def test_a_last_reply_missing_from_one_reading_closes_its_item_again(run, repo, fake, last):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "which order?")
+    run("sync")
+    again = ("reply", "P1", last[0], "--text", last[1])
+    run(*again)
+    run("sync")
+    late = fake.threads["thread:1"]["messages"].pop()
+    run("sync")
+    assert listed(repo).get("P1")["state"] == "open"
+    fake.threads["thread:1"]["messages"].append(late)
+    run("sync")
+    item = listed(repo).get("P1")
+    assert (item["state"], item["note"]) == (last[2], last[1] if last[2] == "needs me" else "")
+    assert "already replied" in run(*again)[1] and len(fake.replies) == 2
+
+
+def test_a_doubt_from_another_machine_right_after_our_reply_counts(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--answered", "--text", "mine")  # no reading has shown it yet
+    fp = listed(repo).get("P1")["fp"]
+    fake.reply(9, {"kind": "thread", "key": "thread:1"}, "theirs\n\n" + host.marker("needs me", "thread:1", fp))
+    assert "P1 needs me" in run("ready")[1]
+    assert (listed(repo).get("P1")["state"], listed(repo).get("P1")["note"]) == ("needs me", "theirs")
+
+
+def test_a_question_about_a_criterion_is_printed_whole(run, repo, fake):
+    run("contract", "--source", "-", stdin="a\n")
+    question = "which order? " + "option " * 60 + "I would take the last one"
+    run("mark", "C1", "needs-me", "--note", question)
+    for command in (["status"], ["show", "C1"], ["sync"], ["ready"]):
+        assert question in run(*command)[1], command
