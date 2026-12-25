@@ -17,6 +17,7 @@ PRE_TOOL_MATCHER = "Edit|Write|NotebookEdit|Bash|PowerShell|Monitor|Agent"
 # (event, matcher, script): the whole of hooks.json. A hook added or moved without an entry here fails.
 REGISTERED = [
     ("SessionStart", "startup|clear|compact", "session-start"),
+    ("SessionStart", None, "statusline-refresh"),  # resumed sessions too
     ("PreToolUse", PRE_TOOL_MATCHER, "pre-tool"),
     ("PostToolUse", "Agent", "capture-agent-launch"),
     ("SubagentStop", None, "capture-agent-stop"),
@@ -98,7 +99,8 @@ def test_fails_open(script, raw, tmp_path):
         pytest.skip("an Agent call with no subagent_type is general-purpose, which the human gate denies by design")
     (tmp_path / ".superlite").mkdir()
     (tmp_path / ".superlite" / "orchestrator.json").write_text('{"mode": "human", "approved": false}')
-    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path), "SUPERLITE_NO_AUTOCOMPACT": "1"}
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path), "SUPERLITE_NO_AUTOCOMPACT": "1",
+           "CLAUDE_HOME": str(tmp_path / "claude")}  # never the real settings.json
     r = subprocess.run([BASH, str(HOOKS / script)], input=raw, capture_output=True, text=True,
                        env=env, cwd=str(tmp_path))
     assert r.returncode == 0, (script, raw[:80], r.stderr)

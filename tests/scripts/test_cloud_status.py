@@ -1,3 +1,4 @@
+import http.client
 import json
 import sys
 import types
@@ -7,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 import cloud_status  # noqa: E402
+from cloud_client import CloudError  # noqa: E402
 
 CMD = 'bash "/x/superlite-cli" cloud statusline'
 RUN = {"name": "login_fix", "status": "running", "step": 14, "doing": "editing api.py"}
@@ -21,8 +23,8 @@ def env(tmp_path, monkeypatch):
 
 
 def test_segment():
-    assert cloud_status.segment({"runs": [RUN], "notices": []}) == "login_fix running · step 14 · editing api.py"
-    assert cloud_status.segment({"runs": [RUN], "notices": []}, attached="login_fix") == "ATTACHED login_fix"
+    assert cloud_status.segment() == ""
+    assert cloud_status.segment("login_fix") == "ATTACHED login_fix"
 
 
 def test_roundtrip_with_prev(env):
@@ -94,19 +96,17 @@ def test_wraps_prev(env, monkeypatch, capsys):
     s.write_text(json.dumps({"statusLine": {"type": "command", "command": "echo PREV"}}))
     cloud_status.install(s, CMD)
     _fake_client(monkeypatch, {"runs": [RUN], "notices": []})
-    assert _run_main(monkeypatch, capsys) == "PREV · login_fix running · step 14 · editing api.py"
+    assert _run_main(monkeypatch, capsys) == "PREV"
 
 
-def test_notice(env):
-    st = {"runs": [], "notices": [{"id": 3, "task": "login_fix", "text": "login_fix from chris", "seen": 0}]}
-    assert cloud_status.segment(st) == "new: login_fix from chris"
-    st["notices"][0]["seen"] = 1
-    assert cloud_status.segment(st) == ""
-
-
-def test_rename_shown():
-    r = dict(RUN, last_event={"type": "rename", "from": "login_fix", "to": "login_fix_3"})
-    assert cloud_status.segment({"runs": [r], "notices": []}) == "renamed login_fix to login_fix_3"
+@pytest.mark.parametrize("status", [
+    {"runs": [RUN], "notices": []},
+    {"runs": [dict(RUN, status="failed")], "notices": []},
+    {"runs": [dict(RUN, last_event={"type": "rename", "from": "login_fix", "to": "login_fix_3"})], "notices": []},
+    {"runs": [], "notices": [{"id": 3, "task": "login_fix", "text": "login_fix from chris", "seen": 0}]}])
+def test_run_state_is_never_shown(env, monkeypatch, capsys, status):
+    _fake_client(monkeypatch, status)
+    assert _run_main(monkeypatch, capsys) == ""
 
 
 def test_offline(env, monkeypatch, capsys):
@@ -201,13 +201,6 @@ def test_attached_lost_run_detaches(env, monkeypatch, capsys):
     assert not (env / "sl" / "attach" / "test-session.json").exists()
 
 
-def test_attached_shows_new_notice():
-    st = {"runs": [], "notices": [{"id": 3, "text": "gift from pat", "seen": 0}]}
-    assert cloud_status.segment(st, attached="login_fix") == "ATTACHED login_fix · new: gift from pat"
-    st["notices"][0]["seen"] = 1
-    assert cloud_status.segment(st, attached="login_fix") == "ATTACHED login_fix"
-
-
 def _attached_client(monkeypatch, task):
     calls = _fake_client(monkeypatch, {"runs": [], "notices": []})
     seen = []
@@ -276,3 +269,77 @@ def test_status_line_shows_only_its_own_sessions_attachment(env, monkeypatch, ca
     assert _run_main(monkeypatch, capsys, "{}") == ""
     assert _run_main(monkeypatch, capsys, "not json") == ""
     assert (env / "sl" / "attach" / "sess-a.json").exists()
+
+
+def _status_client(monkeypatch, fail=None):
+    """An attached run that can be read; status() is counted, and raises `fail` when given."""
+    _fake_client(monkeypatch, {"runs": [], "notices": []})
+    calls = []
+
+    class C:
+        def status(self):
+            calls.append(1)
+            if fail:
+                raise fail
+            return {"runs": [], "notices": []}
+
+        def me(self):
+            return {"handle": "chris", "role": "member"}
+
+        def task(self, ref):
+            return {"id": "t_9", "name": "login_fix", "status": "running"}
+    monkeypatch.setattr(cloud_status, "_make_client", lambda: C())
+    return calls
+
+
+def _both_mains():
+    import factory_status
+    return [cloud_status.main, factory_status.main]
+
+
+@pytest.mark.parametrize("fail", [RuntimeError("broken client"), CloudError("cloud unreachable")])
+@pytest.mark.parametrize("which", [0, 1])
+def test_attached_shows_when_the_status_call_fails(env, monkeypatch, capsys, which, fail):
+    (env / "sl" / "attach").mkdir(parents=True)
+    (env / "sl" / "attach" / "test-session.json").write_text(json.dumps({"run": "login_fix", "id": "t_9"}))
+    calls = _status_client(monkeypatch, fail)
+    monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
+    assert _run_main(monkeypatch, capsys) == "ATTACHED login_fix"
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_status_is_fetched_only_for_an_entry_sync(env, monkeypatch, capsys, which):
+    calls = _status_client(monkeypatch)
+    monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
+    _run_main(monkeypatch, capsys)
+    _run_main(monkeypatch, capsys)
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_attached_shows_when_every_response_is_cut_off(env, monkeypatch, capsys, which):
+    import urllib.request
+
+    import cloud_client
+    (env / "sl" / "attach").mkdir(parents=True)
+    (env / "sl" / "attach" / "test-session.json").write_text(json.dumps({"run": "login_fix", "id": "t_9"}))
+
+    def cut_off(*a, **kw):
+        raise http.client.IncompleteRead(b"{")
+    monkeypatch.setattr(urllib.request, "urlopen", cut_off)
+    monkeypatch.setattr(cloud_status, "_make_client", lambda: cloud_client.Client("http://cloud.test:9", "tok"))
+    monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
+    assert _run_main(monkeypatch, capsys) == "ATTACHED login_fix"
+
+
+def test_plugin_entries_are_written_when_the_cloud_sync_fails(env, monkeypatch, capsys):
+    import factory_status
+    _status_client(monkeypatch, CloudError("cloud unreachable"))
+    provider = types.SimpleNamespace(status=lambda: {"runs": [{"name": "r1", "status": "running"}]})
+    monkeypatch.setattr(factory_status, "_plugin_names", lambda: (["lab"], 2))
+    monkeypatch.setattr(factory_status, "_provider", lambda name: provider)
+    monkeypatch.setattr(cloud_status, "main", factory_status.main)
+    assert _run_main(monkeypatch, capsys) == ""
+    for kind in ("attach", "watch"):
+        assert (env / "ch" / "skills" / f"superlite-{kind}-lab-r1" / factory_status.MARKER).exists()
