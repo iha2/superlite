@@ -60,7 +60,7 @@ A replacement agent must have the tools its role needs.
 | `research` | Read, Bash, WebSearch, WebFetch |
 | `final_review` | Read; allows only Read, Grep, Glob |
 
-`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`.
+`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`. A `memory:` other than `none` (it adds Write and Edit) or any `mcpServers:` also fails `final_review`.
 
 ## Errors
 

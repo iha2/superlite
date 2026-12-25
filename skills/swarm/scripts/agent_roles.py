@@ -165,8 +165,9 @@ def _unset(cwd: Path, args) -> int:
 
 
 def _resolve(cwd: Path, args) -> int:
-    r = roles.resolve(args.slot, cwd, _harness(args))
-    roles.snapshot(cwd)  # the hooks classify the launch that follows from this snapshot; instructions files too
+    harness = _harness(args)
+    roles.snapshot(cwd)  # first: the hooks classify the launch from it, and invalid settings remove a stale one
+    r = roles.resolve(args.slot, cwd, harness)
     if args.json:
         print(json.dumps(r, indent=1))
         return 0

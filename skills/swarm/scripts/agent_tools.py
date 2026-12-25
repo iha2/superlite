@@ -144,6 +144,19 @@ def _norm(tool: str) -> str:
     return "Agent" if tool == "Task" else tool
 
 
+def _write_capable_keys(path: Path) -> str:
+    """The frontmatter key that lets an agent write despite a read-only tools list (as the hook's read-only check
+    reads it): `memory:` other than none (it adds Write and Edit) or any `mcpServers:`; "" when none."""
+    for ln in _frontmatter(path):
+        m = re.match(r"^(memory|mcpServers)\s*:\s*(.*?)\s*$", ln)
+        if not m:
+            continue
+        val = _uncomment(m.group(2)).strip().strip("'\"")
+        if m.group(1) == "mcpServers" or val not in ("", "none"):
+            return f"{m.group(1)}: {val}".rstrip(": ")
+    return ""
+
+
 def parse_tools(path: Path) -> frozenset | None:
     """The `tools:` of a definition as a frozenset (Task -> Agent), None when it has no tools line."""
     t = _field(path, "tools")
@@ -165,6 +178,10 @@ def check(slot: str, agent: str, cwd: Path) -> None:
     shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"
     if slot == "final_review":
         ro = roles.ALLOWED_ONLY[slot]
+        writes = _write_capable_keys(found)
+        if writes:
+            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: {writes} gives it write access '
+                      f"(from {found}). Remove it or run: {fix}")
         if tools is None:
             raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it has no tools line, so it has '
                       f"all tools (from {shown}). Add `tools: Read, Grep, Glob` or run: {fix}")

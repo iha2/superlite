@@ -470,3 +470,34 @@ def test_cursor_job_for_project_agent_named_like_a_builtin(tmp_path):
                                  "superlite:final-reviewer": "judge"}, "tier_to_job": {}, "jobs": {}}
     assert host_models.job_for(resolved, agent="final-reviewer") == "build"
     assert host_models.job_for(resolved, agent="superlite:final-reviewer") == "judge"
+
+
+def test_resolve_with_invalid_settings_removes_stale_snapshot(tmp_path):
+    snap = roles.snapshot(tmp_path)
+    _project(tmp_path, {"review": {"model": "gpt-5"}})
+    assert agent_roles.main(["resolve", "research"]) == 2
+    assert not snap.exists()
+
+
+@pytest.mark.parametrize("extra", ["memory: project", "memory: user", "mcpServers: {x: {}}"])
+def test_final_reviewer_with_write_capable_keys_refused(tmp_path, extra):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True)
+    (d / "ro.md").write_text(f"---\nname: ro\ndescription: x\ntools: Read, Grep, Glob\n{extra}\n---\n", encoding="utf-8")
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_final_reviewer_memory_none_allowed(tmp_path):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True)
+    (d / "ro.md").write_text("---\nname: ro\ndescription: x\ntools: Read, Grep, Glob\nmemory: none\n---\n", encoding="utf-8")
+    agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_builtin_short_name_keeps_builtin_slot_against_plugin_alias(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "fixer-sonnet", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"review": {"agent": "my:fixer-sonnet"}})
+    types = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))["types"]
+    assert types["my:fixer-sonnet"] == "review"
+    assert types["fixer-sonnet"] == "fix.tier1"  # launching `fixer-sonnet` runs superlite's tier-1 fixer
