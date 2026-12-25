@@ -272,7 +272,9 @@ class Runtime:
             self._pasting = now if key == "\x1b[200~" else None
             return None
         if self._pasting is not None and (key == "\x1b" or now - self._pasting > PASTE_S):
-            self._pasting = None  # a lost end marker must not turn Enter into a newline for good
+            self._pasting = None  # an unterminated paste that went quiet: Enter is Enter again
+        elif self._pasting is not None:
+            self._pasting = now  # activity keeps a long paste open: only an idle one expires
         if self._pasting is not None and key in ("\r", "\n"):  # a pasted line break is never Enter
             with self.lock:
                 in_form = getattr(self.app, "view", "") == "new"

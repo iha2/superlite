@@ -164,7 +164,7 @@ class NewRunMixin:
         self.superlite_ok = lambda: True  # False: superlite is not enabled for the factory
         self.wake = lambda: None  # called from the send thread so the runtime repaints at once
         self.spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()
-        self.form, self._sending, self._sent, self._prov = None, False, queue.Queue(), None
+        self.form, self._sending, self._sent, self._pending = None, False, queue.Queue(), []
 
     def _new_screen(self, cols, rows, o):
         return self.form.screen(cols, rows, o, getattr(self.p, "name", ""), SENDING if self._sending else "")[0]
@@ -226,12 +226,12 @@ class NewRunMixin:
             run = p.send(text, repo=repo, superlite=True, **extra)
             try:
                 runs = list(p.visible_runs())
-            except cloud_client.PROVIDER_ERRORS:  # the run was sent; the list catches up on its own
+            except SEND_ERRORS:  # the run was sent; the list catches up on its own
                 runs = []
             res = ("ok", run if isinstance(run, dict) else {}, runs, notes)
         except SEND_ERRORS as e:  # a failure is shown and the form is kept
             # only our own errors carry scrubbed text: a plugin's message may hold a token
-            known = isinstance(e, (cloud_client.CloudError, factory_api.FactoryError))
+            known = type(e) is cloud_client.CloudError  # FactoryError is the plugins' type: its text may hold a token
             res = ("err", (str(e) if known else "") or f"send failed ({e.__class__.__name__})")
         finally:  # the form must never stay on "sending…"
             self._sent.put(res)
@@ -253,20 +253,11 @@ class NewRunMixin:
             return
         _, run, runs, notes = res
         self.form = None
-        now = self.clock()
         name = run.get("name") or run.get("id") or ""
-        ref = self._find_sent(run, name, runs)
         # only rows the list lacks: the stream keeps the others current, an older snapshot must not overwrite them
         self.apply_runs([r for r in runs if r.get("ref") and r["ref"] not in self.model._runs])
-        if ref is None and name:
-            ref = self._prov = f"{run['owner']}/{name}" if run.get("owner") else name
-            self.model.apply({"ref": ref, "name": name, "status": run.get("status") or "queued",
-                              "title": run.get("title") or "", "doing": "", "step": None, "waiting_on": None,
-                              "url": run.get("url") or "", "updated": now, "access": "owner", "owner_handle": "",
-                              "started_by": "", "given": False, "shared": False}, now)
-        if ref is not None:
-            self.model.filters.update(live=False, needs_you=False, status="all")  # the new run must show
-            self.model._sel = ref
+        self._pending.append(run)  # selected as soon as its canonical row is in the list (maybe already)
+        self._select_pending()
         if self.view == "new":
             self.view = "list"
         self._set_toast("✔ sent " + (name or "run") + (" · " + clean(notes[0]) if notes else ""))
@@ -280,16 +271,15 @@ class NewRunMixin:
             hit = [r["ref"] for r in runs if r.get("ref") and r["ref"].split("/")[-1] == name]
         return hit[0] if len(hit) == 1 else None
 
-    def _reconcile(self):
-        """Drop the provisional row once the real run (same name, canonical ref) is in the list."""
-        prov, m = getattr(self, "_prov", None), self.model
-        if prov is None or prov not in m._runs:
-            return
-        name = m._runs[prov].get("name")
-        real = [r for r in m._runs if r != prov and m._runs[r].get("name") == name]
-        if real:
-            for d in (m._runs, m._new, m._changed):
-                d.pop(prov, None)
-            if m._sel == prov:
-                m._sel = real[0]
-            self._prov = None
+    def _select_pending(self):
+        """Select each sent run whose canonical row has reached the list; the others wait for it."""
+        m, keep = self.model, []
+        for run in self._pending:
+            rows = list(m._runs.values())
+            ref = self._find_sent(run, run.get("name") or run.get("id") or "", rows)
+            if ref is None:
+                keep.append(run)
+                continue
+            m.filters.update(live=False, needs_you=False, status="all")  # the new run must show
+            m._sel = ref
+        self._pending = keep

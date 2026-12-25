@@ -175,13 +175,15 @@ def test_newline_key_is_enter_outside_the_form():
     assert runs_new.Form().focus == "repo"
 
 
-def test_list_failing_after_a_send_still_selects_the_sent_run(fake, tmp_path, clock):
+def test_list_failing_after_a_send_selects_the_run_when_it_arrives(fake, tmp_path, clock):
     a = sync(make(fake, tmp_path, clock))
     fake.list_error = cloud_client.CloudError("list down")
     fill(a)
     a.key("enter")
-    assert a.view == "list" and not a._sending
-    assert a.model.selected()["ref"] == "me/sent-run-1"  # the fallback row from the send reply
+    assert a.view == "list" and not a._sending and "sent-run-1" in text(a)
+    assert "me/sent-run-1" not in a.model._runs  # no invented row
+    a.apply_runs([dict(fake._runs["me/sent-run-1"])])
+    assert a.model.selected()["ref"] == "me/sent-run-1"
 
 
 def test_unexpected_send_exception_never_leaves_it_sending(fake, tmp_path, clock):
@@ -251,15 +253,58 @@ def test_system_exit_from_a_plugin_unlocks_the_form(fake, tmp_path, clock):
     assert not a._sending and a.view == "new" and "SystemExit" in text(a)
 
 
-def test_provisional_row_is_dropped_when_the_real_run_arrives(fake, tmp_path, clock):
+def test_two_sends_with_failing_lists_both_wait_for_their_rows(fake, tmp_path, clock):
     a = sync(make(fake, tmp_path, clock))
     fake.list_error = cloud_client.CloudError("down")
     fill(a)
     a.key("enter")
-    assert "me/sent-run-1" in a.model._runs
-    real = dict(fake._runs["me/sent-run-1"], ref="id-sent-run-1")  # the legacy adapter's canonical ref
-    a.apply_runs([real])
-    assert "me/sent-run-1" not in a.model._runs and a.model.selected()["ref"] == "id-sent-run-1"
+    fill(a)
+    a.key("enter")
+    assert len(a._pending) == 2
+    a.apply_runs([dict(fake._runs["me/sent-run-1"]), dict(fake._runs["me/sent-run-2"])])
+    assert a._pending == [] and a.model.selected()["ref"] == "me/sent-run-2"
+
+
+def test_other_owners_row_never_satisfies_a_pending_send(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("down")
+    fill(a)
+    a.key("enter")
+    a.apply_runs([dict(fake._runs["me/swarm-lint"], ref="sam/sent-run-1", name="sent-run-1")])
+    assert len(a._pending) == 1 and a.model.selected()["ref"] != "sam/sent-run-1"
+
+
+def test_plugin_failure_in_the_refresh_keeps_the_successful_send(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = SystemExit(2)
+    fill(a)
+    a.key("enter")
+    assert a.view == "list" and "sent-run-1" in text(a)
+    assert len([c for c in fake.calls if c[0] == "send"]) == 1
+
+
+def test_factory_error_text_is_not_shown(fake, tmp_path, clock):
+    import factory_api
+    a = sync(make(fake, tmp_path, clock))
+    fake.send_error = factory_api.FactoryError("token=sk-secret")
+    fill(a)
+    a.key("enter")
+    assert "sk-secret" not in text(a) and "FactoryError" in text(a)
+
+
+def test_long_paste_stays_open_while_it_is_active(fake, tmp_path, clock):
+    import io
+    import runs_tui
+    a = make(fake, tmp_path, clock)
+    a.key("n")
+    a.form.focus = "request"
+    rt = runs_tui.Runtime(a, fake, out=io.StringIO(), raw_factory=lambda: None, close=lambda: None)
+    rt._handle_key("\x1b[200~", 0.0)
+    for t in (3.0, 6.0, 9.0):  # each key within PASTE_S of the last: a 9 s paste is still a paste
+        rt._handle_key("x", t)
+        rt._handle_key("\r", t)
+    assert a.form.request.buf == "x\nx\nx\n" and not a._sending
+
 
 
 def test_pasted_line_break_is_a_newline_not_enter(fake, tmp_path, clock):
