@@ -1,0 +1,130 @@
+"""After an upgrade the saved status line command follows the new version folder, with no new login."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "skills" / "swarm" / "scripts"))
+import cloud_status  # noqa: E402
+
+BASH = shutil.which("bash")
+ORIG = '{\n  "model": "opus",\n  "statusLine": {"type": "command", "command": "echo mine", "padding": 0},\n  "x": "é"\n}\n'
+
+
+def cli(root: Path) -> Path:
+    p = root / "skills" / "swarm" / "scripts" / "superlite-cli"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("#!/usr/bin/env bash\n")
+    return p
+
+
+def cmd(root: Path) -> str:
+    return f'bash "{root / "skills" / "swarm" / "scripts" / "superlite-cli"}" cloud statusline'
+
+
+@pytest.fixture
+def box(tmp_path):
+    tmp_path = tmp_path.resolve()
+    cache = tmp_path / "cache" / "superlite"
+    for v in ("4.6.1", "4.10.0"):
+        cli(cache / v)
+    settings = tmp_path / "claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(ORIG.encode())
+    return type("B", (), {"tmp": tmp_path, "old": cache / "4.6.1", "new": cache / "4.10.0", "settings": settings})
+
+
+def line(box) -> dict:
+    return json.loads(box.settings.read_text(encoding="utf-8"))["statusLine"]
+
+
+def test_an_older_version_folder_is_repointed_and_logout_still_restores(box):
+    cloud_status.install(box.settings, cmd(box.old))
+    assert cloud_status.refresh(box.settings, box.new) is True
+    assert line(box)["command"] == cmd(box.new)
+    assert json.loads(cloud_status._side(box.settings).read_text())["prev"]["command"] == "echo mine"
+    assert cloud_status.refresh(box.settings, box.new) is False
+    cloud_status.restore(box.settings)
+    assert box.settings.read_bytes() == ORIG.encode()
+
+
+def test_only_the_path_changes_in_a_file_the_user_edited(box):
+    cloud_status.install(box.settings, cmd(box.old))
+    text = box.settings.read_text(encoding="utf-8").replace('"model": "opus"', '"model":   "sonnet"')
+    box.settings.write_bytes(text.encode())
+    assert cloud_status.refresh(box.settings, box.new)
+    assert box.settings.read_text(encoding="utf-8") == text.replace("4.6.1", "4.10.0")
+    cloud_status.restore(box.settings)
+    assert line(box) == {"type": "command", "command": "echo mine", "padding": 0}
+
+
+def test_a_deleted_folder_is_repointed(box):
+    gone = box.tmp / "elsewhere"
+    cloud_status.install(box.settings, cmd(gone))
+    assert cloud_status.refresh(box.settings, box.new)
+    assert line(box)["command"] == cmd(box.new)
+
+
+@pytest.mark.parametrize("case", ["newer", "same", "unversioned", "from_checkout", "own_line", "logged_out"])
+def test_left_alone(box, case):
+    ours = box.new
+    if case == "newer":  # an older version still running somewhere never takes the line back
+        cloud_status.install(box.settings, cmd(box.new))
+        ours = box.old
+    elif case == "same":
+        cloud_status.install(box.settings, cmd(box.new))
+    elif case == "unversioned":  # the marketplace copy is updated in place
+        cli(box.tmp / "marketplaces" / "superlite-dev")
+        cloud_status.install(box.settings, cmd(box.tmp / "marketplaces" / "superlite-dev"))
+    elif case == "from_checkout":
+        cloud_status.install(box.settings, cmd(box.old))
+        ours = box.tmp / "checkout"
+        cli(ours)
+    elif case == "own_line":  # the user set another status line after the login
+        cloud_status.install(box.settings, cmd(box.old))
+        box.settings.write_text('{"statusLine": {"type": "command", "command": "echo other"}}')
+    before = box.settings.read_bytes()
+    assert cloud_status.refresh(box.settings, ours) is False
+    assert box.settings.read_bytes() == before
+
+
+@pytest.mark.parametrize("text", ["", "{broken", "[]"])
+def test_unreadable_settings_are_never_written(box, text):
+    cloud_status.install(box.settings, cmd(box.old))
+    box.settings.write_text(text)
+    assert cloud_status.refresh(box.settings, box.new) is False
+    assert box.settings.read_text() == text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks and modes")
+def test_a_linked_settings_file_stays_a_link_and_keeps_its_mode(box):
+    real = box.tmp / "dotfiles.json"
+    box.settings.rename(real)
+    real.chmod(0o600)
+    box.settings.symlink_to(real)
+    cloud_status.install(box.settings, cmd(box.old))
+    assert cloud_status.refresh(box.settings, box.new)
+    assert box.settings.is_symlink() and real.stat().st_mode & 0o777 == 0o600
+    assert line(box)["command"] == cmd(box.new)
+    assert [p.name for p in box.tmp.glob("*.tmp*")] == []
+
+
+@pytest.mark.skipif(not BASH, reason="bash not available")
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_the_session_start_hook_repoints(box, logged_in):
+    """The real hook from a real version folder: the next session is enough."""
+    shutil.copytree(ROOT / "hooks", box.new / "hooks")
+    shutil.copytree(ROOT / "skills" / "swarm" / "scripts", box.new / "skills" / "swarm" / "scripts",
+                    dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    if logged_in:
+        cloud_status.install(box.settings, cmd(box.old))
+    env = {**os.environ, "CLAUDE_HOME": str(box.settings.parent), "SUPERLITE_PYTHON": sys.executable}
+    r = subprocess.run([BASH, str(box.new / "hooks" / "statusline-refresh")], input="{}", capture_output=True,
+                       text=True, env=env, cwd=box.tmp, timeout=60)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert line(box)["command"] == (cmd(box.new) if logged_in else "echo mine")

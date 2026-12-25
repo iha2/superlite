@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# SessionStart hook for the superlite plugin: after an upgrade, point the status line command that a
+# factory login saved at this version. Fail-open and silent; one file test while logged out.
+
+[ -f "${CLAUDE_HOME:-${HOME:-}/.claude}/superlite-statusline-prev.json" ] || exit 0
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || exit 0
+py="${SUPERLITE_PYTHON:-}"
+if [ -z "$py" ]; then
+  if command -v python >/dev/null 2>&1; then py=python; else py=python3; fi
+fi
+"$py" "${SCRIPT_DIR}/../skills/swarm/scripts/cloud_status.py" refresh </dev/null >/dev/null 2>&1 || true
+exit 0

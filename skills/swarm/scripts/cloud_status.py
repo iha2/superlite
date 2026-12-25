@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -17,10 +20,12 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import base  # noqa: E402
 import state  # noqa: E402
 
 SYNC_EVERY = 15.0
 _PREV_NAME = "superlite-statusline-prev.json"
+_WRAPPER = re.compile(r'bash "(.+)[/\\]skills[/\\]swarm[/\\]scripts[/\\]superlite-cli" cloud statusline')
 
 
 def _home() -> Path:
@@ -87,6 +92,73 @@ def install(settings: Path, command: str) -> None:
     side.parent.mkdir(parents=True, exist_ok=True)
     side.write_text(json.dumps(memory), encoding="utf-8")
     settings.write_bytes(out)
+
+
+def _version(root: Path) -> tuple | None:
+    """The version a plugin folder is named after (cache/superlite/4.6.1), or None."""
+    m = re.match(r"\d+(?:\.\d+)+", root.name)
+    return tuple(int(n) for n in m.group().split(".")) if m else None
+
+
+def _outdated(command: str, root: Path) -> bool:
+    """The wrapper runs from an older version folder beside `root`, or from a folder that is gone.
+    A folder without a version (a marketplace copy, a checkout) is updated in place: leave it."""
+    m = _WRAPPER.fullmatch(command)
+    if not m:
+        return False
+    old = Path(m.group(1))
+    if not (old / "skills" / "swarm" / "scripts" / "superlite-cli").exists():
+        return True
+    was, now = _version(old), _version(root)
+    return bool(was and now and was < now and old.resolve().parent == root.resolve().parent)
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write `path` in one step, through a link and with its mode kept: other sessions read it meanwhile."""
+    path = Path(os.path.realpath(path))
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        shutil.copymode(path, tmp)
+        base._win_retry(lambda: os.replace(tmp, path))  # on Windows a reader can block it for a moment
+    finally:
+        Path(tmp).unlink(missing_ok=True)  # already moved, unless the write failed
+
+
+def refresh(settings: Path, root: Path) -> bool:
+    """After an upgrade: point our own, outdated wrapper at the plugin folder `root`. True when it changed.
+
+    Runs unasked at session start, so it touches nothing but that command: not another status line, not a
+    file it cannot read, and nothing while logged out."""
+    settings = Path(settings)
+    side = _side(settings)
+    mem = _memory(side)
+    if mem is None or not settings.exists():
+        return False
+    raw = settings.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+        data = json.loads(text)
+    except ValueError:
+        return False
+    cur = data.get("statusLine") if isinstance(data, dict) else None
+    old = cur.get("command") if isinstance(cur, dict) else None
+    command = f'bash "{root / "skills" / "swarm" / "scripts" / "superlite-cli"}" cloud statusline'
+    if not isinstance(old, str) or old == command or not _is_ours(cur, mem, command) or not _outdated(old, root):
+        return False
+    if text.count(json.dumps(old)) == 1:
+        new = text.replace(json.dumps(old), json.dumps(command))  # the rest stays byte for byte
+    else:
+        data["statusLine"] = {**cur, "command": command}
+        new = json.dumps(data, indent=2) + "\n"
+    if settings.read_bytes() != raw:
+        return False  # someone else is writing it: the next session tries again
+    _replace_file(settings, new.encode("utf-8"))
+    mem["written"] = new if text == mem.get("written") else ""
+    mem["command"] = command
+    _replace_file(side, json.dumps(mem).encode("utf-8"))
+    return True
 
 
 def restore(settings: Path) -> None:
@@ -190,6 +262,12 @@ def _make_client():
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv == ["refresh"]:  # hooks/statusline-refresh
+        try:
+            refresh(_claude_home() / "settings.json", Path(__file__).resolve().parents[3])
+        except OSError:
+            pass
+        return 0
     try:
         stdin_text = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
     except OSError:
@@ -212,4 +290,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
