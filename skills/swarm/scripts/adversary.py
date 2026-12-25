@@ -31,6 +31,7 @@ from adversary_worktree import cmd_worktree  # noqa: E402
 WATCH_EXIT = {"event": 0, "error": 2, "closed": 3, "timeout": 4}
 # `n/a` needs the user: an auditor cannot waive a criterion
 RESULTS = {"met": "fixed", "n/a": "needs me", "partial": "open", "gap": "open", "wrong": "open"}
+ASKED = " | audit: "  # between the question of a `needs me` criterion and what an audit said since
 AUDIT_C = re.compile(r"(C\d+)\s+(met|partial|gap|wrong|n/a)(?:\s+(.*))?")
 AUDIT_F = re.compile(r"(F\d+)\s+\[(C\d+)\]\s+(.+)")
 
@@ -219,6 +220,9 @@ def _audit_lines(text: str) -> tuple:
 
 
 def _record(item: dict, head: str, result: str, why: str, found: list) -> None:
+    """Save one audit result. A question marked `needs me` stays, with the result after it, until the audit says met."""
+    marked = item.get("marked") if item["state"] == "needs me" else None
+    asked = item.get("note", "").split(ASKED)[0]
     for key in ("evidence", "note", "marked"):
         item.pop(key, None)
     item["head"] = head
@@ -229,6 +233,8 @@ def _record(item: dict, head: str, result: str, why: str, found: list) -> None:
     else:
         label = "not applicable" if result == "n/a" else result
         item.update(state=RESULTS[result], note=f"{label}: {why}")
+    if marked and item["state"] != "fixed":
+        item.update(state="needs me", marked=marked, note=f"{asked}{ASKED}{item['note']}")
 
 
 def _recorded_against(item: dict, head: str) -> bool:

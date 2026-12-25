@@ -270,8 +270,12 @@ def _found(item: dict, comment: dict, text: str) -> bool:
 
 
 def _already_posted(item: dict, comment: dict, wanted: str, sha: str, text: str) -> bool:
-    if wanted == item["state"] == "needs me" and not item.get("manual") and item.get("note") != lst.line(text):
-        return False  # another question than the one we posted
+    if wanted == "needs me" and not item.get("manual"):
+        # the last question we posted: as the host shows it, or as the list has it until a reading shows it
+        waits = item["state"] == wanted and item.get("replied") == comment["fp"]
+        asked = item.get("note") if waits else (comment["done"] or {}).get("text")
+        if lst.line(asked) != lst.line(text):
+            return False
     if item.get("replied") == comment["fp"] and item["state"] == wanted and not item.get("again"):
         made = item.get("sha", "")  # we posted it: a reading can lag behind our own reply
     else:
@@ -343,7 +347,7 @@ def _reply(args, pr: Pr, before: dict, text: str) -> int:
     seen = (comment["fp"], lst.stamp(now)[1])  # the counter of this reply's own merge
     moved = f"{item['id']}: replied, but it changed meanwhile and is left as it is: run show {item['id']}"
     if not _set_item(pr, item["id"], seen, state=wanted, sha=sha, note=lst.line(text) if args.unsure else "", again=False,
-                     replied=unshown, onhost=not unshown, lost=False, manual=False):
+                     replied=unshown, onhost=not unshown, lost=False, older=False, manual=False):
         raise Refused(moved)
     closes = wanted == "fixed" or wanted == "answered" and comment["bot"]
     close = closes and comment["resolvable"] and not comment["resolved"]
@@ -409,7 +413,7 @@ def _check_answered(pr: Pr, before: dict) -> dict:
 
 
 def _mark(item: dict, new: str, note: str, user_said: str) -> None:
-    for key in ("evidence", "again", "replied", "onhost", "lost"):
+    for key in ("evidence", "again", "replied", "onhost", "lost", "older"):
         item.pop(key, None)
     if item.get("sent"):
         item["sent"]["marked"] = True  # the next reply can be another one than the lost one

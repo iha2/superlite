@@ -2150,3 +2150,122 @@ def test_a_deleted_unsure_reply_opens_the_comment_and_is_posted_again(run, repo,
     assert listed(repo).get("P1")["state"] == "open"
     assert run(*unsure)[0] == 0 and len(fake.replies) == 2
     assert listed(repo).get("P1")["state"] == "needs me"
+
+
+def test_another_question_is_posted_after_one_whose_answer_was_lost(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    real = fake.reply
+
+    def lost(*args):
+        real(*args)
+        raise host.Unsure("timed out")
+    monkeypatch.setattr(fake, "reply", lost)
+    assert run("reply", "P1", "--unsure", "--text", "which order?")[0] == 2
+    monkeypatch.setattr(fake, "reply", real)
+    assert "already replied" not in run("reply", "P1", "--unsure", "--text", "which name?")[1]
+    assert "already replied" in run("reply", "P1", "--unsure", "--text", "which name?")[1]
+    assert len(fake.replies) == 2 and listed(repo).get("P1")["note"] == "which name?"
+
+
+def test_a_doubt_that_begins_with_a_link_is_read_back_whole(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    unsure = ("reply", "P1", "--unsure", "--text", "https://x.example/spec\n\nwhich order?")
+    run(*unsure)
+    lst.path_for(repo, {"server": "github.com", "repo": "o/r", "pr": 9}).unlink()
+    run("sync")
+    assert listed(repo).get("P1")["note"] == "https://x.example/spec which order?"
+    run("show", "P1")
+    assert "already replied" in run(*unsure)[1] and len(fake.replies) == 1
+
+
+def test_an_audit_keeps_the_question_of_an_unsure_criterion(run, repo, fake):
+    run("contract", "--source", "-", stdin="a\n")
+    run("mark", "C1", "needs-me", "--note", "which order?")
+    for name in ("two", "three"):
+        commit(repo, name)
+        run("push")
+        assert run("audit", "--head", fake.head(), stdin=f"C1 partial no {name}\n")[0] == 0
+    item = listed(repo).get("C1")
+    assert (item["state"], item["note"]) == ("needs me", "which order? | audit: partial: no three")
+    commit(repo, "four")
+    run("push")
+    assert run("audit", "--head", fake.head(), stdin="C1 met four:1\n")[0] == 0
+    item = listed(repo).get("C1")
+    assert item["state"] == "fixed" and not item.get("note")
+
+
+def test_a_second_question_whose_answer_was_lost_is_not_posted_twice(run, repo, fake, monkeypatch):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "which order?")
+    run("sync")
+    real = fake.reply
+
+    def lost(*args):
+        real(*args)
+        raise host.Unsure("timed out")
+    monkeypatch.setattr(fake, "reply", lost)
+    second = ("reply", "P1", "--unsure", "--text", "which name?")
+    assert run(*second)[0] == 2
+    monkeypatch.setattr(fake, "reply", real)
+    assert "already replied" in run(*second)[1] and len(fake.replies) == 2
+    assert listed(repo).get("P1")["note"] == "which name?"
+
+
+def test_a_reading_that_lags_behind_the_second_question_does_not_undo_it(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "which order?")
+    run("sync")
+    second = ("reply", "P1", "--unsure", "--text", "which name?")
+    run(*second)
+    late = fake.threads["thread:1"]["messages"].pop()
+    run("sync")
+    assert listed(repo).get("P1")["note"] == "which name?"
+    assert "already replied" in run(*second)[1]
+    fake.threads["thread:1"]["messages"].append(late)
+    run("sync")
+    assert listed(repo).get("P1")["note"] == "which name?" and len(fake.replies) == 2
+
+
+@pytest.mark.parametrize("last", [("--unsure", "which name?"), ("--answered", "the old order")])
+def test_a_deleted_reply_is_noticed_with_an_older_one_still_there(run, repo, fake, last):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--unsure", "--text", "which order?")
+    run("sync")
+    again = ("reply", "P1", last[0], "--text", last[1])
+    run(*again)
+    run("sync")
+    fake.threads["thread:1"]["messages"].pop()
+    code, out = run("watch", "--first", "--limit", "0")
+    assert code == 0 and "P1" in out and "our reply was deleted" in out
+    for _ in range(2):
+        run("sync")
+        assert listed(repo).get("P1")["state"] == "open"
+    assert "already replied" not in run(*again)[1] and len(fake.replies) == 3
+
+
+@pytest.mark.parametrize("first, then, state", [("--answered", "needs me", "needs me"), ("--unsure", "answered", "answered")])
+def test_a_later_reply_from_another_machine_is_taken_over(run, repo, fake, first, then, state):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", first, "--text", "mine")
+    run("sync")
+    item = listed(repo).get("P1")
+    fake.reply(9, {"kind": "thread", "key": "thread:1"}, "theirs\n\n" + host.marker(then, "thread:1", item["fp"]))
+    assert ("P1 needs me" in run("ready")[1]) == (state == "needs me")
+    item = listed(repo).get("P1")
+    assert (item["state"], item["note"]) == (state, "theirs" if state == "needs me" else "")
+
+
+def test_a_mark_by_hand_is_not_undone_by_an_older_reply(run, repo, fake):
+    fake.add()
+    run("show", "--open")
+    run("reply", "P1", "--answered", "--text", "mine")
+    run("sync")
+    run("mark", "P1", "needs-me", "--note", "ask ann")
+    run("sync")
+    assert (listed(repo).get("P1")["state"], listed(repo).get("P1")["note"]) == ("needs me", "ask ann")

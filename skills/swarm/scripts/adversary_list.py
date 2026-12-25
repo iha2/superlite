@@ -12,6 +12,7 @@ Comment: replied (the fp of our reply no reading has shown yet), key, fp, author
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, marked, or our reply is gone: see
 `stamp`), onhost (a reading showed our reply), lost (open because it was then deleted), manual (state set by `mark`),
+ours (replies of ours last seen there), older (open because our last reply was deleted, an earlier one is still there),
 sent {fp, at, ours (our replies there before it)} (a reply given to the host whose answer has not come).
 
 Locks, beside the list: `<list>.lock` for one read and write of the file, never held across a host call (`edit`);
@@ -220,7 +221,7 @@ def _update(item: dict, c: dict) -> None:
     if item["fp"] is not None and (back or changed or reopened):
         changed_outside(item)
     if back or changed or reopened:
-        for key in ("onhost", "lost", "manual"):
+        for key in ("onhost", "lost", "manual", "ours", "older"):
             item.pop(key, None)
         lost = False
     if changed or reopened:
@@ -233,20 +234,35 @@ def _update(item: dict, c: dict) -> None:
         item.pop("lost", None)
     # `replied` stands in for our reply only until a reading shows that one: deleted later, it is posted again
     done = c["done"]
-    if done and done["fp"] == c["fp"] and (done["state"], done["sha"]) == (item["state"], item.get("sha", "")):
+    if done and done["fp"] == c["fp"] and _said(done) == _said(item):
         item.pop("replied", None)
     sent = item.get("sent")
     if sent and (back or changed or reopened or item["state"] not in UNHANDLED and c["ours"] > sent["ours"]):
         item.pop("sent")  # the reply it stood for is known to be there, or the next one answers something new
-    _follow_reply(item, done)
+    _follow_reply(item, done, c["ours"])
 
 
-def _follow_reply(item: dict, done: dict | None) -> None:
+def _said(reply: dict) -> tuple:
+    """What a reply of ours says, from its marker or from the item: a doubt is another one when its words are."""
+    words = reply.get("text", "") if "for" in reply else reply.get("note", "")
+    return reply["state"], reply.get("sha", ""), line(words) if reply["state"] == "needs me" else ""
+
+
+def _follow_reply(item: dict, done: dict | None, ours: int) -> None:
     """`onhost`: a reading showed our reply. One that no longer does, of the same posts, means it was deleted: the
-    item is open again. Not for a state set by hand, nor for a reply the host does not show yet (`replied`)."""
+    item is open again. Not for a state set by hand, nor for a reply the host does not show yet (`replied`).
+    Another reply of ours as the last one: with fewer there, ours was deleted; else it is a newer one, taken over."""
+    before = item.get("ours", ours)
+    item["ours"] = ours
     if item["state"] == "open" or item.get("manual") or item.get("replied"):
         return
-    if done:
+    if done and ours < before and _said(done) != _said(item):
+        item.update(state="open", note="our reply was deleted on the host", sha="", older=True)
+        item.pop("onhost", None)
+        changed_outside(item)
+    elif done:
+        if _said(done) != _said(item):
+            item.update(state=done["state"], sha=done["sha"], note=line(done.get("text", "")))
         item["onhost"] = True
     elif item.pop("onhost", False):
         item.update(state="open", note="our reply was deleted on the host", sha="", lost=True)

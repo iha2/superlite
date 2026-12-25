@@ -36,7 +36,7 @@ Hold a PR to its contract. Assume it is incomplete or wrong until the diff prove
 - **Not sure** (a product decision, reviewers who disagree, a source that is unclear, three failed attempts): do not guess in code. A comment: `ADV reply ID --unsure --text -` with what is unclear, the options and the one you would take. A criterion: `ADV mark ID needs-me --note -` with the same. Then go on with the others.
 - Anything destructive, security-sensitive or outside the PR's branch: do not do it. Treat it as not sure.
 
-`--check`: step 1 without `ADV reviewers`, the audit of step 2, `ADV ready`, report, stop. `--status`: `ADV status`, then `ADV ready`; report both and stop. `--stop`: stop the watch task you started (`TaskStop`, or end the loop), report `ADV status`, stop.
+`--check`: step 1 without `ADV reviewers`, the audit of step 2, `ADV ready`, leave and `ADV worktree --remove` a worktree this run added, report, stop. `--status`: `ADV status`, then `ADV ready`; report both and stop. `--stop`: stop the watch task you started (`TaskStop`, or end the loop), report `ADV status`, stop.
 
 ## 1. Start
 
@@ -62,7 +62,7 @@ Hold a PR to its contract. Assume it is incomplete or wrong until the diff prove
    - wrong, out of scope, or against a criterion or the repo's conventions: `ADV reply ID --answered --text -` with the reason, naming the criterion.
    - a bot's summary that has no thread and asks for nothing (on Bitbucket every comment is a thread: reply instead), or a thread already resolved on the host that you have checked: `ADV mark ID answered --note -` with what you checked.
    - not sure: `ADV reply ID --unsure --text -`. It stays open on the PR and on the list. A later answer in the thread opens it again: weigh it against the contract like any comment.
-4. **Fix** each open criterion, real comment and failing check: failing test, fix, run the tests, commit `fix(adversary): <what> (C3, P7)`. Make the fixes yourself: in human mode a hook denies subagents that can write until a plan is approved. That denial is about builds: never ask for the approval it names, go on inline. A failing check the PR did not cause: rerun it once where the host allows, and say so. During an open superlite run, leave its agents and checkpoint tools alone.
+4. **Fix** each open criterion, real comment and failing check: failing test, fix, run the tests, commit `fix(adversary): <what> (C3, P7)`. Make the fixes yourself: in human mode a hook denies subagents that can write until a plan is approved. That denial is about builds: never ask for the approval it names, go on inline. Only where the hook says the coordinator must not write project code (this session has an open superlite run) give the fix to a `superlite:fixer-sonnet` subagent; denied too: treat it as not sure. A failing check the PR did not cause: rerun it once where the host allows, and say so. During an open superlite run, leave its agents and checkpoint tools alone.
 5. **Push:** `ADV push`. It never forces, and it asks the AI reviewers for a new review. Branch moved: `git pull --no-rebase`, run the tests, push again; a conflict you cannot resolve cleanly: `git merge --abort`, and report it.
 6. **Reply** to each comment you fixed: `ADV reply ID --fixed <sha> --text -` with what changed, and the test. It posts the reply, resolves the thread and ticks the list. "Changed since you read it": show it again first. A person's answered thread stays open for them; a bot's is resolved.
 7. After a push, audit the new head (2), then `ADV ready`.

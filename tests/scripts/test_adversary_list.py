@@ -20,7 +20,8 @@ HEAD, NEW = "a" * 40, "b" * 40
 
 def post(key="thread:1", body="fix it", fp="f1", resolved=False, resolvable=True, done=None, bot=False, **over):
     return {"key": key, "kind": "thread", "author": "rev", "bot": bot, "path": "a.py", "line": 3, "url": "u",
-            "body": body, "fp": fp, "resolved": resolved, "resolvable": resolvable, "done": done, **over}
+            "body": body, "fp": fp, "resolved": resolved, "resolvable": resolvable, "done": done,
+            "ours": 1 if done else 0, **over}
 
 
 def snapshot(comments=(), checks=(), head=HEAD, **over):

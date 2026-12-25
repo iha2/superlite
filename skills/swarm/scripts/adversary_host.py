@@ -24,7 +24,7 @@ import base  # noqa: E402
 
 MARK = re.compile(r"<!-- adversary(?::(?P<state>fixed|answered|unsure))?(?P<rest>[^>]*)-->")
 FIELD = re.compile(r"\b(sha|for|fp)=(\S+)")
-LINK = re.compile(r"(?:Re: )?https?://\S+\r?\n\r?\n")  # what an adapter puts before a reply that has no thread
+LINK = re.compile(r"\A(?:Re: )?https?://\S+\r?\n\r?\n")  # what an adapter puts before a reply that has no thread
 SHA = re.compile(r"\bFixed in ([0-9a-f]{7,40})\b")
 NUMBER = re.compile(r"#?([0-9]+)")
 SCP = re.compile(r"(?:[^@/:]+@)?(?P<host>[^/:]{2,}):(?P<path>.*)")
@@ -63,8 +63,7 @@ def read_marker(body: str) -> dict | None:
         return None
     out = {"state": m["state"] or "", "sha": "", "for": "", "fp": "", **dict(FIELD.findall(m["rest"]))}
     if out["state"] == "unsure":
-        text = body[:m.start()]
-        out.update(state="needs me", text=text[link.end():] if (link := LINK.match(text)) else text)
+        out.update(state="needs me", text=body[:m.start()])
     if not out["state"]:
         old = SHA.search(body)
         out.update(state="fixed" if old else "answered", sha=old[1] if old else "")
@@ -111,7 +110,9 @@ def attach_replies(comments: list, own: list) -> None:
     for m in own:
         c = by_key.get(m["mark"]["for"])
         if c and m["mark"]["fp"] == c["fp"]:
-            c["done"] = m["mark"]
+            c["done"] = dict(m["mark"])
+            if "text" in c["done"]:
+                c["done"]["text"] = LINK.sub("", c["done"]["text"], count=1)
             c["ours"] += 1
 
 
