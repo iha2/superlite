@@ -207,3 +207,20 @@ def test_entries_removed_after_last_plugin_logout(tmp_path):
     e2e.status_line(env)
     assert not (_skills(env) / "superlite-attach-lab-1a2b3c4d").exists()
     assert not (_skills(env) / "superlite-watch-lab-1a2b3c4d").exists()
+
+
+def test_attached_shows_when_plugin_status_fails(monkeypatch):
+    import factory_status
+    from factory_api import FactoryError
+
+    class P:
+        def status(self):
+            raise FactoryError("lab: unreachable")
+
+        def task(self, ref):
+            return {"id": RID, "status": "running"}
+    monkeypatch.setattr(factory_status, "_provider", lambda name: P())
+    monkeypatch.setattr(factory_status, "_attach_state", lambda: {"run": "1a2b3c4d", "id": RID, "factory": "lab"})
+    monkeypatch.setattr(factory_status, "_plugin_names", lambda: (["lab"], 1))
+    monkeypatch.setattr(factory_status, "_attached_factory", lambda: "lab")
+    assert factory_status._compute() == ("ATTACHED 1a2b3c4d", {})

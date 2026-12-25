@@ -1,6 +1,6 @@
 """Status line wrapper: prints the user's own status line, plus `ATTACHED <run>` while this session is attached.
 
-Run states and notices are never shown here; `/superlite:runs` lists them. Each refresh also syncs the run entries.
+Run states and notices are never shown here; `/superlite:runs` lists them. It also syncs the run entries, every SYNC_EVERY seconds.
 
 install/restore edit ~/.claude/settings.json and put it back byte for byte. Never prints the token.
 """
@@ -162,7 +162,7 @@ def _set_session(stdin_text: str) -> None:
     cloud_hook.set_session(cloud_hook.session_from(data), env_fallback=False)
 
 
-def _maybe_sync(client, now=time.time, status: dict | None = None) -> None:
+def _maybe_sync(client, now=time.time) -> None:
     stamp = _home() / "entries-sync"
     try:
         if now() - stamp.stat().st_mtime < SYNC_EVERY:
@@ -174,8 +174,7 @@ def _maybe_sync(client, now=time.time, status: dict | None = None) -> None:
     import cloud_entries
     me = client.me()
     # /api/status, never /api/tasks: the server marks notices seen on a tasks call.
-    st = status if isinstance(status, dict) else client.status()
-    runs = [{"owner": me.get("handle", ""), **r} for r in (st.get("runs") or []) if isinstance(r, dict)]
+    runs = [{"owner": me.get("handle", ""), **r} for r in (client.status().get("runs") or []) if isinstance(r, dict)]
     if me.get("role") == "admin":
         return  # /api/status lists only the caller's live runs: syncing it would drop the entries of others' runs
     cloud_entries.sync(runs, _claude_home() / "skills", me.get("handle", ""), False)
@@ -201,10 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client = _make_client()
         if client is not None:
-            st = client.status()
             seg = segment(_attached_name(client))
             try:
-                _maybe_sync(client, status=st)
+                _maybe_sync(client)
             except Exception:
                 pass
     except Exception:

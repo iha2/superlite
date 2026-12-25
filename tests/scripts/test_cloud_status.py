@@ -267,3 +267,48 @@ def test_status_line_shows_only_its_own_sessions_attachment(env, monkeypatch, ca
     assert _run_main(monkeypatch, capsys, "{}") == ""
     assert _run_main(monkeypatch, capsys, "not json") == ""
     assert (env / "sl" / "attach" / "sess-a.json").exists()
+
+
+def _status_client(monkeypatch, fail):
+    """An attached run that can be read; status() is counted, and fails when told."""
+    _fake_client(monkeypatch, {"runs": [], "notices": []})
+    calls = []
+
+    class C:
+        def status(self):
+            calls.append(1)
+            if fail:
+                raise RuntimeError("cloud unreachable")
+            return {"runs": [], "notices": []}
+
+        def me(self):
+            return {"handle": "chris", "role": "member"}
+
+        def task(self, ref):
+            return {"id": "t_9", "name": "login_fix", "status": "running"}
+    monkeypatch.setattr(cloud_status, "_make_client", lambda: C())
+    return calls
+
+
+def _both_mains():
+    import factory_status
+    return [cloud_status.main, factory_status.main]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_attached_shows_when_the_status_call_fails(env, monkeypatch, capsys, which):
+    (env / "sl" / "attach").mkdir(parents=True)
+    (env / "sl" / "attach" / "test-session.json").write_text(json.dumps({"run": "login_fix", "id": "t_9"}))
+    calls = _status_client(monkeypatch, fail=True)
+    monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
+    assert _run_main(monkeypatch, capsys) == "ATTACHED login_fix"
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_status_is_fetched_only_for_an_entry_sync(env, monkeypatch, capsys, which):
+    calls = _status_client(monkeypatch, fail=False)
+    monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
+    _run_main(monkeypatch, capsys)
+    _run_main(monkeypatch, capsys)
+    assert calls == [1]
