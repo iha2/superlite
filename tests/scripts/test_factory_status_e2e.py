@@ -82,6 +82,25 @@ def test_cloud_only_identical(tmp_path):
         a = e2e.status_line(env, via="cloud")
         b = e2e.status_line(env)
         assert a == b == ""
+        for kind in ("attach", "watch"):  # the refresh still writes the live run's commands
+            assert (_skills(env) / f"superlite-{kind}-login_fix" / cloud_entries.MARKER).exists()
+    finally:
+        stop()
+
+
+def test_cloud_attachment_shows_without_run_state_or_notice(tmp_path):
+    env = e2e.env(tmp_path)
+    run = {"id": "t_9", "name": "login_fix", "status": "running", "step": 14, "doing": "editing api.py"}
+    url, stop = cloud_fake.serve({
+        ("GET", "/api/me"): {"handle": "chris", "role": "member"},
+        ("GET", "/api/tasks/t_9"): run,
+        ("GET", "/api/status"): {"runs": [run], "notices": [{"id": 3, "text": "gift from pat", "seen": 0}]}})
+    e2e.cloud_login(env, url)
+    d = Path(env["SUPERLITE_HOME"]) / "attach"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "test-session.json").write_text(json.dumps({"run": "login_fix", "id": "t_9"}))
+    try:
+        assert e2e.status_line(env, via="cloud") == "ATTACHED login_fix"
     finally:
         stop()
 
@@ -135,6 +154,26 @@ def test_notice_is_not_shown(tmp_path):
     assert e2e.status_line(env) == ""
     _state(env, "done")
     assert e2e.status_line(env) == ""
+
+
+def test_plugin_notice_is_not_shown_with_several_factories_or_while_attached(monkeypatch):
+    import factory_status
+
+    class P:
+        def status(self):
+            return {"runs": [], "notices": [{"text": "1a2b3c4d done"}]}
+
+        def task(self, ref):
+            return {"id": RID, "status": "running"}
+    monkeypatch.setattr(factory_status, "_provider", lambda name: P())
+    monkeypatch.setattr(factory_status, "_kind", lambda name: "mem")
+    monkeypatch.setattr(factory_status, "_cloud_part", lambda attached: "")
+    monkeypatch.setattr(factory_status, "_plugin_names", lambda: (["lab"], 2))
+    monkeypatch.setattr(factory_status, "_attached_factory", lambda: None)
+    assert factory_status.segment() == ""
+    monkeypatch.setattr(factory_status, "_attach_state", lambda: {"run": "1a2b3c4d", "id": RID, "factory": "lab"})
+    monkeypatch.setattr(factory_status, "_attached_factory", lambda: "lab")
+    assert factory_status.segment() == "ATTACHED lab(mem) 1a2b3c4d"
 
 
 def test_ended_detaches(tmp_path):
