@@ -710,3 +710,38 @@ def test_quoted_tool_keys_are_read(tmp_path):
     assert agent_tools.parse_tools(d / "w.md") == frozenset({"Read", "Edit", "Write", "Bash"})
     with pytest.raises(roles.RolesError, match="Bash"):
         agent_tools.check("review", "myplug:w", tmp_path)
+
+
+def test_unknown_key_message_says_not_allowed(tmp_path):
+    _ro(tmp_path, "maxTurns: 5\n")
+    with pytest.raises(roles.RolesError, match="is not an allowed key here"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_installed_plugin_version_is_checked_not_first_cached(tmp_path):
+    cache = tmp_path / "cfg" / "plugins" / "cache" / "mkt" / "myplug"
+    (cache / "1.0" / "agents").mkdir(parents=True)
+    (cache / "1.0" / "agents" / "ro.md").write_text("---\nname: ro\ndescription: x\ntools: Read, Grep, Glob\n---\n", encoding="utf-8")
+    (cache / "2.0" / "agents").mkdir(parents=True)
+    (cache / "2.0" / "agents" / "ro.md").write_text("---\nname: ro\ndescription: x\ntools: Read, Write\n---\n", encoding="utf-8")
+    (tmp_path / "cfg" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"myplug@mkt": [{"scope": "user", "installPath": str(cache / "2.0")}]}}), encoding="utf-8")
+    assert agent_tools.find_definition("myplug:ro", tmp_path)[0] == cache / "2.0" / "agents" / "ro.md"
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_unrelated_plugin_with_same_short_name_not_classified(tmp_path):
+    _agent(tmp_path / "cfg" / "plugins" / "cache" / "my" / "agents", "deep", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"fix.tier3": {"agent": "my:deep"}})
+    assert roles.slot_for_type("my:deep", tmp_path) == "fix.tier3"
+    assert roles.slot_for_type("other:deep", tmp_path) is None
+    import metrics
+    roles.snapshot(tmp_path)
+    assert metrics._run_slot("other:deep", tmp_path / ".superlite")[0] == ""
+
+
+def test_unreadable_top_level_line_refused_for_final_review(tmp_path):
+    _ro(tmp_path, '"mem\\u006fry": project\n')
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)

@@ -365,7 +365,7 @@ def _types(cwd: Path, agents: dict | None = None) -> dict[str, str]:
 
 def slot_for_type(agent_type: str, cwd: Path) -> str | None:
     t = _types(Path(cwd))
-    return t.get(agent_type) or t.get(agent_type.split(":")[-1]) if agent_type else None
+    return t.get(agent_type) if agent_type else None  # exact: the map already holds the supported short names
 
 
 def dispatch_suffix(slot: str, cwd: Path) -> str:

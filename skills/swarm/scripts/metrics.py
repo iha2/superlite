@@ -78,7 +78,7 @@ def _run_slot(agent_type, sl_dir=None) -> tuple[str, dict]:
     snap = _run_roles(sl_dir)
     t = str(agent_type or "")
     types = snap.get("types") or {}
-    slot = types.get(t) or types.get(t.split(":")[-1]) or ""
+    slot = types.get(t) or ""  # exact: the snapshot already holds the supported short names
     return slot, (snap.get("slots") or {}).get(slot) or {}
 
 

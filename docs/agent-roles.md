@@ -85,7 +85,7 @@ Harness ids: `claude-code codex cursor gemini hermes muse antigravity pi opencod
 | pi | yes | low, medium, high (xhigh and max map to high) | paths | main session |
 | gemini, hermes, muse, antigravity, kimi | no | no | paths | main session |
 
-`instructions` apply everywhere. A configured orchestrator on Claude Code is dispatched with the plan after approval and relays its `Ruling:` lines.
+`instructions` apply everywhere. A configured orchestrator on Claude Code is dispatched with the plan after approval and relays its `Ruling:` lines. The hook guards (batch, question, fixer tier, coordinator-must-not-edit) keep their original scope, the main session as coordinator: inside a configured orchestrator subagent they do not run, so that build relies on the swarm rules in `agents/orchestrator.md`. Plugin agents are checked against the installation in `installed_plugins.json` that applies to this project.
 
 ## Migration
 

@@ -134,11 +134,41 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
             if hits:
                 return hits[0], searched
     plugins = _config_dir() / "plugins"
+    installed = _installed_paths(plugin, cwd) if plugin else []
+    if installed:  # the installation Claude Code launches, not whichever version the cache holds first
+        searched += [p / "agents" for p in installed]
+        hits = [f for p in installed for f in named_in(p / "agents", name)]
+        return (hits[0] if hits else None), searched
     searched.append(plugins)
     hits = _plugin_hits(plugins, name) if plugins.is_dir() else []
     if plugin:  # only definitions inside the named plugin
         hits = [p for p in hits if plugin in p.parts]
     return (hits[0] if hits else None), searched
+
+
+def _installed_paths(plugin: str, cwd: Path) -> list[Path]:
+    """installPath of each installation of `plugin` in scope for cwd (installed_plugins.json, key `plugin@market`):
+    project-scoped ones containing cwd first, then user-wide; [] when the file is missing or unreadable."""
+    import json
+    try:
+        data = json.loads((_config_dir() / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    plugins = data.get("plugins", data) if isinstance(data, dict) else {}
+    here = _checkout_root(cwd).resolve()
+    project, user = [], []
+    for key, val in (plugins.items() if isinstance(plugins, dict) else []):
+        if str(key).split("@")[0] != plugin:
+            continue
+        for e in (val if isinstance(val, list) else [val]):
+            if not isinstance(e, dict) or not e.get("installPath"):
+                continue
+            pp = e.get("projectPath")
+            if e.get("scope", "user") == "user":
+                user.append(Path(e["installPath"]))
+            elif pp and (here == Path(pp).resolve() or Path(pp).resolve() in here.parents):
+                project.append(Path(e["installPath"]))
+    return project + user
 
 
 def _frontmatter(path: Path) -> list[str]:
@@ -222,6 +252,8 @@ def _write_capable_keys(path: Path) -> str:
     for ln in _frontmatter(path):
         kv = _key_line(ln)
         if not kv:
+            if ln.strip() and not ln[0].isspace() and not ln.lstrip().startswith(("#", "- ")):
+                return ln.strip()[:60]  # a top-level line this guard cannot read (e.g. an escaped key): refused
             continue
         key, val = kv[0], _uncomment(kv[1]).strip().strip("'\"")
         if key not in READ_ONLY_KEYS and not (key == "memory" and val in ("", "none")):
@@ -256,7 +288,10 @@ def check(slot: str, agent: str, cwd: Path) -> None:
         ro = roles.ALLOWED_ONLY[slot]
         writes = _write_capable_keys(found)
         if writes:
-            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: {writes} gives it write access '
+            known = writes.split(":")[0] in ("memory", "mcpServers", "hooks")
+            why = "gives it write access" if known else \
+                f"is not an allowed key here (allowed: {', '.join(sorted(READ_ONLY_KEYS))}, memory: none)"
+            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: {writes} {why} '
                       f"(from {found}). Remove it or run: {fix}")
         if tools is None:
             raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it has no tools line, so it has '
