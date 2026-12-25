@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"))
 import cloud_status  # noqa: E402
+from cloud_client import CloudError  # noqa: E402
 
 CMD = 'bash "/x/superlite-cli" cloud statusline'
 RUN = {"name": "login_fix", "status": "running", "step": 14, "doing": "editing api.py"}
@@ -296,7 +297,7 @@ def _both_mains():
     return [cloud_status.main, factory_status.main]
 
 
-@pytest.mark.parametrize("fail", [RuntimeError("cloud unreachable"), http.client.IncompleteRead(b"{")])
+@pytest.mark.parametrize("fail", [RuntimeError("broken client"), CloudError("cloud unreachable")])
 @pytest.mark.parametrize("which", [0, 1])
 def test_attached_shows_when_the_status_call_fails(env, monkeypatch, capsys, which, fail):
     (env / "sl" / "attach").mkdir(parents=True)
@@ -334,7 +335,7 @@ def test_attached_shows_when_every_response_is_cut_off(env, monkeypatch, capsys,
 
 def test_plugin_entries_are_written_when_the_cloud_sync_fails(env, monkeypatch, capsys):
     import factory_status
-    _status_client(monkeypatch, http.client.IncompleteRead(b"{"))
+    _status_client(monkeypatch, CloudError("cloud unreachable"))
     provider = types.SimpleNamespace(status=lambda: {"runs": [{"name": "r1", "status": "running"}]})
     monkeypatch.setattr(factory_status, "_plugin_names", lambda: (["lab"], 2))
     monkeypatch.setattr(factory_status, "_provider", lambda name: provider)
