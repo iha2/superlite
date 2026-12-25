@@ -123,3 +123,40 @@ def test_lone_surrogate_instructions_rejected(tmp_path):
     with pytest.raises(roles.RolesError, match="UTF-8"):
         roles.snapshot(tmp_path)
     assert not (d / "agent-roles.resolved.json").exists()
+
+
+def _project(tmp_path, agents):
+    d = tmp_path / ".superlite"
+    d.mkdir(exist_ok=True)
+    (d / "agents.json").write_text(json.dumps({"agents": agents}), encoding="utf-8")
+
+
+def test_shared_agent_name_is_ambiguous_not_inferred(tmp_path):
+    import learn_signals
+    _project(tmp_path, {"fix.tier3": {"agent": "superlite:fixer-sonnet"}})  # tier3 asks opus, tier1 sonnet
+    tiers = learn_signals.agent_tiers(SCRIPTS.parents[2] / "agents")
+    assert tiers["fixer-sonnet"] == ""
+    assert learn_signals.requested_family("superlite:fixer-sonnet", tiers) == ""
+    launches = [{"ev": "launch", "type": "superlite:fixer-sonnet", "model": m} for m in ("claude-opus-5-5", "claude-sonnet-5-5")]
+    assert learn_signals.model_mismatches(launches, tiers) == []
+
+
+def test_unshared_configured_model_still_overlays(tmp_path):
+    import learn_signals
+    _project(tmp_path, {"fix.tier1": {"model": "opus"}})
+    assert learn_signals.agent_tiers(SCRIPTS.parents[2] / "agents")["fixer-sonnet"] == "opus"
+
+
+def test_wave0_carries_role_instructions(tmp_path):
+    import wave0
+    _project(tmp_path, {"implement.mechanical": {"instructions": "Use tabs."}})
+    line = wave0.agent_line(tmp_path / "b.md", "T0")
+    assert "Role instructions (implement.mechanical): Use tabs." in line
+    assert "model=" not in line  # instructions alone do not pass model or effort
+
+
+def test_wave0_line_unchanged_without_settings(tmp_path):
+    import wave0
+    line = wave0.agent_line(tmp_path / "b.md", "T0")
+    assert line.startswith('Agent(subagent_type="superlite:implementer-haiku", description="T0 Wave 0 skeleton"')
+    assert "Role instructions" not in line and "model=" not in line

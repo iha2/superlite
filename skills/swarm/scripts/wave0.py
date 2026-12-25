@@ -196,7 +196,10 @@ def agent_line(brief: Path, tid: str) -> str:
     agent, extra = routing.tier_agent(routing.load_cfg(), "haiku"), ""
     if routing.tier_suffix("haiku"):
         r = roles.resolve("implement.mechanical", Path.cwd())
-        extra = f' model="{r["model"]}", effort="{r["effort"]}",'
+        if r["sources"]["model"] != "default" or r["sources"]["effort"] != "default" or r["sources"]["agent"] != "default":
+            extra = f' model="{r["model"]}", effort="{r["effort"]}",'
+        if r["instructions"]:  # the role's extra instructions go with the task, as for every other implementer
+            prompt += f" Role instructions (implement.mechanical): {r['instructions']}"
     return f'Agent(subagent_type="{agent}",{extra} description="{tid} Wave 0 skeleton", prompt={json.dumps(prompt)})'
 
 
