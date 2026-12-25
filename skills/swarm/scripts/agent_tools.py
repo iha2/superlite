@@ -182,10 +182,27 @@ def _frontmatter(path: Path) -> list[str]:
         return []
     out = []
     for ln in lines[1:]:
-        if ln.strip() == "---":
+        if ln.rstrip() == "---":  # only an unindented delimiter closes it; an indented one is block content
             break
         out.append(ln)
     return out
+
+
+def _unsupported(path: Path) -> str:
+    """The first frontmatter construct this guard cannot read for sure, "" when none: a top-level line that is not
+    a plain `key: value` (an escaped key, say), or a tools/disallowedTools value that is an unfinished `[` list, a
+    block scalar, an anchor or an alias. The guard refuses those rather than guess."""
+    for ln in _frontmatter(path):
+        if not ln.strip() or ln[0].isspace() or ln.lstrip().startswith(("#", "- ")):
+            continue
+        kv = _key_line(ln)
+        if not kv:
+            return ln.strip()[:60]
+        key, val = kv[0], _uncomment(kv[1]).strip()
+        if key in ("tools", "disallowedTools") and (
+                (val.startswith("[") and not val.endswith("]")) or val[:1] in ("|", ">", "&", "*", "{")):
+            return f"{key}: {val}"[:60]
+    return ""
 
 
 def _uncomment(text: str) -> str:
@@ -281,6 +298,10 @@ def check(slot: str, agent: str, cwd: Path) -> None:
         raise err(f'agent_roles: cannot check the tools of "{agent}": no definition in {where}. '
                   f"Create it there or run: superlite-cli agent_roles unset {slot} agent")
     fix = f"superlite-cli agent_roles unset {slot} agent"
+    odd = _unsupported(found)
+    if odd:
+        raise err(f'agent_roles: {slot}.agent "{agent}": cannot read `{odd}` in {found} for sure. Write each '
+                  f"frontmatter key as a plain `key: value` line and tools as `tools: Read, Grep` or a `- item` list, or run: {fix}")
     tools = parse_tools(found)
     denied = frozenset(_field(found, "disallowedTools") or [])
     shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"

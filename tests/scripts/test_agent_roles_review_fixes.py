@@ -743,7 +743,7 @@ def test_unrelated_plugin_with_same_short_name_not_classified(tmp_path):
 
 def test_unreadable_top_level_line_refused_for_final_review(tmp_path):
     _ro(tmp_path, '"mem\\u006fry": project\n')
-    with pytest.raises(roles.RolesError, match="is not read-only"):
+    with pytest.raises(roles.RolesError, match="cannot read|is not read-only"):
         agent_tools.check("final_review", "myplug:ro", tmp_path)
 
 
@@ -752,3 +752,32 @@ def test_memory_block_or_empty_value_refused_for_final_review(tmp_path, extra):
     _ro(tmp_path, extra)
     with pytest.raises(roles.RolesError, match="is not read-only"):
         agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def _def(tmp_path, body):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "a.md").write_text(body, encoding="utf-8")
+
+
+def test_indented_delimiter_does_not_end_frontmatter(tmp_path):
+    _def(tmp_path, "---\nname: a\ntools: Read, Grep, Glob\ndescription: |\n  text\n  ---\n  more\nmemory: project\n---\n")
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "myplug:a", tmp_path)
+
+
+def test_unfinished_flow_list_refused(tmp_path):
+    _def(tmp_path, "---\nname: a\ndescription: x\ntools: [Read,\n  Write]\n---\n")
+    with pytest.raises(roles.RolesError, match="cannot read"):
+        agent_tools.check("final_review", "myplug:a", tmp_path)
+
+
+def test_escaped_key_refused_for_every_role(tmp_path):
+    _def(tmp_path, '---\nname: a\ndescription: x\n"too\\u006cs": Read\n---\n')
+    with pytest.raises(roles.RolesError, match="cannot read"):
+        agent_tools.check("review", "myplug:a", tmp_path)
+
+
+def test_plain_definitions_still_pass(tmp_path):
+    _def(tmp_path, "---\nname: a\ndescription: |\n  multi\n  line\ntools:\n  - Read\n  - Edit\n  - Write\n  - Bash\n---\nbody\n")
+    agent_tools.check("review", "myplug:a", tmp_path)
