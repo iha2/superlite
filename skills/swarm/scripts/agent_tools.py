@@ -256,7 +256,7 @@ def _write_capable_keys(path: Path) -> str:
                 return ln.strip()[:60]  # a top-level line this guard cannot read (e.g. an escaped key): refused
             continue
         key, val = kv[0], _uncomment(kv[1]).strip().strip("'\"")
-        if key not in READ_ONLY_KEYS and not (key == "memory" and val in ("", "none")):
+        if key not in READ_ONLY_KEYS and not (key == "memory" and val == "none"):  # only an explicit none
             return f"{key}: {val}".rstrip(": ")  # unknown keys cannot be proven harmless
     return ""
 

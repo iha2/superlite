@@ -745,3 +745,10 @@ def test_unreadable_top_level_line_refused_for_final_review(tmp_path):
     _ro(tmp_path, '"mem\\u006fry": project\n')
     with pytest.raises(roles.RolesError, match="is not read-only"):
         agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+@pytest.mark.parametrize("extra", ["memory:\n  project\n", "memory:\n"])
+def test_memory_block_or_empty_value_refused_for_final_review(tmp_path, extra):
+    _ro(tmp_path, extra)
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)
