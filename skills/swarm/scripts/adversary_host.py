@@ -22,8 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import base  # noqa: E402
 
-MARK = re.compile(r"<!-- adversary(?::(?P<state>fixed|answered))?(?P<rest>[^>]*)-->")
+MARK = re.compile(r"<!-- adversary(?::(?P<state>fixed|answered|unsure))?(?P<rest>[^>]*)-->")
 FIELD = re.compile(r"\b(sha|for|fp)=(\S+)")
+LINK = re.compile(r"\A(?:Re: )?https?://\S+\r?\n\r?\n")  # what an adapter puts before a reply that has no thread
 SHA = re.compile(r"\bFixed in ([0-9a-f]{7,40})\b")
 NUMBER = re.compile(r"#?([0-9]+)")
 SCP = re.compile(r"(?:[^@/:]+@)?(?P<host>[^/:]{2,}):(?P<path>.*)")
@@ -50,15 +51,19 @@ def shaped(host_name: str):
 
 
 def marker(state: str, key: str, fp: str, sha: str = "") -> str:
+    state = "unsure" if state == "needs me" else state
     return f"<!-- adversary:{state} for={key} fp={fp}" + (f" sha={sha}" if sha else "") + " -->"
 
 
 def read_marker(body: str) -> dict | None:
-    """{state, sha, for, fp} of our marker in body, else None. The old plugin's bare marker has no `for` or `fp`."""
+    """{state, sha, for, fp} of our marker in body, else None; a `needs me` one also has text,
+    the doubt it posted. The old plugin's bare marker has no `for` or `fp`."""
     m = MARK.search(body or "")
     if not m:
         return None
     out = {"state": m["state"] or "", "sha": "", "for": "", "fp": "", **dict(FIELD.findall(m["rest"]))}
+    if out["state"] == "unsure":
+        out.update(state="needs me", text=body[:m.start()])
     if not out["state"]:
         old = SHA.search(body)
         out.update(state="fixed" if old else "answered", sha=old[1] if old else "")
@@ -105,7 +110,9 @@ def attach_replies(comments: list, own: list) -> None:
     for m in own:
         c = by_key.get(m["mark"]["for"])
         if c and m["mark"]["fp"] == c["fp"]:
-            c["done"] = m["mark"]
+            c["done"] = dict(m["mark"])
+            if "text" in c["done"]:
+                c["done"]["text"] = LINK.sub("", c["done"]["text"], count=1)
             c["ours"] += 1
 
 
