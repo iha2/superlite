@@ -5,13 +5,15 @@ Criteria are C1.., comments P1... States: open, fixed, answered, needs me.
 
 Header: server, host, repo, pr, url, state, head, branch, base, decision, conflict, me (from the snapshot); checks {name: state},
 had_checks, expected (checks awaited on this head), head_at, synced_at, synced, rev (see `moved`); reviews (keys seen),
-asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines}; approved (the contract),
-last_c (highest criterion id ever used), consent (to push); rows.
+asked {reviewer: {head, at, answered, adopted}}, ai_head, ask_failed {head, lines};
+last_c (highest criterion id ever used); rows.
 Every item: id, state, text, note. Criterion: head (commit checked), evidence, marked (the head when marked).
 Comment: replied (the fp of our reply no reading has shown yet), key, fp, author, bot, kind,
 path, line, url, resolvable, closed (resolved on the host), sha, again (reopened), shown (fp read), gone (deleted),
 seq (0 when missing; raised when the comment is changed, reopened, deleted, back, marked, or our reply is gone: see
 `stamp`), onhost (a reading showed our reply), lost (open because it was then deleted), manual (state set by `mark`),
+ours (replies of ours last seen there), older (what our last reply said: open because it
+was deleted while an earlier one is still there), had (replies of ours there before the one in `replied`),
 sent {fp, at, ours (our replies there before it)} (a reply given to the host whose answer has not come).
 
 Locks, beside the list: `<list>.lock` for one read and write of the file, never held across a host call (`edit`);
@@ -73,10 +75,15 @@ def _about(item: dict) -> str:
     return f"{item['kind']} from @{item['author']}{where}"
 
 
+def _note(state: str, note: str) -> str:
+    """A note for display. The question of a `needs me` criterion is only on the list, so it is never cut."""
+    return clean(note, max(len(note), 1) if state == "needs me" else 160)
+
+
 def summary(cl: Checklist, item: dict) -> str:
     """One item on one line, safe to print: the contract's words for a criterion, only who and where for a comment."""
     if item["id"][0] == "C":
-        note = f" ({clean(item['note'], 160)})" if item.get("note") else ""
+        note = f" ({_note(cl.state(item), item['note'])})" if item.get("note") else ""
         return f"{item['id']} {cl.state(item)}: {line(item['text'])}{note}"
     return f"{item['id']} {cl.state(item)}: {_about(item)}"
 
@@ -190,7 +197,7 @@ class Checklist:
         note = i.get("note") or i.get("evidence") or ""
         if state != i["state"]:
             note = f"check again: last checked at {str(i.get('head'))[:7]}"
-        tail = " - ".join(clean(x, 160) for x in (i.get("sha", "")[:7], note) if x)
+        tail = " - ".join(x for x in (clean(i.get("sha", "")[:7]), _note(state, note)) if x)
         text = line(i["text"]) if i["id"][0] == "C" else clean(who + i["text"], 150)
         if i["id"][0] == "P" and not comment_text:
             text = _about(i)
@@ -220,7 +227,7 @@ def _update(item: dict, c: dict) -> None:
     if item["fp"] is not None and (back or changed or reopened):
         changed_outside(item)
     if back or changed or reopened:
-        for key in ("onhost", "lost", "manual"):
+        for key in ("onhost", "lost", "manual", "ours", "older"):
             item.pop(key, None)
         lost = False
     if changed or reopened:
@@ -229,24 +236,46 @@ def _update(item: dict, c: dict) -> None:
                 line=c["line"], url=c["url"], text=clean(c["body"]), resolvable=c["resolvable"], closed=c["resolved"])
     # a note on an open item says why it is open (`mark ID open`): our earlier reply does not close it again
     if item["state"] == "open" and c["done"] and not item.get("again") and (lost or not item.get("note")):
-        item.update(state=c["done"]["state"], sha=c["done"]["sha"], note="")
+        item.update(state=c["done"]["state"], sha=c["done"]["sha"], note=line(c["done"].get("text", "")))
         item.pop("lost", None)
     # `replied` stands in for our reply only until a reading shows that one: deleted later, it is posted again
     done = c["done"]
-    if done and done["fp"] == c["fp"] and (done["state"], done["sha"]) == (item["state"], item.get("sha", "")):
+    shown = done and done["fp"] == c["fp"] and _said(done) == _said(item)
+    if shown or item.get("had") is not None and c["ours"] > item["had"] + 1:  # ours arrived, and a newer one after it
         item.pop("replied", None)
+        item.pop("had", None)
+    older = item.get("older")
+    if older and done and item["state"] == "open" and list(_said(done)) == older:  # the last reply is back
+        item.update(state=older[0], sha=older[1], note=older[2])
+        item.pop("older")
     sent = item.get("sent")
     if sent and (back or changed or reopened or item["state"] not in UNHANDLED and c["ours"] > sent["ours"]):
         item.pop("sent")  # the reply it stood for is known to be there, or the next one answers something new
-    _follow_reply(item, done)
+    _follow_reply(item, done, c["ours"])
 
 
-def _follow_reply(item: dict, done: dict | None) -> None:
+def _said(reply: dict) -> tuple:
+    """What a reply of ours says, from its marker or from the item: a doubt is another one when its words are."""
+    words = reply.get("text", "") if "for" in reply else reply.get("note", "")
+    return reply["state"], reply.get("sha", ""), line(words) if reply["state"] == "needs me" else ""
+
+
+def _follow_reply(item: dict, done: dict | None, ours: int) -> None:
     """`onhost`: a reading showed our reply. One that no longer does, of the same posts, means it was deleted: the
-    item is open again. Not for a state set by hand, nor for a reply the host does not show yet (`replied`)."""
-    if item["state"] not in ("fixed", "answered") or item.get("manual") or item.get("replied"):
+    item is open again. Not for a state set by hand, nor for a reply the host does not show yet (`replied`).
+    Another reply of ours as the last one: with fewer there, ours was deleted; else it is a newer one, taken over."""
+    before = item.get("ours", ours)
+    item["ours"] = ours
+    if item["state"] == "open" or item.get("manual") or item.get("replied"):
         return
-    if done:
+    if done and ours < before and _said(done) != _said(item):
+        item.update(older=list(_said(item)))
+        item.update(state="open", note="our reply was deleted on the host", sha="")
+        item.pop("onhost", None)
+        changed_outside(item)
+    elif done:
+        if _said(done) != _said(item):
+            item.update(state=done["state"], sha=done["sha"], note=line(done.get("text", "")))
         item["onhost"] = True
     elif item.pop("onhost", False):
         item.update(state="open", note="our reply was deleted on the host", sha="", lost=True)
@@ -377,8 +406,6 @@ def claim(cl: Checklist, target: dict) -> None:
     """Save whose list this is, from its first write; refused when it is another PR's."""
     if not belongs(cl.header, target):
         raise ValueError("this checklist was just made for another pull request: run the command again")
-    if "pr" not in cl.header:
-        cl.header.pop("consent", None)  # saved without saying for which PR
     for key in ("server", "repo", "pr"):
         cl.header.setdefault(key, target[key])
 
@@ -431,8 +458,6 @@ def blockers(cl: Checklist, snap: dict, now: float) -> list:
     out += [f"could not read everything: {g}" for g in snap["gaps"]]
     if not cl.criteria:
         out.append("no contract: every PR needs at least one criterion")
-    if cl.header.get("approved") is False:
-        out.append("the contract waits for the user's approval")
     for i in cl.items:
         now_state = cl.state(i)
         if now_state not in ("fixed", "answered"):

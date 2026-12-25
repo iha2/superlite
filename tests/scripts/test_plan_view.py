@@ -91,7 +91,7 @@ def test_overwrite(tmp_path):
 
 def test_install_cmd_pinned():
     assert plan_view.install_cmd() == ["uv", "tool", "install", "innomd==0.5.1"]
-    assert plan_view.innomd_cmd("/t/a.md") == ["innomd", "/t/a.md"]
+    assert plan_view.innomd_cmd("/t/a.md") == ["innomd", "-W", "/t/a.md"]
 
 
 def test_innomd_missing():

@@ -20,7 +20,8 @@ HEAD, NEW = "a" * 40, "b" * 40
 
 def post(key="thread:1", body="fix it", fp="f1", resolved=False, resolvable=True, done=None, bot=False, **over):
     return {"key": key, "kind": "thread", "author": "rev", "bot": bot, "path": "a.py", "line": 3, "url": "u",
-            "body": body, "fp": fp, "resolved": resolved, "resolvable": resolvable, "done": done, **over}
+            "body": body, "fp": fp, "resolved": resolved, "resolvable": resolvable, "done": done,
+            "ours": 1 if done else 0, **over}
 
 
 def snapshot(comments=(), checks=(), head=HEAD, **over):
@@ -165,9 +166,6 @@ def test_each_blocker_of_the_list():
     empty = lst.Checklist({}, [])
     assert lst.blockers(empty, snapshot(), 0) == ["no contract: every PR needs at least one criterion", UNASKED]
     cl = met(snapshot())
-    cl.header["approved"] = False
-    assert lst.blockers(cl, snapshot(), 0) == ["the contract waits for the user's approval"]
-    cl.header["approved"] = True
     snap = snapshot([post(done=marker())])
     assert lst.blockers(cl, snap, 0) == ["P1 is handled but its thread is still open: run reply again"]
     cl.merge(snapshot([post()]))

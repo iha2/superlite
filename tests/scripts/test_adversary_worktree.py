@@ -20,9 +20,8 @@ def test_it_leaves_a_dirty_checkout_of_the_pr_branch_alone_and_can_push(run, rep
     assert code == 0 and f"worktree: {tree.resolve()}" in out
     monkeypatch.chdir(tree)
     tip = commit(tree, "fix")
-    assert run("push", "--consent")[0] == 0 and fake.head() == tip
+    assert run("push")[0] == 0 and fake.head() == tip
     assert git("rev-parse", "HEAD", cwd=repo) == before and (repo / "one").read_text() == "the user's own work"
-    assert listed(repo).header["consent"] is True
 
 
 @pytest.mark.parametrize("branch", ["x;touch pwned", "x$(touch pwned)", "x`touch pwned`", "x'y"])
@@ -67,7 +66,7 @@ def test_it_works_in_a_single_branch_clone(run, repo, fake, monkeypatch):  # noq
     monkeypatch.chdir(there)
     git("pull", "-q", "--no-rebase", cwd=there)
     tip = commit(there, "fix")
-    assert run("push", "--consent")[0] == 0 and fake.head() == tip
+    assert run("push")[0] == 0 and fake.head() == tip
 
 
 def test_a_fork_without_a_remote_says_how_to_add_one(run, repo, fake, tree, monkeypatch):  # noqa: F811
@@ -225,7 +224,7 @@ def test_remove_with_checked_out_submodules_says_what_to_do(run, repo, fake, tre
     git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib", cwd=tree)
     commit(tree, "with a submodule")
     monkeypatch.chdir(tree)
-    assert run("push", "--consent")[0] == 0
+    assert run("push")[0] == 0
     monkeypatch.chdir(repo)
     code, out = run("worktree", "--remove")
     assert code == 2 and "submodules" in out and "git worktree remove --force" in out and (tree / "lib" / ".git").exists()

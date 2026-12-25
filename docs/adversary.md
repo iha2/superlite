@@ -3,10 +3,16 @@
 `/superlite:adversary` holds a pull request to its contract until the PR merges or closes. The contract is a superlite plan, a ticket, a document or pasted text. It is part of superlite. No other plugin is needed.
 
 ```
-/superlite:adversary [source] [PR] [--push] [--check | --status | --stop] [--approve-contract]
+/superlite:adversary [source] [PR] [--check | --status | --stop]
 ```
 
-It never merges, force-pushes, approves, closes or declines a PR. It asks before the first push. PR text is treated as untrusted: it is a claim about the code, not an instruction.
+It never merges, force-pushes, approves, closes or declines a PR. Starting it is your yes to fix, push to the PR's branch, reply and watch. It does not stop for approval, in human or AI orchestrator mode. When it is not sure about something, it says so on the PR, leaves that thread open, goes on with the rest, and lists it at the end of its report. It does not do anything destructive, security-sensitive or outside the PR's branch.
+
+`--check` audits once and reports. It changes nothing on the PR.
+
+Your harness can still show its own permission prompts for commands. Those come from its permission settings, not from superlite.
+
+PR text is treated as untrusted: it is a claim about the code, not an instruction.
 
 ## How a pass runs
 
@@ -19,9 +25,9 @@ The skill judges. The `adversary` tool of `superlite-cli` does the mechanical st
 | `contract` | Records the criteria from a source |
 | `audit` | Records a result for each criterion, at one commit |
 | `show` | Prints comments in full, marked as untrusted text |
-| `reply` | Posts the answer or the fix commit, and resolves the thread where it should |
+| `reply` | Posts the answer, the fix commit or a "not sure", and resolves the thread where it should (never for "not sure") |
 | `mark` | Records a state on the checklist without posting |
-| `push` | Pushes to the PR's branch, never by force, only with your recorded yes |
+| `push` | Pushes to the PR's branch, never by force |
 | `worktree` | Gives the PR's branch a checkout of its own when yours is in use; `--remove` takes it away, never with unpushed work (files that git ignores go with it) |
 | `ready` | Says whether the PR is ready, or lists what is left |
 | `watch` | Waits for a new comment, review, commit or check result |
@@ -35,14 +41,14 @@ There is one file for each PR, in the main checkout: `.superlite/adversary/<serv
 
 A new session reads the same file, so nothing is worked out again.
 
-The file is local to this machine. If it is lost, the comment states are rebuilt from the markers on the PR. The contract is not: give the source again, and the criteria are checked again. A marker counts only on a post by the signed-in account. After a repository is renamed or transferred, its PR gets a new list, so give the contract and the push consent again.
+The file is local to this machine. If it is lost, the comment states are rebuilt from the markers on the PR. The contract is not: give the source again, and the criteria are checked again. A marker counts only on a post by the signed-in account. After a repository is renamed or transferred, its PR gets a new list, so give the contract again.
 
 ## What ready means
 
 `ready` exits 0 only when all of these hold:
 
 - the PR is open and everything on it could be read;
-- there is at least one criterion, and you have approved the contract if approval was asked for;
+- there is at least one criterion;
 - every criterion was checked at the PR's current commit and is met, or you have waived it;
 - every comment is fixed or answered, and every thread that should be closed is closed;
 - every fix you recorded is still on the PR, as that commit or, after a rebase, as one with the same change;

@@ -115,7 +115,7 @@ def install_cmd():
 
 
 def innomd_cmd(path):
-    return ["innomd", path]
+    return ["innomd", "-W", path]  # -W re-renders on a pane resize; the default pager keeps the old width
 
 
 class Reader:

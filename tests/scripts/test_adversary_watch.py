@@ -19,7 +19,8 @@ HEAD, NEW = "a" * 40, "b" * 40
 
 def post(key="thread:1", body="SECRET BODY", fp="f1", **over):
     return {"key": key, "kind": "thread", "author": "rev", "bot": False, "path": "a.py", "line": 3, "url": "u",
-            "body": body, "fp": fp, "resolved": False, "resolvable": True, "done": None, "messages": [], **over}
+            "body": body, "fp": fp, "resolved": False, "resolvable": True, "done": None, "messages": [],
+            "ours": 1 if over.get("done") else 0, **over}
 
 
 def snapshot(comments=(), checks=(), head=HEAD, **over):
