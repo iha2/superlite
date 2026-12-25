@@ -636,3 +636,14 @@ def test_unrelated_broken_agent_file_does_not_break_dispatch(tmp_path):
     assert agent_tools.find_definition("fixer-opus", tmp_path)[0] == agent_tools.REPO_AGENTS / "fixer-opus.md"
     with pytest.raises(roles.RolesError, match="cannot read the agent definition"):
         agent_tools.check("review", "stale", tmp_path)  # the agent being checked still reports it
+
+
+def test_kind_miss_reports_invalid_fixer_instead_of_falling_back(tmp_path, capsys):
+    import routing
+    _project(tmp_path, {"fix.tier1": {"agent": "myplug:missing"}})
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# p\n", encoding="utf-8")
+    assert routing.miss(["--task", "T3", "--plan", str(plan)]) == 2
+    out = capsys.readouterr()
+    assert "agent_roles:" in out.err and "fixer-sonnet" not in out.out

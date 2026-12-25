@@ -190,17 +190,18 @@ def miss(argv) -> int:
     ap.add_argument("--plan", required=True)
     ap.add_argument("--reason", default="NEEDS_CONTEXT, BLOCKED or red")
     a = ap.parse_args(argv)
+    import roles
+    try:  # the configured fix.tier1 agent, checked like every resolve: an invalid one is reported, never replaced
+        fixer = roles.resolve("fix.tier1", Path.cwd())["agent"].rsplit(":", 1)[-1]
+    except roles.RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
     import next_tasks as nt
     import plan_tools as pt
     log = pt.run_dir(a.plan) / "incidents.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     nt.add_incidents(str(log), [("-", 0, f"kind-miss {a.task}: {a.reason}", "assumption", "coordinator", "")])
     d = load_cfg().get("default_tier", "sonnet")
-    import roles
-    try:
-        fixer = roles.resolve("fix.tier1", Path.cwd())["agent"].rsplit(":", 1)[-1]
-    except roles.RolesError:
-        fixer = "fixer-sonnet"
     print(f"{a.task} kind-miss -> {fixer} note={log.parent.name}/fixes/F-{a.task}-1.md tier={d} (never retried on haiku)")
     return 0
 
