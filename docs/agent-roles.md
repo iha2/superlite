@@ -60,7 +60,7 @@ A replacement agent must have the tools its role needs.
 | `research` | Read, Bash, WebSearch, WebFetch |
 | `final_review` | Read; allows only Read, Grep, Glob |
 
-`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`. A `memory:` other than `none` (it adds Write and Edit), any `mcpServers:` or any `hooks:` also fails `final_review`. Project and user agents are found by their frontmatter `name:` (subfolders included, project first); two files declaring one name in the same folder tree is an error.
+`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`. A replacement `final_review` may carry only the frontmatter keys `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `color` and `memory: none` (bare or quoted); any other key, such as `memory: project`, `mcpServers:` or `hooks:`, fails it. Project and user agents are found by their frontmatter `name:` (subfolders included, project first); two files declaring one name in the same folder tree is an error.
 
 ## Errors
 

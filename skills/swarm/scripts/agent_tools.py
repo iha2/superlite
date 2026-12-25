@@ -43,9 +43,9 @@ def user_dirs(cwd: Path) -> list[Path]:
 def _declared_name(f: Path) -> str | None:
     """The frontmatter `name:` of an agent file (Claude Code dispatches by it), None when it has none."""
     for ln in _frontmatter(f):
-        m = re.match(r"^name\s*:\s*(.*?)\s*$", ln)
-        if m:
-            return _uncomment(m.group(1)).strip().strip("'\"")
+        kv = _key_line(ln)
+        if kv and kv[0] == "name":
+            return _uncomment(kv[1]).strip().strip("'\"")
     return None
 
 
@@ -188,15 +188,23 @@ def _inline_items(val: str) -> list[str]:
     return re.findall(r"[^,\s(]+(?:\([^)]*\))?", val)
 
 
+_KEY = re.compile(r"""^(["']?)([A-Za-z_][\w-]*)\1\s*:\s*(.*?)\s*$""")  # a top-level key, bare or quoted
+
+
+def _key_line(ln: str) -> tuple[str, str] | None:
+    """(key, value) of a top-level frontmatter line (`key:` or `"key":`; keys are case-sensitive), else None."""
+    m = _KEY.match(ln)
+    return (m.group(2), m.group(3)) if m else None
+
+
 def _field(path: Path, key: str) -> list[str] | None:
     """Raw tool names of a frontmatter key, or None when the key is absent."""
     fm = _frontmatter(path)
-    pat = re.compile(rf"^{re.escape(key)}\s*:\s*(.*?)\s*$")  # keys are case-sensitive, as Claude Code reads them
     for i, ln in enumerate(fm):
-        m = pat.match(ln)
-        if not m:
+        kv = _key_line(ln)
+        if not kv or kv[0] != key:
             continue
-        val = _uncomment(m.group(1))
+        val = _uncomment(kv[1])
         items = _inline_items(val) if val else _list_items(fm, i + 1)
         return [_norm(x) for x in items if _norm(x)]
     return None
@@ -208,17 +216,21 @@ def _norm(tool: str) -> str:
 
 
 def _write_capable_keys(path: Path) -> str:
-    """The frontmatter key that lets an agent write despite a read-only tools list (as the hook's read-only check
-    reads it): `memory:` other than none (it adds Write and Edit), any `mcpServers:`, or any `hooks:` (its commands
-    run whatever the tools allow); "" when none."""
+    """The first frontmatter key, bare or quoted, that is not proven harmless for a read-only agent: anything outside
+    READ_ONLY_KEYS, such as `memory:` other than none (it adds Write and Edit), `mcpServers:` or `hooks:` (its
+    commands run whatever the tools allow); "" when none."""
     for ln in _frontmatter(path):
-        m = re.match(r"^(memory|mcpServers|hooks)\s*:\s*(.*?)\s*$", ln)
-        if not m:
+        kv = _key_line(ln)
+        if not kv:
             continue
-        val = _uncomment(m.group(2)).strip().strip("'\"")
-        if m.group(1) in ("mcpServers", "hooks") or val not in ("", "none"):
-            return f"{m.group(1)}: {val}".rstrip(": ")
+        key, val = kv[0], _uncomment(kv[1]).strip().strip("'\"")
+        if key not in READ_ONLY_KEYS and not (key == "memory" and val in ("", "none")):
+            return f"{key}: {val}".rstrip(": ")  # unknown keys cannot be proven harmless
     return ""
+
+
+# Frontmatter keys a read-only (final_review) definition may carry; any other key is refused there.
+READ_ONLY_KEYS = frozenset({"name", "description", "tools", "disallowedTools", "model", "effort", "color"})
 
 
 def parse_tools(path: Path) -> frozenset | None:

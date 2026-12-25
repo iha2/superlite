@@ -654,7 +654,7 @@ def test_miscased_tools_key_is_not_a_tools_list(tmp_path):
     d.mkdir(parents=True)
     (d / "ro.md").write_text("---\nname: ro\ndescription: x\nTools: Read, Grep, Glob\n---\n", encoding="utf-8")
     assert agent_tools.parse_tools(d / "ro.md") is None
-    with pytest.raises(roles.RolesError, match="no tools line"):
+    with pytest.raises(roles.RolesError, match="is not read-only"):  # Tools: is an unknown key, never a tools list
         agent_tools.check("final_review", "myplug:ro", tmp_path)
 
 
@@ -682,3 +682,31 @@ def test_configured_implementer_with_fix_in_its_name_counts_as_build(tmp_path):
     roles.snapshot(tmp_path)
     slot = metrics._run_slot("my:fixer-builder", run)[0]
     assert slot == "implement.standard" and not metrics.is_fixer_type("my:fixer-builder", run)
+
+
+def _ro(tmp_path, extra):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "ro.md").write_text(f"---\nname: ro\ndescription: x\ntools: Read, Grep, Glob\n{extra}---\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("extra", ['"memory": project\n', "'hooks':\n  Stop: []\n", '"mcpServers": {}\n', "permissionMode: acceptEdits\n"])
+def test_quoted_or_unknown_keys_refused_for_final_review(tmp_path, extra):
+    _ro(tmp_path, extra)
+    with pytest.raises(roles.RolesError, match="is not read-only"):
+        agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_plain_read_only_keys_still_allowed(tmp_path):
+    _ro(tmp_path, "model: opus\neffort: high\ncolor: blue\nmemory: none\n")
+    agent_tools.check("final_review", "myplug:ro", tmp_path)
+
+
+def test_quoted_tool_keys_are_read(tmp_path):
+    d = tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents"
+    d.mkdir(parents=True)
+    (d / "w.md").write_text('---\nname: w\ndescription: x\n"tools": Read, Edit, Write, Bash\n"disallowedTools": Bash\n---\n',
+                            encoding="utf-8")
+    assert agent_tools.parse_tools(d / "w.md") == frozenset({"Read", "Edit", "Write", "Bash"})
+    with pytest.raises(roles.RolesError, match="Bash"):
+        agent_tools.check("review", "myplug:w", tmp_path)
