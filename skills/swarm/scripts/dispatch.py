@@ -538,8 +538,8 @@ def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
         return blocked
     import roles
     try:
+        roles.snapshot(Path.cwd())  # first: invalid settings remove the stale snapshot before anything else
         lines, evict = run(plan, a.pool, a.ledger, a.checkpointed, a.running, cap, a.batch)
-        roles.snapshot(Path.cwd())  # the settings in force, for the hook and the run record
     except roles.RolesError as e:
         print(str(e), file=sys.stderr)
         return 2

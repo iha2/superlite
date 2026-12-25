@@ -63,11 +63,16 @@ def _slot_family(agent_type: str, cwd: str) -> str | None:
     return family(roles.resolve(slot, Path(cwd))["model"]) if slot else None
 
 
+@functools.lru_cache(maxsize=256)
+def _slot_of(agent_type: str, cwd: str) -> str:
+    import roles
+    return roles.slot_for_type(agent_type, Path(cwd)) or ""
+
+
 def is_fixer_type(agent_type) -> bool:
     """A configured or custom agent type in a fix slot; False when roles cannot tell."""
     try:
-        import roles
-        return (roles.slot_for_type(str(agent_type or ""), Path.cwd()) or "").startswith("fix.")
+        return _slot_of(str(agent_type or ""), str(Path.cwd())).startswith("fix.")
     except (ImportError, ValueError, OSError):  # RolesError is a ValueError
         return False
 

@@ -57,7 +57,8 @@ for _s, _v in DEFAULTS.items():
         _ALIASES[_v["agent"].split(":")[-1]] = _s
         _ALIASES[_v["agent"]] = _s
 
-# harness -> (model, effort levels or None, agent types, nested subagents)
+# harness -> (model, effort levels or None, agent types, nested subagents); Claude Code launches agent types only
+_TYPES_ONLY = {"claude-code"}
 _CAPS = {
     "claude-code": (True, EFFORTS, True, True),
     "codex": (True, ("low", "medium", "high"), False, True),
@@ -65,6 +66,15 @@ _CAPS = {
     "opencode": (True, (), False, False),
     "pi": (True, ("low", "medium", "high"), False, False),
 }
+
+
+def project_path(cwd: Path) -> Path:
+    """The project settings file: `.superlite/agents.json` of the main checkout (hub), so every session and
+    linked worktree of the repo reads the same file; outside git, the cwd's run folder."""
+    try:
+        return state.run_dir(state.hub_root(Path(cwd))) / "agents.json"
+    except (base.GitError, OSError, ValueError, IndexError):
+        return state.path(Path(cwd), "agents.json")
 
 
 class RolesError(ValueError):
@@ -154,7 +164,7 @@ def layers(cwd: Path, *, _skip: str | None = None) -> list[tuple[str, Path, dict
         except FileNotFoundError:
             raise RolesError(f"agent_roles: {label} does not exist") from None
         out.append(("env", p, _validate(label, data.get("agents"))))
-    out.append(_file_layer("project", state.path(cwd, "agents.json"), f"project {state.DIR_NAME}/agents.json", _skip))
+    out.append(_file_layer("project", project_path(cwd), f"project {state.DIR_NAME}/agents.json", _skip))
     p = agent_specs.preferences_path()
     out.append(_file_layer("global", p, f"global {p}", _skip))
     return out
@@ -173,7 +183,7 @@ def read_raw(origin: str, cwd: Path) -> tuple[Path, dict, dict]:
     """(path, whole json document, its `agents` value unvalidated) of the project or global file; ({}, {}) when
     absent. Slot keys are normalised where they name a slot. A corrupt file raises RolesError (it is never
     overwritten)."""
-    p = state.path(Path(cwd), "agents.json") if origin == "project" else agent_specs.preferences_path()
+    p = project_path(Path(cwd)) if origin == "project" else agent_specs.preferences_path()
     label = f"project {state.DIR_NAME}/agents.json" if origin == "project" else f"global {p}"
     try:
         doc = _read(p, label)
@@ -233,6 +243,9 @@ def _warnings(slot: str, vals: dict, src: dict, harness: str) -> list[str]:
     agent = vals["agent"]
     if src["agent"] != "default" and agent != "main" and not agent.endswith(".md") and not types_ok:
         w.append(f"{slot}.agent \"{agent}\" is a type name; {harness} only supports agent files, use a path ending .md")
+    if src["agent"] != "default" and agent.endswith(".md") and harness in _TYPES_ONLY:
+        w.append(f"{slot}.agent \"{agent}\" is a file; {harness} launches agent types only: put it in .claude/agents "
+                 "and use its name")
     if slot == "orchestrate" and agent != "main" and not nested:
         w.append(f"orchestrate.agent falls back to the main session on {harness} (no nested subagents)")
     return w

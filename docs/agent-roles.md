@@ -32,7 +32,7 @@ There is no `tools` field; any other key is an error.
 Per field, highest first:
 
 1. env `SUPERLITE_AGENT_ROLES`: path to a json file
-2. project `.superlite/agents.json`
+2. project `.superlite/agents.json` in the main checkout (shared by every session and linked worktree of the repo; never moved with run state)
 3. global `preferences.json`, key `agents`
 4. the default
 
@@ -78,7 +78,7 @@ Harness ids: `claude-code codex cursor gemini hermes muse antigravity pi opencod
 
 | Harness | model | effort | agent | orchestrate |
 |---|---|---|---|---|
-| claude-code | yes | yes | types and paths | nested subagent |
+| claude-code | yes | yes | types (a path warns) | nested subagent |
 | codex | yes | low, medium, high | paths | nested subagent |
 | cursor | yes | no | agent types | main session |
 | opencode | yes | no | paths | main session |

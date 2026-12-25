@@ -50,8 +50,12 @@ def _status(cwd: Path, harness: str) -> int:
         files.append(f"env {env} ({'present' if Path(env).is_file() else 'absent'})")
     g = agent_specs.preferences_path()
     files.append(f"global {g} ({'present' if g.is_file() else 'absent'})")
-    p = state.path(cwd, "agents.json")
-    files.append(f"project {state.DIR_NAME}/agents.json ({'present' if p.is_file() else 'absent'})")
+    p = roles.project_path(cwd)
+    try:  # inside this checkout: the short form; a linked worktree shows the main checkout's path
+        shown = p.resolve().relative_to(Path(cwd).resolve()).as_posix()
+    except ValueError:
+        shown = p.as_posix()
+    files.append(f"project {shown} ({'present' if p.is_file() else 'absent'})")
     print("files: " + " · ".join(files))
     for s in roles.SLOTS:
         for w in all_[s]["warnings"]:
@@ -87,7 +91,7 @@ def _check(cwd: Path, harness: str) -> int:
 def _target(cwd: Path, is_global: bool):
     if is_global:
         return "global", agent_specs.preferences_path()
-    return "project", state.path(cwd, "agents.json")
+    return "project", roles.project_path(cwd)
 
 
 def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:

@@ -43,6 +43,11 @@ def _plugin_hits(root: Path, name: str, max_dirs: int = 20000, max_depth: int = 
     return sorted(hits)
 
 
+def _is_default_short(name: str) -> bool:
+    import roles  # lazy: roles imports this module
+    return any(d["agent"] == f"superlite:{name}" for d in roles.DEFAULTS.values())
+
+
 def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
     """The definition file of `agent` and the places searched. A name ending .md is a path from cwd."""
     cwd = Path(cwd)
@@ -51,6 +56,8 @@ def find_definition(agent: str, cwd: Path) -> tuple[Path | None, list[Path]]:
         p = p if p.is_absolute() else cwd / p
         return (p if p.is_file() else None), [p]
     plugin, _, name = agent.rpartition(":")
+    if not plugin and (REPO_AGENTS / f"{name}.md").is_file() and _is_default_short(name):
+        plugin = "superlite"  # a default agent's short name (fixer-opus) is superlite's own agent
     searched: list[Path] = []
     if plugin == "superlite":
         searched.append(REPO_AGENTS)

@@ -346,3 +346,49 @@ def test_alias_keys_of_one_slot_merge_on_raw_read(tmp_path):
     assert agent_roles.main(["set", "review", "effort=high"]) == 0
     r = roles.resolve("fix.tier3", tmp_path)
     assert (r["model"], r["effort"]) == ("haiku", "max")
+
+
+def _git(cwd, *args):
+    import subprocess
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_project_file_is_read_from_the_main_checkout(tmp_path):
+    hub = tmp_path / "hub"
+    hub.mkdir()
+    _git(hub, "init", "-q")
+    _git(hub, "-c", "user.email=a@b", "-c", "user.name=x", "commit", "-q", "--allow-empty", "-m", "init")
+    _git(hub, "worktree", "add", "-q", str(tmp_path / "wt"))
+    _project(hub, {"review": {"model": "opus"}})
+    assert roles.project_path(tmp_path / "wt").resolve() == (hub / ".superlite" / "agents.json").resolve()
+    assert roles.resolve("review", tmp_path / "wt")["model"] == "opus"
+
+
+def test_project_file_is_stationary():
+    import session_registry
+    assert "agents.json" in session_registry.STATIONARY
+
+
+def test_default_short_name_as_agent_value_finds_superlite_file(tmp_path):
+    found, _ = agent_tools.find_definition("fixer-opus", tmp_path)
+    assert found == agent_tools.REPO_AGENTS / "fixer-opus.md"
+    _project(tmp_path, {"fix.tier1": {"agent": "fixer-opus"}})
+    assert roles.resolve("fix.tier1", tmp_path)["agent"] == "fixer-opus"
+
+
+def test_path_agent_warns_on_claude_code(tmp_path):
+    f = _agent(tmp_path / "custom", "rev", "Read, Edit, Write, Bash")
+    _project(tmp_path, {"review": {"agent": "custom/rev.md"}})
+    w = roles.resolve("review", tmp_path, "claude-code")["warnings"]
+    assert any("launches agent types only" in x for x in w)
+    assert not any("launches agent types only" in x for x in roles.resolve("review", tmp_path, "codex")["warnings"])
+
+
+def test_dispatch_invalid_settings_remove_stale_snapshot(tmp_path):
+    import dispatch
+    snap = roles.snapshot(tmp_path)
+    _project(tmp_path, {"review": {"model": "gpt-5"}})
+    plan = tmp_path / "p.md"
+    plan.write_text("# p\n", encoding="utf-8")
+    assert dispatch.main(["--plan", str(plan), "--pool", str(tmp_path / "pool.json")]) == 2
+    assert not snap.exists()

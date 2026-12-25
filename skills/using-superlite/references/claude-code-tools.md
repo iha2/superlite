@@ -31,7 +31,7 @@ The default agents above stay the defaults; each slot can be overridden globally
 |---|---|
 | model | yes |
 | effort | yes |
-| agent | yes: `superlite:*` types or a path to an agent `.md` |
+| agent | yes: agent types (`superlite:*`, `plugin:name`, or a project/user agent name); a path to a `.md` warns: put the file in `.claude/agents` and use its name |
 | instructions | yes: always pasted at the end of the brief |
 | orchestrate | yes: nested subagent, relay its `Ruling:` lines |
 
