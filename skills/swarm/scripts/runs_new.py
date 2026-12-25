@@ -15,6 +15,7 @@ if _HERE not in sys.path:
 
 import cloud_client  # noqa: E402
 import factory_api  # noqa: E402
+import factory_registry  # noqa: E402
 import line_editor  # noqa: E402
 import runs_render  # noqa: E402
 from terminal_text import clean  # noqa: E402
@@ -24,7 +25,7 @@ EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f", "home"
 LABEL = "repo: "
 HINTS = [("⏎", "send"), ("^J", "newline"), ("Tab", "next field"), ("esc", "back")]
 SENDING = "sending…"
-SEND_ERRORS = (*cloud_client.PROVIDER_ERRORS, factory_api.FactoryError)
+SEND_ERRORS = (*cloud_client.PROVIDER_ERRORS, factory_api.FactoryError, *factory_registry.PLUGIN_ERRORS)
 
 
 class Form:
@@ -163,7 +164,7 @@ class NewRunMixin:
         self.superlite_ok = lambda: True  # False: superlite is not enabled for the factory
         self.wake = lambda: None  # called from the send thread so the runtime repaints at once
         self.spawn = lambda fn: threading.Thread(target=fn, daemon=True).start()
-        self.form, self._sending, self._sent = None, False, queue.Queue()
+        self.form, self._sending, self._sent, self._prov = None, False, queue.Queue(), None
 
     def _new_screen(self, cols, rows, o):
         return self.form.screen(cols, rows, o, getattr(self.p, "name", ""), SENDING if self._sending else "")[0]
@@ -228,7 +229,9 @@ class NewRunMixin:
                 runs = []
             res = ("ok", run if isinstance(run, dict) else {}, runs, notes)
         except SEND_ERRORS as e:  # a failure is shown and the form is kept
-            res = ("err", str(e) or e.__class__.__name__)
+            # only our own errors carry scrubbed text: a plugin's message may hold a token
+            known = isinstance(e, (cloud_client.CloudError, factory_api.FactoryError))
+            res = ("err", (str(e) if known else "") or f"send failed ({e.__class__.__name__})")
         finally:  # the form must never stay on "sending…"
             self._sent.put(res)
             self.wake()
@@ -249,15 +252,11 @@ class NewRunMixin:
         self.form = None
         now = self.clock()
         name = run.get("name") or run.get("id") or ""
-        ref = None
-        for r in runs:
-            if r.get("ref") and (r.get("name") == name or r["ref"].split("/")[-1] == name or r["ref"] == run.get("id")):
-                ref = r["ref"]
-        for r in runs:
-            if r.get("ref"):
-                self.model.apply(r, now)
+        ref = self._find_sent(run, name, runs)
+        # only rows the list lacks: the stream keeps the others current, an older snapshot must not overwrite them
+        self.apply_runs([r for r in runs if r.get("ref") and r["ref"] not in self.model._runs])
         if ref is None and name:
-            ref = f"{run['owner']}/{name}" if run.get("owner") else name
+            ref = self._prov = f"{run['owner']}/{name}" if run.get("owner") else name
             self.model.apply({"ref": ref, "name": name, "status": run.get("status") or "queued",
                               "title": run.get("title") or "", "doing": "", "step": None, "waiting_on": None,
                               "url": run.get("url") or "", "updated": now, "access": "owner", "owner_handle": "",
@@ -268,3 +267,26 @@ class NewRunMixin:
         if self.view == "new":
             self.view = "list"
         self._set_toast("✔ sent " + (name or "run") + (" · " + clean(notes[0]) if notes else ""))
+
+    @staticmethod
+    def _find_sent(run, name, runs):
+        """The snapshot ref of the run just sent: by id or owner/name; a bare name only when it is unique."""
+        want = {run.get("id"), f"{run['owner']}/{name}" if run.get("owner") else None} - {None}
+        hit = [r["ref"] for r in runs if r.get("ref") in want or r.get("id") in want]
+        if not hit and not run.get("owner"):
+            hit = [r["ref"] for r in runs if r.get("ref") and r["ref"].split("/")[-1] == name]
+        return hit[0] if len(hit) == 1 else None
+
+    def _reconcile(self):
+        """Drop the provisional row once the real run (same name, canonical ref) is in the list."""
+        prov, m = getattr(self, "_prov", None), self.model
+        if prov is None or prov not in m._runs:
+            return
+        name = m._runs[prov].get("name")
+        real = [r for r in m._runs if r != prov and m._runs[r].get("name") == name]
+        if real:
+            for d in (m._runs, m._new, m._changed):
+                d.pop(prov, None)
+            if m._sel == prov:
+                m._sel = real[0]
+            self._prov = None

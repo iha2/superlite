@@ -116,6 +116,7 @@ class App(NewRunMixin, BoxMixin):
     def load_runs(self, runs: list) -> None:
         """Replace the list with a fresh snapshot (a reconnect) and sync the open detail."""
         self.model.load(runs, self.clock())
+        self._prov = None  # a fresh snapshot has no provisional row
         self._sync_detail()
 
     def apply_runs(self, runs: list) -> None:
@@ -123,6 +124,7 @@ class App(NewRunMixin, BoxMixin):
         now = self.clock()
         for r in runs:
             self.model.apply(r, now)
+        self._reconcile()
         self._sync_detail()
 
     def _sync_detail(self) -> None:
@@ -159,6 +161,7 @@ class App(NewRunMixin, BoxMixin):
                        "access": "", "owner_handle": "", "started_by": "", "url": "", "waiting_on": None,
                        "given": False, "shared": False, **upd}
             self.model.apply(upd, now)
+            self._reconcile()
         if self.detail is not None and ref == self.detail.ref:
             self.detail.on_event(ev)
             if kind == "status" and d.get("to") != "waiting":

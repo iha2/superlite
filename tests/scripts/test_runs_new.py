@@ -192,7 +192,7 @@ def test_unexpected_send_exception_never_leaves_it_sending(fake, tmp_path, clock
     fake.send_error = KeyError("boom")  # a LookupError: a provider-shaped failure
     fill(a)
     a.key("enter")
-    assert a.view == "new" and not a._sending and "boom" in text(a)
+    assert a.view == "new" and not a._sending and "KeyError" in text(a)
     # an exception outside SEND_ERRORS still posts a result, so the form unlocks
     fake.send_error = Odd()
     a.spawn = lambda fn: threading.Thread(target=lambda: _swallow(fn)).start()
@@ -210,3 +210,53 @@ def _swallow(fn):
         fn()
     except BaseException:  # noqa: BLE001 - the test thread ends on the odd exception, as a real one would
         pass
+
+
+def sent_row(a, **kw):
+    return a.model._runs[a.model.selected()["ref"]]
+
+
+def test_post_send_snapshot_does_not_overwrite_a_newer_status(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    a.model.apply({"ref": "me/swarm-lint", "status": "waiting", "waiting_on": "plan"}, clock[0]())
+    fake._runs["me/swarm-lint"]["status"] = "running"  # the snapshot is older than the event the list has
+    fill(a)
+    a.key("enter")
+    assert a.model._runs["me/swarm-lint"]["status"] == "waiting"
+
+
+def test_same_name_other_owner_is_not_selected(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    other = dict(fake._runs["me/swarm-lint"], ref="sam/sent-run-1", name="sent-run-1", status="running")
+    fake._runs["sam/sent-run-1"] = other
+    fill(a)
+    a.key("enter")
+    assert a.model.selected()["ref"] == "me/sent-run-1"
+
+
+def test_plugin_error_text_is_not_shown_but_cloud_error_is(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.send_error = RuntimeError("token=sk-secret")
+    fill(a)
+    a.key("enter")
+    out = text(a)
+    assert "sk-secret" not in out and "RuntimeError" in out
+
+
+def test_system_exit_from_a_plugin_unlocks_the_form(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.send_error = SystemExit(3)
+    fill(a)
+    a.key("enter")
+    assert not a._sending and a.view == "new" and "SystemExit" in text(a)
+
+
+def test_provisional_row_is_dropped_when_the_real_run_arrives(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("down")
+    fill(a)
+    a.key("enter")
+    assert "me/sent-run-1" in a.model._runs
+    real = dict(fake._runs["me/sent-run-1"], ref="id-sent-run-1")  # the legacy adapter's canonical ref
+    a.apply_runs([real])
+    assert "me/sent-run-1" not in a.model._runs and a.model.selected()["ref"] == "id-sent-run-1"
