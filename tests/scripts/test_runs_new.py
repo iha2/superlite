@@ -359,3 +359,52 @@ def test_pasted_line_break_in_the_detail_box_is_a_space(fake, tmp_path, clock):
     for k in ["\x1b[200~", "a", "\r", "b", "\x1b[201~"]:
         rt._handle_key(k, 0.0)
     assert a.editor.buf == "a b"
+
+
+def test_late_row_does_not_steal_the_selection_after_the_user_moved(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("down")
+    fill(a)
+    a.key("enter")
+    a.key("down")  # the user moves on
+    moved = a.model.selected()["ref"]
+    a.model.filters["status"] = "running"
+    a.apply_runs([dict(fake._runs["me/sent-run-1"])])
+    assert a.model.selected()["ref"] == moved and a.model.filters["status"] == "running"
+    assert "is in the list" in text(a)
+
+
+def test_pending_run_expires_and_a_reconnect_keeps_it_until_then(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("down")
+    fill(a)
+    a.key("enter")
+    a.load_runs([dict(r) for r in fake._runs.values() if r["name"] != "sent-run-1"])  # reconnect, still missing
+    assert len(a._pending) == 1
+    clock[1][0] += runs_new.PENDING_S + 1
+    a.apply_runs([])
+    assert a._pending == []
+
+
+def test_refresh_selects_a_pending_run(fake, tmp_path, clock):
+    a = sync(make(fake, tmp_path, clock))
+    fake.list_error = cloud_client.CloudError("down")
+    fill(a)
+    a.key("enter")
+    fake.list_error = None
+    a.key("r")
+    assert a.model.selected()["ref"] == "me/sent-run-1"
+
+
+def test_spawn_failure_leaves_the_form_usable(fake, tmp_path, clock):
+    a = make(fake, tmp_path, clock)
+
+    def boom(fn):
+        raise RuntimeError("can't start new thread")
+    a.spawn = boom
+    fill(a)
+    a.key("enter")
+    assert not a._sending and a.view == "new" and "could not start" in text(a)
+    sync(a)
+    a.key("enter")
+    assert a.view == "list"

@@ -111,6 +111,7 @@ class App(NewRunMixin, BoxMixin):
         if self.conn in ("expired", "disconnected"):
             self.conn = "live"
         self.model.load(runs, now)
+        self._select_pending()
         self._sync_detail()
 
     def load_runs(self, runs: list) -> None:

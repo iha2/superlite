@@ -25,6 +25,7 @@ EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f", "home"
 LABEL = "repo: "
 HINTS = [("⏎", "send"), ("^J", "newline"), ("Tab", "next field"), ("esc", "back")]
 SENDING = "sending…"
+PENDING_S = 60.0  # how long a sent run waits for its canonical row
 SEND_ERRORS = (*cloud_client.PROVIDER_ERRORS, factory_api.FactoryError, *factory_registry.PLUGIN_ERRORS)
 
 
@@ -208,7 +209,11 @@ class NewRunMixin:
             return
         repo, request, orch = f.values()
         self._sending = True
-        self.spawn(lambda: self._send_job(repo, request, orch))
+        try:
+            self.spawn(lambda: self._send_job(repo, request, orch))
+        except RuntimeError as e:  # no thread to send on: the form stays usable
+            self._sending = False
+            f.error = f"✗ could not start the send ({e.__class__.__name__})"
 
     def _send_job(self, repo, request, orch):
         """The send thread: never touches the app, only posts its result to the queue."""
@@ -256,8 +261,9 @@ class NewRunMixin:
         name = run.get("name") or run.get("id") or ""
         # only rows the list lacks: the stream keeps the others current, an older snapshot must not overwrite them
         self.apply_runs([r for r in runs if r.get("ref") and r["ref"] not in self.model._runs])
-        self._pending.append(run)  # selected as soon as its canonical row is in the list (maybe already)
-        self._select_pending()
+        if name:  # selected as soon as its canonical row is in the list (maybe already), within PENDING_S
+            self._pending = [*self._pending, (run, self.clock() + PENDING_S, self.model._sel)][-5:]  # _sel: the pin
+        self._select_pending(first=True)
         if self.view == "new":
             self.view = "list"
         self._set_toast("✔ sent " + (name or "run") + (" · " + clean(notes[0]) if notes else ""))
@@ -271,15 +277,23 @@ class NewRunMixin:
             hit = [r["ref"] for r in runs if r.get("ref") and r["ref"].split("/")[-1] == name]
         return hit[0] if len(hit) == 1 else None
 
-    def _select_pending(self):
-        """Select each sent run whose canonical row has reached the list; the others wait for it."""
-        m, keep = self.model, []
-        for run in self._pending:
-            rows = list(m._runs.values())
-            ref = self._find_sent(run, run.get("name") or run.get("id") or "", rows)
+    def _select_pending(self, first=False):
+        """Select each sent run whose canonical row has reached the list; the others wait for it, for PENDING_S.
+
+        A late match selects only when the user has not moved since the send; otherwise it just says so."""
+        m, keep, now, picked = self.model, [], self.clock(), False
+        for run, until, sel_at in reversed(self._pending):  # the newest send wins
+            ref = self._find_sent(run, run.get("name") or run.get("id") or "", list(m._runs.values()))
             if ref is None:
-                keep.append(run)
+                if now < until:
+                    keep.append((run, until, sel_at))
                 continue
-            m.filters.update(live=False, needs_you=False, status="all")  # the new run must show
-            m._sel = ref
-        self._pending = keep
+            if picked:
+                continue
+            if first or m._sel == sel_at:  # the user has not moved since the send
+                picked = True
+                m.filters.update(live=False, needs_you=False, status="all")  # the new run must show
+                m._sel = ref
+            else:
+                self._set_toast("✔ " + clean(run.get("name") or "the sent run") + " is in the list")
+        self._pending = keep[::-1]
