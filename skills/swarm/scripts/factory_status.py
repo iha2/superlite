@@ -183,7 +183,7 @@ def _sync_cloud() -> None:
         client = cloud_status._make_client()
         if client is not None:
             cloud_status._maybe_sync(client)
-    except CORE_ERRORS:
+    except Exception:  # also a cut-off HTTP response: a failed sync never costs the line or the plugin entries
         pass
 
 

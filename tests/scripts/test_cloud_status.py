@@ -1,3 +1,4 @@
+import http.client
 import json
 import sys
 import types
@@ -269,8 +270,8 @@ def test_status_line_shows_only_its_own_sessions_attachment(env, monkeypatch, ca
     assert (env / "sl" / "attach" / "sess-a.json").exists()
 
 
-def _status_client(monkeypatch, fail):
-    """An attached run that can be read; status() is counted, and fails when told."""
+def _status_client(monkeypatch, fail=None):
+    """An attached run that can be read; status() is counted, and raises `fail` when given."""
     _fake_client(monkeypatch, {"runs": [], "notices": []})
     calls = []
 
@@ -278,7 +279,7 @@ def _status_client(monkeypatch, fail):
         def status(self):
             calls.append(1)
             if fail:
-                raise RuntimeError("cloud unreachable")
+                raise fail
             return {"runs": [], "notices": []}
 
         def me(self):
@@ -295,11 +296,12 @@ def _both_mains():
     return [cloud_status.main, factory_status.main]
 
 
+@pytest.mark.parametrize("fail", [RuntimeError("cloud unreachable"), http.client.IncompleteRead(b"{")])
 @pytest.mark.parametrize("which", [0, 1])
-def test_attached_shows_when_the_status_call_fails(env, monkeypatch, capsys, which):
+def test_attached_shows_when_the_status_call_fails(env, monkeypatch, capsys, which, fail):
     (env / "sl" / "attach").mkdir(parents=True)
     (env / "sl" / "attach" / "test-session.json").write_text(json.dumps({"run": "login_fix", "id": "t_9"}))
-    calls = _status_client(monkeypatch, fail=True)
+    calls = _status_client(monkeypatch, fail)
     monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
     assert _run_main(monkeypatch, capsys) == "ATTACHED login_fix"
     assert calls == [1]
@@ -307,7 +309,7 @@ def test_attached_shows_when_the_status_call_fails(env, monkeypatch, capsys, whi
 
 @pytest.mark.parametrize("which", [0, 1])
 def test_status_is_fetched_only_for_an_entry_sync(env, monkeypatch, capsys, which):
-    calls = _status_client(monkeypatch, fail=False)
+    calls = _status_client(monkeypatch)
     monkeypatch.setattr(cloud_status, "main", _both_mains()[which])
     _run_main(monkeypatch, capsys)
     _run_main(monkeypatch, capsys)
