@@ -217,40 +217,44 @@ def test_text_after_a_questions_block_is_not_lost_to_the_cap(tail):
     assert count_msg(out.split("\n")) == 1
 
 
-@pytest.mark.parametrize("fence", ["```", "~~~~"])
-def test_a_cap_inside_a_code_block_keeps_the_rest_as_code(fence):
-    code = "\n".join(f"line_{i} = {i}" for i in range(400)) + "\ndef __init__(self):\n    pass\n"
-    ask = f"{MSG}\n\n{fence}python\n{code}{fence}\n\nWhich **one** do you want?"
-    lines = shown(human_turn_end(ask + "\n\nReply to answer", ask))
-    out = "\n".join(lines)
-    assert "def __init__(self):" in out and "Which one do you want?" in out
-    assert count_msg(lines) == 1 and out.count("line_399 = 399") == 1
-
-
-def test_a_closed_code_block_before_the_cap_adds_no_fence():
-    full = "```\na = 1\n```\n\n" + LONG
-    marked = reply_echo.Echoes()
-    marked.mark({"kind": "text", "data": {"text": full[:4000]}})
-    assert marked.mark({"kind": "question", "data": {"text": full}})["data"]["text"] == "\u2026" + full[4000:]
-
-
 def test_a_whole_text_longer_than_the_cap_is_not_taken_for_a_cut_one():
     evs = [{"kind": "text", "data": {"text": LONG}},
            {"kind": "result", "data": {"text": LONG + " Also the PR is open."}}]
     assert count_msg(shown(evs)) == 2
 
 
-def code_reply(cap_at, indent=""):
-    """A reply with a code block, padded so that the 4000 character cap falls `cap_at` characters into `block`."""
-    block = f"{indent}```python\n{indent}def __init__(self):\n{indent}    pass\n{indent}```"
-    pad = "- " + "x" * (4000 - cap_at - 4)
-    return f"{pad}\n\n{block}\n\nWhich **one** do you want?", block
+def detail_text(evs):
+    """What the run detail shows for `evs`, at a width where no line of theirs wraps."""
+    d = Detail(Prov(evs), {"name": "n", "ref": "r1", "status": "running"})
+    d.start()
+    d._done.wait(2)
+    return [r for item in d.feed_lines() for r in item.rows(5000)]
 
 
-@pytest.mark.parametrize("indent", ["", "    "])
-def test_a_cap_anywhere_in_a_code_block_keeps_code_and_prose_apart(indent):
-    for cap_at in range(1, len(code_reply(0, indent)[1]) + 1):
-        ask, block = code_reply(cap_at, indent)
-        out = "\n".join(shown(human_turn_end(ask + "\n\nReply to answer", ask)))
-        assert "Which one do you want?" in out, cap_at
-        assert "def init" not in out, cap_at
+PY = "```python\ndef __init__(self):\n    pass\n```"
+BLOCKS = {
+    "fence": PY,
+    "tildes": PY.replace("```", "~~~~"),
+    "in a list": "- step\n\n" + "\n".join("    " + ln for ln in PY.split("\n")),
+    "fence in a docstring": '```python\ndef f():\n    """Example:\n\n    ```\n    x = __name__\n    ```\n    """\n```',
+    "one-line": "```make __all__```\n\nand then some prose",
+}
+
+
+@pytest.mark.parametrize("block", BLOCKS.values(), ids=BLOCKS)
+def test_run_detail_shows_a_cut_reply_as_if_it_was_never_cut(block):
+    for cap_at in range(0, len(block) + 3, 3):
+        ask = "x" * (3998 - cap_at) + f"\n\n{block}\n\nWhich **one** do you want?"
+        full = ask + "\n\nReply to answer"
+        for evs in (human_turn_end(full, ask), [e for e in human_turn_end(full, ask) if e["kind"] != "question"]):
+            uncut = [{**evs[0], "data": {**evs[0]["data"], "text": evs[1]["data"]["text"]}}, *evs[1:]]
+            assert detail_text(evs) == detail_text(uncut), cap_at
+
+
+def test_run_detail_keeps_the_rest_when_the_cut_text_has_left_the_feed():
+    d = Detail(Prov([]), {"name": "n", "ref": "r1", "status": "running"})
+    evs = human_turn_end(LONG, LONG)
+    d._add(evs[0])
+    d._events.clear()
+    d._add(evs[1])
+    assert "the end." in d.feed_lines()[0] and "word5 " not in d.feed_lines()[0]

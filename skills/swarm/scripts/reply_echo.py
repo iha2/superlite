@@ -1,8 +1,8 @@
 """One reply, shown once. At the end of a turn the server sends the agent's message three times: a `text` event,
 a `question` event (the message minus its questions block and its `Reply to answer` line) and a `result` event.
 Echoes remembers the last message a `text` event showed and marks a `question` or `result` that repeats it, so the
-feed shows a short marker instead. An older server also caps a `text` event: a repeat of a capped one shows only
-the rest."""
+feed shows a short marker instead. An older server also caps a `text` event: a repeat of a capped one completes
+it (restore), or shows only the rest where the feed is already printed."""
 import sys
 import re
 from pathlib import Path
@@ -17,7 +17,6 @@ from terminal_text import clean  # noqa: E402
 ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off ack, never a main-agent message
 TEXT_CAP = 4000  # where an older server cut a text event's message (events stored then stay cut), no other event's
 _MARKER = re.compile(r"(?:\A|\n)[ \t]*Reply to answer\s*\Z")  # ends a question turn; the question event drops the line
-_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
 _CLOSERS = ("Reply to answer", "```superlite-questions")  # what follows a message and is not part of it
 
 
@@ -31,26 +30,6 @@ def _unclip(body: str) -> str:
     head, _, last = body.rpartition("\n")
     last = last.strip()
     return head.rstrip() if last and any(s.startswith(last) for s in _CLOSERS) else body
-
-
-def _reopened(seen: str, rest: str) -> str:
-    """`rest`, below the opening fence again when `seen` ends inside a code block, so it still renders as code."""
-    fence = line = ""
-    for ln in seen.split("\n"):
-        m = _FENCE.match(ln)
-        if m and not fence:
-            fence, line = m[1], ln
-        elif m and m[1].startswith(fence) and not m[2].strip():
-            fence = ""
-    if not fence:
-        return rest
-    pad = len(line) - len(line.lstrip())  # a block inside a list item: it is reopened outside the list
-    out = rest.removeprefix("\n").split("\n")
-    for i, ln in enumerate(out):
-        out[i] = ln[min(pad, len(ln) - len(ln.lstrip())):]
-        if out[i].startswith(fence):
-            break
-    return "\n".join(["", line.strip(), *out])
 
 
 def norm(text) -> str:
@@ -81,7 +60,8 @@ class Echoes:
 
     def mark(self, ev):
         """`ev`, or a copy when it is a question or result repeating the last shown message: with `echo: True`, or,
-        when that message was capped, with only the rest of the text."""
+        when that message was capped, with only the rest of the text, and `whole`: the full message, for a feed
+        that can still change the capped one (restore)."""
         if not isinstance(ev, dict):
             return ev
         kind = ev.get("kind")
@@ -104,14 +84,24 @@ class Echoes:
             seen = _unclip(seen)  # second: a message may really have a line that starts like the closing line
         if not seen or not full.startswith(seen):
             return ev
-        if re.search(r"\n[ \t]*(`{1,2}|~{1,2})\Z", seen):
-            seen = seen[:seen.rindex("\n")]  # the cap split a fence: the rest starts with the whole of it
         rest = full[len(seen):]
         self._last, self._cut = _text(ev), ""
         if not rest.strip():
             return {**ev, "echo": True}
         key = "result" if ev["kind"] == "result" and ev["data"].get("result") else "text"
-        return {**ev, "data": {**ev["data"], key: "\u2026" + _reopened(seen, rest)}}
+        return {**ev, "data": {**ev["data"], key: "\u2026" + rest}, "whole": _raw(ev)}
+
+
+def restore(events: list, ev: dict) -> dict:
+    """Give the capped text in `events` that `ev` (from mark) repeats its whole message, so it renders as if it was
+    never cut, and return `ev` as an echo. When that text is not there any more, `ev` keeps the rest."""
+    whole = ev.get("whole")
+    for i in range(len(events) - 1, -1, -1) if whole else ():
+        old = events[i]
+        if old.get("kind") == "text" and len(_raw(old)) == TEXT_CAP and not _child(old):
+            events[i] = {**old, "data": {**old["data"], "text": whole}}
+            return {**ev, "echo": True}
+    return ev
 
 
 def marker(qs: list) -> str:
