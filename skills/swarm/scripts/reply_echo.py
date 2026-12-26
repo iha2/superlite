@@ -17,7 +17,7 @@ from terminal_text import clean  # noqa: E402
 ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off ack, never a main-agent message
 TEXT_CAP = 4000  # where an older server cut a text event's message (events stored then stay cut), no other event's
 _MARKER = re.compile(r"(?:\A|\n)[ \t]*Reply to answer\s*\Z")  # ends a question turn; the question event drops the line
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
 _CLOSERS = ("Reply to answer", "```superlite-questions")  # what follows a message and is not part of it
 
 
@@ -42,7 +42,15 @@ def _reopened(seen: str, rest: str) -> str:
             fence, line = m[1], ln
         elif m and m[1].startswith(fence) and not m[2].strip():
             fence = ""
-    return f"\n{line}\n" + rest.removeprefix("\n") if fence else rest
+    if not fence:
+        return rest
+    pad = len(line) - len(line.lstrip())  # a block inside a list item: it is reopened outside the list
+    out = rest.removeprefix("\n").split("\n")
+    for i, ln in enumerate(out):
+        out[i] = ln[min(pad, len(ln) - len(ln.lstrip())):]
+        if out[i].startswith(fence):
+            break
+    return "\n".join(["", line.strip(), *out])
 
 
 def norm(text) -> str:
@@ -96,6 +104,8 @@ class Echoes:
             seen = _unclip(seen)  # second: a message may really have a line that starts like the closing line
         if not seen or not full.startswith(seen):
             return ev
+        if re.search(r"\n[ \t]*(`{1,2}|~{1,2})\Z", seen):
+            seen = seen[:seen.rindex("\n")]  # the cap split a fence: the rest starts with the whole of it
         rest = full[len(seen):]
         self._last, self._cut = _text(ev), ""
         if not rest.strip():

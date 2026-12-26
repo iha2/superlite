@@ -238,3 +238,19 @@ def test_a_whole_text_longer_than_the_cap_is_not_taken_for_a_cut_one():
     evs = [{"kind": "text", "data": {"text": LONG}},
            {"kind": "result", "data": {"text": LONG + " Also the PR is open."}}]
     assert count_msg(shown(evs)) == 2
+
+
+def code_reply(cap_at, indent=""):
+    """A reply with a code block, padded so that the 4000 character cap falls `cap_at` characters into `block`."""
+    block = f"{indent}```python\n{indent}def __init__(self):\n{indent}    pass\n{indent}```"
+    pad = "- " + "x" * (4000 - cap_at - 4)
+    return f"{pad}\n\n{block}\n\nWhich **one** do you want?", block
+
+
+@pytest.mark.parametrize("indent", ["", "    "])
+def test_a_cap_anywhere_in_a_code_block_keeps_code_and_prose_apart(indent):
+    for cap_at in range(1, len(code_reply(0, indent)[1]) + 1):
+        ask, block = code_reply(cap_at, indent)
+        out = "\n".join(shown(human_turn_end(ask + "\n\nReply to answer", ask)))
+        assert "Which one do you want?" in out, cap_at
+        assert "def init" not in out, cap_at
