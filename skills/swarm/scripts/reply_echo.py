@@ -17,7 +17,7 @@ from terminal_text import clean  # noqa: E402
 ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off ack, never a main-agent message
 TEXT_CAP = 4000  # where an older server cut a text event's message (events stored then stay cut), no other event's
 _MARKER = re.compile(r"(?:\A|\n)[ \t]*Reply to answer\s*\Z")  # ends a question turn; the question event drops the line
-
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _CLOSERS = ("Reply to answer", "```superlite-questions")  # what follows a message and is not part of it
 
 
@@ -31,6 +31,18 @@ def _unclip(body: str) -> str:
     head, _, last = body.rpartition("\n")
     last = last.strip()
     return head.rstrip() if last and any(s.startswith(last) for s in _CLOSERS) else body
+
+
+def _reopened(seen: str, rest: str) -> str:
+    """`rest`, below the opening fence again when `seen` ends inside a code block, so it still renders as code."""
+    fence = line = ""
+    for ln in seen.split("\n"):
+        m = _FENCE.match(ln)
+        if m and not fence:
+            fence, line = m[1], ln
+        elif m and m[1].startswith(fence) and not m[2].strip():
+            fence = ""
+    return f"\n{line}\n" + rest.removeprefix("\n") if fence else rest
 
 
 def norm(text) -> str:
@@ -69,7 +81,7 @@ class Echoes:
             t = _text(ev)
             if t and not _child(ev):  # a subagent's message is not the main reply its turn end repeats
                 raw = _raw(ev)
-                self._last, self._cut = t, raw if len(raw) >= TEXT_CAP else ""
+                self._last, self._cut = t, raw if len(raw) == TEXT_CAP else ""
         elif kind in ("question", "result") and self._last:
             if _text(ev) == self._last:
                 return {**ev, "echo": True}
@@ -89,7 +101,7 @@ class Echoes:
         if not rest.strip():
             return {**ev, "echo": True}
         key = "result" if ev["kind"] == "result" and ev["data"].get("result") else "text"
-        return {**ev, "data": {**ev["data"], key: "\u2026" + rest}}
+        return {**ev, "data": {**ev["data"], key: "\u2026" + _reopened(seen, rest)}}
 
 
 def marker(qs: list) -> str:

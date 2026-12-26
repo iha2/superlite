@@ -215,3 +215,26 @@ def test_text_after_a_questions_block_is_not_lost_to_the_cap(tail):
     out = "\n".join(shown([e for e in human_turn_end(full, full) if e["kind"] != "question"]))
     assert "".join(out.split()).count("".join(tail.split())) == 1
     assert count_msg(out.split("\n")) == 1
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_a_cap_inside_a_code_block_keeps_the_rest_as_code(fence):
+    code = "\n".join(f"line_{i} = {i}" for i in range(400)) + "\ndef __init__(self):\n    pass\n"
+    ask = f"{MSG}\n\n{fence}python\n{code}{fence}\n\nWhich **one** do you want?"
+    lines = shown(human_turn_end(ask + "\n\nReply to answer", ask))
+    out = "\n".join(lines)
+    assert "def __init__(self):" in out and "Which one do you want?" in out
+    assert count_msg(lines) == 1 and out.count("line_399 = 399") == 1
+
+
+def test_a_closed_code_block_before_the_cap_adds_no_fence():
+    full = "```\na = 1\n```\n\n" + LONG
+    marked = reply_echo.Echoes()
+    marked.mark({"kind": "text", "data": {"text": full[:4000]}})
+    assert marked.mark({"kind": "question", "data": {"text": full}})["data"]["text"] == "\u2026" + full[4000:]
+
+
+def test_a_whole_text_longer_than_the_cap_is_not_taken_for_a_cut_one():
+    evs = [{"kind": "text", "data": {"text": LONG}},
+           {"kind": "result", "data": {"text": LONG + " Also the PR is open."}}]
+    assert count_msg(shown(evs)) == 2
