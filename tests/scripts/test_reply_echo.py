@@ -262,3 +262,11 @@ def test_run_detail_keeps_the_rest_when_the_cut_text_has_left_the_feed():
     d._events.clear()
     d._add(evs[1])
     assert "the end." in d.feed_lines()[0] and "word5 " not in d.feed_lines()[0]
+
+
+def test_watch_pane_shows_the_rest_of_a_reply_cut_inside_a_code_block_as_plain_text():
+    block = "```python\ndef __init__(self):\n    pass\n```"
+    ask = "x" * 3970 + f"\n\n{block}\n\nWhich **one** do you want?"
+    lines = shown(human_turn_end(ask + "\n\nReply to answer", ask))
+    rest = ask[4000:].split("\n")
+    assert lines[-len(rest) - 1:-1] == ["? \u2026" + rest[0], *("  " + ln if ln else "" for ln in rest[1:])]
