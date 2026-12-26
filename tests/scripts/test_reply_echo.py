@@ -270,3 +270,14 @@ def test_watch_pane_shows_the_rest_of_a_reply_cut_inside_a_code_block_as_plain_t
     lines = shown(human_turn_end(ask + "\n\nReply to answer", ask))
     rest = ask[4000:].split("\n")
     assert lines[-len(rest) - 1:-1] == ["? \u2026" + rest[0], *("  " + ln if ln else "" for ln in rest[1:])]
+
+
+@pytest.mark.parametrize("tail", ["Reply to answer", BLOCK + "\n\nReply to answer"], ids=["closing line", "fence"])
+def test_run_detail_leaves_no_clipped_closing_line_or_fence_behind(tail):
+    for cap_at in range(1, 15):
+        ask = body_of(3998 - cap_at)
+        evs = human_turn_end(f"{ask}\n\n{tail}", ask)
+        for some in (evs, [e for e in evs if e["kind"] != "question"]):
+            rows = [r.strip() for r in detail_text(some)]
+            assert not {tail[:n] for n in range(1, 15)} & set(rows), cap_at
+            assert sum("Two things before I start" in r for r in rows) == 1

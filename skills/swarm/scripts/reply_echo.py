@@ -86,8 +86,8 @@ class Echoes:
             return ev
         rest = full[len(seen):]
         self._last, self._cut = _text(ev), ""
-        if not rest.strip():
-            return {**ev, "echo": True}
+        if not rest.strip():  # only a clipped closing line or fence is wrong on the feed: restore drops it
+            return {**ev, "echo": True, "whole": _raw(ev)}
         key = "result" if ev["kind"] == "result" and ev["data"].get("result") else "text"
         return {**ev, "data": {**ev["data"], key: "\u2026" + rest}, "whole": _raw(ev)}
 
