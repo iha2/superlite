@@ -393,8 +393,9 @@ class Runtime:
         """The next queued item, then those already waiting behind it, for at most DRAIN_S: a redraw per key would
         fall behind key repeat and keep the view moving after the user stops."""
         try:
-            yield self.q.get(timeout=self.interval)
-            until = time.monotonic() + DRAIN_S
+            item = self.q.get(timeout=self.interval)
+            until = time.monotonic() + DRAIN_S  # before the first key is handled: a slow one ends the burst
+            yield item
             while time.monotonic() < until:
                 yield self.q.get_nowait()
         except queue.Empty:

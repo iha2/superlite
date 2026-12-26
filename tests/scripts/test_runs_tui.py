@@ -1125,3 +1125,13 @@ def test_a_long_hand_off_does_not_count_as_idle(monkeypatch):
     r._enter_raw()
     r._last = "painted"
     assert r._loop() is None and r.app.seen == ["o", "b"]
+
+
+def test_a_slow_first_key_ends_the_burst(monkeypatch):
+    r = looped(monkeypatch, [*"ab", runs_tui._EOF], drain_s=0.03)
+    t = [0.0]
+    monkeypatch.setattr(runs_tui, "time", type("Time", (), {"monotonic": staticmethod(lambda: t[0])}))
+    real = r.app.key
+    r.app.key = lambda k: (t.__setitem__(0, t[0] + 0.1), real(k))[1]  # each key takes 100 ms
+    assert r._loop() is None
+    assert r.draws == [["a"], ["a", "b"]]
