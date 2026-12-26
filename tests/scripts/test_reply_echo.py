@@ -140,3 +140,44 @@ def test_a_subagent_message_does_not_replace_the_main_reply(child):
     e.mark({"kind": "text", "data": {"text": "Plan ready. Reply approve to start"}})
     e.mark(child)
     assert e.mark({"kind": "result", "data": {"result": "Plan ready. Reply approve to start"}}).get("echo") is True
+
+
+def human_turn_end(full, ask, cap=4000):
+    """A human-orchestrated turn end as the cloud sends it: the text is capped, the question lacks the marker line."""
+    return [{"id": 1842, "kind": "text", "data": {"run": "r", "step": 1, "text": full[:cap]}},
+            {"id": 1843, "kind": "question", "data": {"run": "r", "text": ask}},
+            {"id": 1844, "kind": "result", "data": {"run": "r", "text": full}},
+            {"id": 1845, "kind": "status", "data": {"run": "r", "to": "waiting"}}]
+
+
+@pytest.mark.parametrize("tail", ["\n\nReply to answer", "\nReply to answer\n", "\n\n" + BLOCK + "\n\nReply to answer",
+                                  "\n\nReply to answer\n\n" + BLOCK])
+def test_a_question_without_the_reply_to_answer_line_is_an_echo(tail):
+    d = Detail(Prov(human_turn_end(MSG + tail, MSG)), {"name": "n", "ref": "r1", "status": "running"})
+    d.start()
+    d._done.wait(2)
+    lines = d.feed_lines()
+    assert count_msg(lines) == 1
+    assert not any("result:" in ln for ln in lines)
+
+
+def test_reply_to_answer_inside_a_message_still_counts_as_text():
+    assert reply_echo.norm("Reply to answer\nmore") == "Reply to answer more"
+    assert reply_echo.norm("Say Reply to answer") == "Say Reply to answer"
+
+
+LONG = MSG + "\n\n" + "".join(f"word{i} " for i in range(700)) + "the end."
+
+
+def test_a_reply_longer_than_the_text_cap_is_shown_once_with_its_tail():
+    assert len(LONG) > 4000
+    for evs in (human_turn_end(LONG + "\n\nReply to answer", LONG),
+                [e for e in human_turn_end(LONG, LONG) if e["kind"] != "question"]):
+        out = "\n".join(shown(evs))
+        assert count_msg(out.split("\n")) == 1
+        assert out.count("word5 ") == 1 and out.count("the end.") == 1
+
+
+def test_a_short_text_that_begins_a_longer_result_is_not_cut():
+    evs = [{"kind": "text", "data": {"text": "Done"}}, {"kind": "result", "data": {"text": "Done: PR opened"}}]
+    assert shown(evs)[-1] == "\u2713 result: Done: PR opened"
