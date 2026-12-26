@@ -446,20 +446,22 @@ class Runtime:
         """Keys and ticks until the pane should end; -> "owner" / "idle" / "quit", or None for EOF."""
         while True:
             eof = keys = False
+            now = None
             for item in self._burst():
+                now = self.clock()  # taken before the key: time spent in a hand-off is not idle time
                 if item is _EOF:
                     eof = True
                     break
                 if item is _WAKE:
                     continue
                 keys = True
-                if self._handle_key(item, self.clock()) == "close":
+                if self._handle_key(item, now) == "close":
                     return "quit"
                 if self._last is None:  # the terminal was handed to a child and came back blank: repaint it first
                     break
             if eof and not keys:
                 return None
-            reason = self.tick(self.clock())
+            reason = self.tick(self.clock() if now is None else now)
             if reason is not None:
                 return reason
             self.draw()

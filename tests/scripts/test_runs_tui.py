@@ -1114,3 +1114,14 @@ def test_a_pasted_line_break_in_a_burst_is_not_enter(monkeypatch):
 def test_a_dead_owner_ends_the_loop_after_the_burst(monkeypatch):
     r = looped(monkeypatch, [*"ab"], owner_pid=4242, alive=lambda pid: False)
     assert r._loop() == "owner" and r.app.seen == ["a", "b"]
+
+
+def test_a_long_hand_off_does_not_count_as_idle(monkeypatch):
+    t = [100.0]
+    r = looped(monkeypatch, ["o", "b", runs_tui._EOF], app=App(keys={"o": "innomd:/x.md"}), clock=lambda: t[0],
+               run_cmd=lambda argv: t.__setitem__(0, t[0] + 5000))
+    m = r.app.model
+    m.idle_left = lambda now: m.idle_s - (now - m.touched[-1])
+    r._enter_raw()
+    r._last = "painted"
+    assert r._loop() is None and r.app.seen == ["o", "b"]
