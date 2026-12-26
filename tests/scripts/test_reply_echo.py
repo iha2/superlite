@@ -203,10 +203,14 @@ def test_a_cap_inside_the_questions_block_still_makes_the_question_an_echo(n):
     assert count_msg(lines) == 1 and not any("result:" in ln for ln in lines)
 
 
-def test_an_ordinary_line_that_starts_like_the_closing_line_is_kept():
-    full = body_of(3988) + "\n\nReply to anyone who asks."
+@pytest.mark.parametrize("n, line, rest", [
+    (3988, "Reply to anyone who asks.", "\u2026nyone who asks."),
+    (3983, "Reply to answer the question in chat.", "\u2026 the question in chat."),
+])
+def test_an_ordinary_line_that_starts_like_the_closing_line_is_kept(n, line, rest):
+    full = f"{body_of(n)}\n\n{line}"
     out = "\n".join(shown([e for e in human_turn_end(full, full) if e["kind"] != "question"]))
-    assert out.count("Reply to a") == 1 and "\u2026nyone who asks." in out
+    assert out.count("Reply to a") == 1 and rest in out
 
 
 @pytest.mark.parametrize("tail", ["short tail.", "a longer tail " * 60 + "ends."])

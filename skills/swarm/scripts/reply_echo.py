@@ -79,10 +79,10 @@ class Echoes:
     def _rest(self, ev: dict) -> dict:
         """A repeat of the capped message, reduced to what the cap left out; the whole message then counts as shown.
         Any other event comes back as it is. Both sides are compared as bodies: the question event has no block."""
-        full, seen = _body(_raw(ev)).lstrip(), _body(self._cut).strip()
-        if not full.startswith(seen):
-            seen = _unclip(seen)  # second: a message may really have a line that starts like the closing line
-        if not seen or not full.startswith(seen):
+        full, cut = _body(_raw(ev)).lstrip(), _BLOCK.sub("", self._cut).strip()
+        # As shown first: a message may really have a line that starts like the closing line.
+        seen = next((c for c in (cut, _body(cut), _unclip(cut)) if c and full.startswith(c)), "")
+        if not seen:
             return ev
         rest = full[len(seen):]
         self._last, self._cut = _text(ev), ""
