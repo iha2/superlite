@@ -1273,3 +1273,70 @@ def test_a_later_wait_with_the_same_questions_gets_the_picker_again(fake, tmp_pa
     a.event({"id": 951, "kind": "question", "data": {"ref": ref, "text": "again", "questions": PICK_QS}})
     a.event({"id": 952, "kind": "status", "data": {"ref": ref, "to": "waiting"}})
     assert box(a.screen())[0][0].startswith("╭─ answer · 1/2 ─")
+
+
+# -- cost of a scroll key --------------------------------------------------------------------------------
+
+def test_scroll_keys_lay_out_nothing_and_build_one_frame_per_draw(fake, tmp_path, clock, monkeypatch):
+    a = tooled(fake, tmp_path, clock)
+    rt = runs_tui.Runtime(a, fake, out=io.StringIO(), raw_factory=lambda: None, root=tmp_path)
+    rt.draw()
+    calls = {"layout": 0, "agents": 0, "build": 0, "frame": 0}
+
+    def count(obj, name, key):
+        real = getattr(obj, name)
+
+        def wrapped(*x, **k):
+            calls[key] += 1
+            return real(*x, **k)
+        monkeypatch.setattr(obj, name, wrapped)
+    count(runs_app.run_detail.feed_layout, "layout", "layout")
+    count(runs_app.agents_strip, "agents", "agents")
+    count(runs_app.feed_scroll, "build", "build")
+    count(a, "_detail_screen", "frame")
+    for _ in range(10):
+        rt._handle_key("\x1b[A", 0.0)
+        rt.draw()
+    assert calls == {"layout": 0, "agents": 0, "build": 0, "frame": 10}
+    a.detail.on_event({"id": 5000, "kind": "text", "data": {"text": "fresh"}})
+    rt._handle_key("\x1b[F", 0.0)
+    rt.draw()
+    assert calls["layout"] == 1 and calls["build"] == 1 and "fresh" in text(a)
+
+
+def test_a_one_row_scroll_measures_only_the_new_rows(fake, tmp_path, clock):
+    a = tooled(fake, tmp_path, clock)
+    a.key("up")
+    a.screen()
+    was = rr.clip.cache_info().misses
+    a.key("up")
+    a.screen()
+    assert rr.clip.cache_info().misses - was <= 2  # of about 25 rows on screen
+
+
+def test_wrapped_feed_cache_follows_a_resize(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.detail.on_event({"id": 5000, "kind": "text", "data": {"text": "word " * 60}})
+    wide = len(a._feed(100)[0])
+    assert len(a._feed(40)[0]) > wide and len(a._feed(100)[0]) == wide
+
+
+def test_frame_matches_screen_and_cursor(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    for k in ("h", "i"):
+        a.key(k)
+    assert a.frame() == (a.screen(), a.cursor()) and a.cursor() is not None
+    a.detail.run["status"] = "cancelled"
+    assert a.frame() == (a.screen(), None) and a.cursor() is None
+    a.view = "list"
+    assert a.frame() == (a.screen(), None)
+
+
+def test_agent_strip_time_keeps_ticking_on_a_cached_feed(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.detail.run["status"] = "running"
+    a.detail.on_event({"id": 5000, "kind": "agent", "at": T0, "data": {"id": "a", "state": "start", "task": "Tick"}})
+    clock[1][0] = T0 + 5
+    first = next(ln for ln in a.screen() if "Tick" in ln)
+    clock[1][0] = T0 + 9
+    assert "5s" in first and "9s" in next(ln for ln in a.screen() if "Tick" in ln)

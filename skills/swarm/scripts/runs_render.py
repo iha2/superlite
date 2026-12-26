@@ -1,4 +1,5 @@
 """Pure list renderer for the runs TUI: status labels and list_screen lines."""
+import functools
 import re
 import unicodedata
 
@@ -70,8 +71,9 @@ def _walk(s, n, cw):
     return "".join(out), w, False
 
 
+@functools.lru_cache(maxsize=2048)
 def clip(s, n):
-    """Cut to n terminal cells, ignoring escapes and closing any open style."""
+    """Cut to n terminal cells, ignoring escapes and closing any open style. Cached: a redraw repeats most rows."""
     return _walk(s, max(n, 0), _tw)[0]
 
 

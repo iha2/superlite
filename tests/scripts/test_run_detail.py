@@ -912,3 +912,84 @@ def test_an_older_event_applied_late_never_overwrites_a_newer_one(monkeypatch):
     a.join(2)
     b.join(2)
     assert d.run["status"] == "done"
+
+
+# -- cached feed and agents: a redraw or scroll key must not lay out unchanged events again -------------------
+
+def counted(monkeypatch, mod, name):
+    calls, real = [], getattr(mod, name)
+    monkeypatch.setattr(mod, name, lambda *a, **k: calls.append(1) or real(*a, **k))
+    return calls
+
+
+def test_unchanged_feed_and_agents_are_computed_once(monkeypatch):
+    d, _ = det()
+    d.on_event({"id": 1, "kind": "text", "data": {"text": "hi"}})
+    laid = counted(monkeypatch, run_detail.feed_layout, "layout")
+    scans = counted(monkeypatch, run_detail.agents_strip, "agents")
+    for _ in range(5):
+        d.feed(True), d.agents()
+    assert (len(laid), len(scans)) == (1, 1)
+
+
+def test_cached_feed_follows_events_notes_color_and_verbose():
+    d, _ = det()
+    d.on_event({"id": 1, "kind": "tool", "data": {"tool": "Bash", "target": "a"}})
+    d.on_event({"id": 2, "kind": "tool", "data": {"tool": "Bash", "target": "b"}})
+    assert "2 tool calls" in "\n".join(d.feed_lines())
+    d._note("a note")
+    assert "a note" in d.feed_lines()
+    d.on_event({"id": 3, "kind": "text", "data": {"text": "newest"}})
+    assert "newest" in "\n".join(d.feed_lines())
+    plain = feed_scroll.build(*d.feed(False), 60)[0]
+    assert feed_scroll.build(*d.feed(True), 60)[0] != plain
+    d.verbose = True
+    assert "2 tool calls" not in "\n".join(d.feed_lines())
+
+
+def test_cached_feed_and_agents_refresh_at_the_event_cap(monkeypatch):
+    monkeypatch.setattr(run_detail, "MAX_EVENTS", 3)
+    d, _ = det()
+    for i in range(1, 4):
+        d.on_event({"id": i, "kind": "text", "data": {"text": f"msg {i}"}})
+    assert d.feed()[0] == 0 and d.agents() == []
+    d.on_event({"id": 4, "kind": "agent", "data": {"id": "a", "state": "start", "task": "T1"}})
+    dropped, lines = d.feed()  # the count did not change, the events did
+    assert dropped == 1 and len(lines) == 3 and "msg 1" not in "\n".join(lines)
+    assert [a["task"] for a in d.agents()] == ["T1"]
+
+
+def test_cached_feed_shows_an_event_changed_while_another_is_added():
+    d, _ = det()
+    d.on_event({"id": 1, "kind": "text", "data": {"text": "before"}})
+    d.feed()
+    real = d._echoes.mark
+
+    def mark(e):  # adding an event may rewrite an earlier one in place
+        d._events[0]["data"]["text"] = "after"
+        return real(e)
+    d._echoes.mark = mark
+    d.on_event({"id": 2, "kind": "text", "data": {"text": "x"}})
+    assert "after" in "\n".join(d.feed_lines())
+
+
+def test_cached_agents_drop_the_running_ones_when_the_run_ends():
+    d, _ = det()
+    d.on_event({"id": 1, "kind": "agent", "data": {"id": "a", "state": "start", "task": "T1"}})
+    assert len(d.agents()) == 1
+    d.run["status"] = "done"  # a poll, with no event
+    assert d.agents() == []
+
+
+def test_an_event_arriving_during_a_layout_is_not_hidden_by_the_cache(monkeypatch):
+    d, _ = det()
+    d.on_event({"id": 1, "kind": "text", "data": {"text": "one"}})
+    real, late = run_detail.feed_layout.layout, [{"id": 2, "kind": "text", "data": {"text": "two"}}]
+
+    def layout(*a, **k):
+        if late:
+            d.on_event(late.pop())  # the stream thread, between the snapshot and the store
+        return real(*a, **k)
+    monkeypatch.setattr(run_detail.feed_layout, "layout", layout)
+    d.feed()
+    assert "two" in "\n".join(d.feed_lines())
