@@ -181,3 +181,37 @@ def test_a_reply_longer_than_the_text_cap_is_shown_once_with_its_tail():
 def test_a_short_text_that_begins_a_longer_result_is_not_cut():
     evs = [{"kind": "text", "data": {"text": "Done"}}, {"kind": "result", "data": {"text": "Done: PR opened"}}]
     assert shown(evs)[-1] == "\u2713 result: Done: PR opened"
+
+
+def body_of(n):
+    return MSG + "\n\n" + "x" * (n - len(MSG) - 2)
+
+
+@pytest.mark.parametrize("n", [3982, 3988, 3990, 3997, 3998, 3999, 4000])
+def test_a_cap_inside_the_closing_line_still_makes_the_question_an_echo(n):
+    body = body_of(n)
+    lines = shown(human_turn_end(body + "\n\nReply to answer", body))
+    assert count_msg(lines) == 1
+    assert "? waiting on your answer" in lines and not any("result:" in ln for ln in lines)
+
+
+@pytest.mark.parametrize("n", [3900, 3970, 3985])
+def test_a_cap_inside_the_questions_block_still_makes_the_question_an_echo(n):
+    body = body_of(n)
+    evs = human_turn_end(body + "\n\n" + BLOCK + "\n\nReply to answer", body)
+    lines = shown(evs)
+    assert count_msg(lines) == 1 and not any("result:" in ln for ln in lines)
+
+
+def test_an_ordinary_line_that_starts_like_the_closing_line_is_kept():
+    full = body_of(3988) + "\n\nReply to anyone who asks."
+    out = "\n".join(shown([e for e in human_turn_end(full, full) if e["kind"] != "question"]))
+    assert out.count("Reply to a") == 1 and "\u2026nyone who asks." in out
+
+
+@pytest.mark.parametrize("tail", ["short tail.", "a longer tail " * 60 + "ends."])
+def test_text_after_a_questions_block_is_not_lost_to_the_cap(tail):
+    full = MSG + "\n\n" + BLOCK + "\n\n" + "y" * (4000 - len(MSG) - len(BLOCK) - 4) + " " + tail
+    out = "\n".join(shown([e for e in human_turn_end(full, full) if e["kind"] != "question"]))
+    assert "".join(out.split()).count("".join(tail.split())) == 1
+    assert count_msg(out.split("\n")) == 1

@@ -18,10 +18,19 @@ ACK = re.compile(r"[A-Z][A-Z_]{2,15}[.!]?")  # READY, DONE.: a prime or hand-off
 TEXT_CAP = 4000  # where an older server cut a text event's message (events stored then stay cut), no other event's
 _MARKER = re.compile(r"(?:\A|\n)[ \t]*Reply to answer\s*\Z")  # ends a question turn; the question event drops the line
 
+_CLOSERS = ("Reply to answer", "```superlite-questions")  # what follows a message and is not part of it
+
 
 def _body(text) -> str:
     """The message without its questions block and its closing `Reply to answer` line."""
     return _MARKER.sub("", _BLOCK.sub("", str(text or "")))
+
+
+def _unclip(body: str) -> str:
+    """`body` without a last line the cap may have cut out of the closing line or a questions block's fence."""
+    head, _, last = body.rpartition("\n")
+    last = last.strip()
+    return head.rstrip() if last and any(s.startswith(last) for s in _CLOSERS) else body
 
 
 def norm(text) -> str:
@@ -64,13 +73,18 @@ class Echoes:
         elif kind in ("question", "result") and self._last:
             if _text(ev) == self._last:
                 return {**ev, "echo": True}
-            if self._cut and _raw(ev).startswith(self._cut):
-                return self._rest(ev)
+            return self._rest(ev) if self._cut else ev
         return ev
 
     def _rest(self, ev: dict) -> dict:
-        """A repeat of the capped message, reduced to what the cap left out; the whole message then counts as shown."""
-        rest = _body(_raw(ev))[len(self._cut):]
+        """A repeat of the capped message, reduced to what the cap left out; the whole message then counts as shown.
+        Any other event comes back as it is. Both sides are compared as bodies: the question event has no block."""
+        full, seen = _body(_raw(ev)).lstrip(), _body(self._cut).strip()
+        if not full.startswith(seen):
+            seen = _unclip(seen)  # second: a message may really have a line that starts like the closing line
+        if not seen or not full.startswith(seen):
+            return ev
+        rest = full[len(seen):]
         self._last, self._cut = _text(ev), ""
         if not rest.strip():
             return {**ev, "echo": True}
