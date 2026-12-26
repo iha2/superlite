@@ -993,3 +993,12 @@ def test_an_event_arriving_during_a_layout_is_not_hidden_by_the_cache(monkeypatc
     monkeypatch.setattr(run_detail.feed_layout, "layout", layout)
     d.feed()
     assert "two" in "\n".join(d.feed_lines())
+
+
+def test_cached_feed_shows_a_capped_reply_completed_by_its_repeat():
+    d, _ = det()
+    whole = "word " * 900 + "the end"
+    d.on_event({"id": 1, "kind": "text", "data": {"text": whole[:run_detail.reply_echo.TEXT_CAP]}})
+    assert "the end" not in d.feed_lines()[0]  # cached
+    d.on_event({"id": 2, "kind": "result", "data": {"result": whole}})
+    assert "the end" in d.feed_lines()[0]

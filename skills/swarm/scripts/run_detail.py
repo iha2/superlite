@@ -168,7 +168,7 @@ class Detail:
                 self._ids.add(eid)
             if e.get("at") is None:
                 e = {**e, "_seen": time.time()}  # the live stream carries no time: the turn rule shows when it came
-            self._events.append(self._echoes.mark(e))
+            self._events.append(reply_echo.restore(self._events, self._echoes.mark(e)))
             self._rev += 1
             if len(self._events) > MAX_EVENTS:
                 for old in self._events[:-MAX_EVENTS]:
