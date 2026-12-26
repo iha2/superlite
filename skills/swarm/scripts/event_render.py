@@ -63,11 +63,15 @@ def render_feed(event: dict, color: bool | None = None) -> list | None:
         return [md_render.Doc(text, color, "\u23fa ", "  ")] if text.strip() else None
     if kind == "question":  # echo: the text event already showed this message (reply_echo)
         txt, qs = clean(d.get("text"), keep_newlines=True).strip("\n"), parse_questions(d.get("questions"))
+        more: list = []
         if event.get("echo"):
             head = reply_echo.marker(qs)
+        elif event.get("whole"):  # the rest of a cut reply may start inside a code block: not markdown on its own
+            head, *more = f"? {txt}".split("\n")
         else:
             head = md_render.Doc(txt, color, "? ", "  ") if txt.strip() else "?" if qs else None
-        return [head, *(question_lines(qs, lambda t: _sty(t, "dim", color)) if qs else [])] if head else None
+        asked = question_lines(qs, lambda t: _sty(t, "dim", color)) if qs else []
+        return [head, *(f"  {ln}" if ln else "" for ln in more), *asked] if head else None
     s = _other(event, kind, d, color)
     return s.split("\n") if s else None
 
