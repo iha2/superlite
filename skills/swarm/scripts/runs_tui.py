@@ -18,6 +18,7 @@ if _HERE not in sys.path:
 
 import cloud_client  # noqa: E402
 import runs_pane  # noqa: E402
+from runs_keys import KEY_NAMES, incomplete, split_keys  # noqa: E402
 
 ENTER = "\x1b[?1049h\x1b[?25l\x1b[?2004h"  # bracketed paste: a pasted line break must not be Enter
 LEAVE = "\x1b[?2004l\x1b[?25h\x1b[?1049l"
@@ -27,51 +28,8 @@ VERBS = ("open", "close", "auto", "prefer", "clean")
 PASTE_S = 5.0  # a paste with no end marker this old is over
 ESC_WAIT = 0.05  # a lone ESC this old is the Escape key, not the start of a split sequence
 DRAIN_S = 0.03  # keys already queued are handled together for this long, then the screen is redrawn
-KEY_NAMES = {
-    "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
-    "\x1b[C": "right", "\x1bOC": "right", "\x1b[D": "left", "\x1bOD": "left",
-    "\r": "enter", "\n": "newline", "\x1b": "esc", "\x7f": "backspace", "\x08": "backspace",
-    "\x1bOP": "f1", "\x1b[11~": "f1", "\x1b[[A": "f1",
-    "\x1b[5~": "pgup", "\x1b[6~": "pgdn", "\x03": "ctrl-c",
-    "\t": "tab", "\x1b[Z": "shift-tab",
-    "\x1b[H": "home", "\x1bOH": "home", "\x1b[1~": "home", "\x1b[7~": "home",
-    "\x1b[F": "end", "\x1bOF": "end", "\x1b[4~": "end", "\x1b[8~": "end",
-}
 _EOF = object()
 _WAKE = object()
-
-
-def split_keys(text: str) -> list:
-    """Split decoded terminal input into raw key units: one char, or one whole escape sequence."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\x1b" and i + 1 < n and text[i + 1] == "[":
-            j = i + 2
-            while j < n and not "@" <= text[j] <= "~":
-                j += 1
-            out.append(text[i:j + 1])
-            i = j + 1
-        elif ch == "\x1b" and i + 2 < n and text[i + 1] == "O":
-            out.append(text[i:i + 3])
-            i += 3
-        else:
-            out.append(ch)
-            i += 1
-    return out
-
-
-def _incomplete(text: str) -> int:
-    """Index where a trailing, unfinished escape sequence starts (ESC, ESC [ ..., ESC O), else len(text)."""
-    i = text.rfind("\x1b")
-    if i < 0:
-        return len(text)
-    tail = text[i:]
-    if tail == "\x1b" or tail == "\x1bO":
-        return i
-    if tail.startswith("\x1b[") and not any("@" <= c <= "~" for c in tail[2:]):
-        return i
-    return len(text)
 
 
 def _open_url(url: str) -> None:
@@ -259,7 +217,7 @@ class Runtime:
 
     def _emit(self, text: str, final: bool) -> str:
         """Queue every complete key in text; return the unfinished escape tail (nothing when final)."""
-        cut = len(text) if final else _incomplete(text)
+        cut = len(text) if final else incomplete(text)
         for k in split_keys(text[:cut]):
             self.q.put(k)
         return text[cut:]
