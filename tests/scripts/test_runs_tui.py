@@ -1059,3 +1059,79 @@ def test_stream_picks_up_a_reopened_run_after_a_clean_end(tmp_path):
 def test_innomd_watches_the_file_without_plan_view(monkeypatch):
     monkeypatch.setitem(sys.modules, "plan_view", None)  # its import fails
     assert runs_tui.Runtime._innomd_cmd("/t/p.md") == ["innomd", "-W", "/t/p.md"]
+
+
+# -- draining queued keys --------------------------------------------------------------------------------
+
+def looped(monkeypatch, items, app=None, drain_s=60.0, **kw):
+    """A runtime whose queue already holds items; draws are counted, not painted."""
+    monkeypatch.setattr(runs_tui, "DRAIN_S", drain_s, raising=False)
+    r = rt(app=app, **kw)
+    r.draws = []
+    r._last = "painted"
+
+    def draw():
+        r._last = "painted"
+        r.draws.append(list(r.app.seen))
+    r.draw = draw
+    for i in items:
+        r.q.put(i)
+    return r
+
+
+def test_queued_keys_are_handled_in_order_before_one_redraw(monkeypatch):
+    r = looped(monkeypatch, [*"abc", runs_tui._WAKE, *"de", runs_tui._EOF])
+    assert r._loop() is None
+    assert r.draws == [list("abcde")]  # one frame, with every key in it, before the end of input
+
+
+def test_quit_in_a_burst_drops_the_keys_behind_it(monkeypatch):
+    r = looped(monkeypatch, ["a", "q", "b"], app=App(keys={"q": "quit"}))
+    assert r._loop() == "quit" and r.app.seen == ["a", "q"]
+
+
+def test_slow_keys_still_redraw_between_them(monkeypatch):
+    r = looped(monkeypatch, [*"abc", runs_tui._EOF], drain_s=0.0)
+    assert r._loop() is None
+    assert r.draws == [["a"], ["a", "b"], ["a", "b", "c"]]
+
+
+def test_a_hand_off_redraws_before_the_next_key(monkeypatch):
+    ran = []
+    r = looped(monkeypatch, ["a", "o", "b", runs_tui._EOF], app=App(keys={"o": "innomd:/x.md"}), run_cmd=ran.append)
+    r._enter_raw()
+    r._last = "painted"  # run() draws before the first key
+    assert r._loop() is None
+    assert len(ran) == 1 and r.draws == [["a", "o"], ["a", "o", "b"]]
+
+
+def test_a_pasted_line_break_in_a_burst_is_not_enter(monkeypatch):
+    r = looped(monkeypatch, ["\x1b[200~", "a", "\r", "b", "\x1b[201~", "\r", runs_tui._EOF])
+    assert r._loop() is None
+    assert r.app.seen == ["a", " ", "b", "enter"] and len(r.draws) == 1
+
+
+def test_a_dead_owner_ends_the_loop_after_the_burst(monkeypatch):
+    r = looped(monkeypatch, [*"ab"], owner_pid=4242, alive=lambda pid: False)
+    assert r._loop() == "owner" and r.app.seen == ["a", "b"]
+
+
+def test_a_long_hand_off_does_not_count_as_idle(monkeypatch):
+    t = [100.0]
+    r = looped(monkeypatch, ["o", "b", runs_tui._EOF], app=App(keys={"o": "innomd:/x.md"}), clock=lambda: t[0],
+               run_cmd=lambda argv: t.__setitem__(0, t[0] + 5000))
+    m = r.app.model
+    m.idle_left = lambda now: m.idle_s - (now - m.touched[-1])
+    r._enter_raw()
+    r._last = "painted"
+    assert r._loop() is None and r.app.seen == ["o", "b"]
+
+
+def test_a_slow_first_key_ends_the_burst(monkeypatch):
+    r = looped(monkeypatch, [*"ab", runs_tui._EOF], drain_s=0.03)
+    t = [0.0]
+    monkeypatch.setattr(runs_tui, "time", type("Time", (), {"monotonic": staticmethod(lambda: t[0])}))
+    real = r.app.key
+    r.app.key = lambda k: (t.__setitem__(0, t[0] + 0.1), real(k))[1]  # each key takes 100 ms
+    assert r._loop() is None
+    assert r.draws == [["a"], ["a", "b"]]

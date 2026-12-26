@@ -18,6 +18,7 @@ if _HERE not in sys.path:
 
 import cloud_client  # noqa: E402
 import runs_pane  # noqa: E402
+from runs_keys import KEY_NAMES, incomplete, split_keys  # noqa: E402
 
 ENTER = "\x1b[?1049h\x1b[?25l\x1b[?2004h"  # bracketed paste: a pasted line break must not be Enter
 LEAVE = "\x1b[?2004l\x1b[?25h\x1b[?1049l"
@@ -26,51 +27,9 @@ POLL_S = 10
 VERBS = ("open", "close", "auto", "prefer", "clean")
 PASTE_S = 5.0  # a paste with no end marker this old is over
 ESC_WAIT = 0.05  # a lone ESC this old is the Escape key, not the start of a split sequence
-KEY_NAMES = {
-    "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
-    "\x1b[C": "right", "\x1bOC": "right", "\x1b[D": "left", "\x1bOD": "left",
-    "\r": "enter", "\n": "newline", "\x1b": "esc", "\x7f": "backspace", "\x08": "backspace",
-    "\x1bOP": "f1", "\x1b[11~": "f1", "\x1b[[A": "f1",
-    "\x1b[5~": "pgup", "\x1b[6~": "pgdn", "\x03": "ctrl-c",
-    "\t": "tab", "\x1b[Z": "shift-tab",
-    "\x1b[H": "home", "\x1bOH": "home", "\x1b[1~": "home", "\x1b[7~": "home",
-    "\x1b[F": "end", "\x1bOF": "end", "\x1b[4~": "end", "\x1b[8~": "end",
-}
+DRAIN_S = 0.03  # keys already queued are handled together for this long, then the screen is redrawn
 _EOF = object()
 _WAKE = object()
-
-
-def split_keys(text: str) -> list:
-    """Split decoded terminal input into raw key units: one char, or one whole escape sequence."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\x1b" and i + 1 < n and text[i + 1] == "[":
-            j = i + 2
-            while j < n and not "@" <= text[j] <= "~":
-                j += 1
-            out.append(text[i:j + 1])
-            i = j + 1
-        elif ch == "\x1b" and i + 2 < n and text[i + 1] == "O":
-            out.append(text[i:i + 3])
-            i += 3
-        else:
-            out.append(ch)
-            i += 1
-    return out
-
-
-def _incomplete(text: str) -> int:
-    """Index where a trailing, unfinished escape sequence starts (ESC, ESC [ ..., ESC O), else len(text)."""
-    i = text.rfind("\x1b")
-    if i < 0:
-        return len(text)
-    tail = text[i:]
-    if tail == "\x1b" or tail == "\x1bO":
-        return i
-    if tail.startswith("\x1b[") and not any("@" <= c <= "~" for c in tail[2:]):
-        return i
-    return len(text)
 
 
 def _open_url(url: str) -> None:
@@ -219,7 +178,8 @@ class Runtime:
 
     def draw(self) -> None:
         with self.lock:
-            lines = self.app.screen()
+            whole = getattr(self.app, "frame", None)  # the screen and its cursor from one layout
+            lines, at = whole() if callable(whole) else (self.app.screen(), None)
             size = getattr(self.app, "size", None)
             rows = size()[1] if callable(size) else None
             # Erase each row before painting it: an erase after a full-width row hits the pending-wrap cell and
@@ -227,8 +187,6 @@ class Runtime:
             frame = "\x1b[H" + "\r\n".join(f"\x1b[2K{ln}" for ln in lines)
             if rows is None or len(lines) < rows:
                 frame += "\r\n\x1b[J" if lines else "\x1b[J"
-            cursor = getattr(self.app, "cursor", None)
-            at = cursor() if callable(cursor) else None
             # The real cursor sits in the input box when there is one; hidden everywhere else.
             frame += f"\x1b[{at[0]};{at[1]}H\x1b[?25h" if at else "\x1b[?25l"
             if frame != self._last and self.raw is not None:
@@ -259,7 +217,7 @@ class Runtime:
 
     def _emit(self, text: str, final: bool) -> str:
         """Queue every complete key in text; return the unfinished escape tail (nothing when final)."""
-        cut = len(text) if final else _incomplete(text)
+        cut = len(text) if final else incomplete(text)
         for k in split_keys(text[:cut]):
             self.q.put(k)
         return text[cut:]
@@ -431,26 +389,43 @@ class Runtime:
             if old is not None:
                 signal.signal(sig, old)
 
+    def _burst(self):
+        """The next queued item, then those already waiting behind it, for at most DRAIN_S: a redraw per key would
+        fall behind key repeat and keep the view moving after the user stops."""
+        try:
+            item = self.q.get(timeout=self.interval)
+            until = time.monotonic() + DRAIN_S  # before the first key is handled: a slow one ends the burst
+            yield item
+            while time.monotonic() < until:
+                yield self.q.get_nowait()
+        except queue.Empty:
+            return
+
     def _loop(self):
         """Keys and ticks until the pane should end; -> "owner" / "idle" / "quit", or None for EOF."""
         while True:
-            try:
-                item = self.q.get(timeout=self.interval)
-            except queue.Empty:
-                item = _WAKE
-            now = self.clock()
-            if item is _EOF:
-                return None
-            if item is not _WAKE:
-                out = self._handle_key(item, now)
-                if out == "close":
+            eof = keys = False
+            now = None
+            for item in self._burst():
+                now = self.clock()  # taken before the key: time spent in a hand-off is not idle time
+                if item is _EOF:
+                    eof = True
+                    break
+                if item is _WAKE:
+                    continue
+                keys = True
+                if self._handle_key(item, now) == "close":
                     return "quit"
-                if out == "quit":
-                    return None
-            reason = self.tick(now)
+                if self._last is None:  # the terminal was handed to a child and came back blank: repaint it first
+                    break
+            if eof and not keys:
+                return None
+            reason = self.tick(self.clock() if now is None else now)
             if reason is not None:
                 return reason
             self.draw()
+            if eof:
+                return None
 
     def run(self) -> int:
         saved = {}

@@ -62,6 +62,7 @@ class App(NewRunMixin, BoxMixin):
         self.detail, self.reader, self.editor = None, None, line_editor.LineEditor()
         self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
         self.picker = self._dismissed = None  # the open question picker; the questions esc set aside for this wait
+        self._built = (None, 0, 0, None)  # the last (feed items, dropped, cols, wrapped feed): see _feed
         self._feed_base = 0  # absolute feed line count when following stopped: lines from it on are new
         self._ask = self._doc_name = ""
         self.docs, self._sel, self._plan_run = [], 0, {}
@@ -338,8 +339,14 @@ class App(NewRunMixin, BoxMixin):
         return top
 
     def _feed(self, cols):
-        """(rows, starts, dropped) for the detail feed at cols (feed_scroll.build)."""
-        return feed_scroll.build(*self.detail.feed(self.color), cols)
+        """(rows, starts, dropped) for the detail feed at cols (feed_scroll.build), kept while the items are the same
+        list (Detail.feed returns a new one after any change) at the same width."""
+        dropped, items = self.detail.feed(self.color)
+        was, was_dropped, was_cols, built = self._built
+        if was is not items or (was_dropped, was_cols) != (dropped, cols):
+            built = feed_scroll.build(dropped, items, cols)
+            self._built = (items, dropped, cols, built)
+        return built
 
     def _scroll_feed(self, delta):
         feed = self._feed(self.size()[0])
@@ -494,6 +501,13 @@ class App(NewRunMixin, BoxMixin):
             o["toast"] = text
         return o
 
+    def frame(self) -> tuple:
+        """(screen(), cursor()) from one layout: what the runtime paints."""
+        if self.view != "detail":
+            return self.screen(), self.cursor()
+        cols, rows = self.size()
+        return self._detail_screen(cols, rows, self._opts(self.clock()))
+
     def screen(self) -> list:
         now = self.clock()
         cols, rows = self.size()
@@ -555,11 +569,11 @@ class App(NewRunMixin, BoxMixin):
         border, tone = ("2", "") if mode == "ended" else ("1;36", "1;33" if mode in ("answer", "approve") else "")
         if self._confirm:
             rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
-        elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint; cursor() hides the cursor
+        elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint, no cursor
             r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
             rows, cur = [(t, "") for t in r], (cr, cc)
         else:
-            rows, cur = [(hold, "2")], (0, 0)
+            rows, cur = [(hold, "2")], (None if mode == "ended" else (0, 0))
         text, until = self._flash
         if not (text and now < until):
             text, until = self._toast
@@ -576,10 +590,7 @@ class App(NewRunMixin, BoxMixin):
         """Where the real cursor sits (1-based row, col), or None to hide it."""
         if self.view == "new":
             return self._new_cursor()
-        if self.view != "detail" or self._confirm or self.detail is None or self.detail.mode() == "ended":
-            return None
-        cols, rows = self.size()
-        return self._detail_screen(cols, rows, self._opts(self.clock()))[1]
+        return self.frame()[1] if self.view == "detail" and self.detail is not None else None
 
     @staticmethod
     def _toast_line(toast, pairs, o):
