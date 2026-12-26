@@ -1,4 +1,4 @@
-"""Status line for plugin factories: wraps the user's status line and adds one segment per logged-in factory.
+"""Status line for plugin factories: wraps the user's status line and adds `ATTACHED <run>` while attached.
 
 With only superlite-cloud logged in this is cloud_status byte for byte. Plugin runs get their own
 attach/watch entries (marker .superlite-factory-entry); cloud entries are never touched.
@@ -71,29 +71,20 @@ def _label(name: str, many: bool) -> str:
     return f"{name}({_kind(name)})" if many and _kind(name) else name
 
 
-def _cloud_part(attached_cloud: bool):
-    """(segment, status dict or None) for superlite-cloud, exactly as cloud_status computes it."""
-    client = cloud_status._make_client()
-    if client is None:
-        return "", None
-    st = client.status()
-    name = cloud_status._attached_name(client) if attached_cloud else None
-    return cloud_status.segment(st, name), st
+def _cloud_part(attached_cloud: bool) -> str:
+    """The segment for superlite-cloud, exactly as cloud_status computes it."""
+    client = cloud_status._make_client() if attached_cloud else None
+    return cloud_status.segment(cloud_status._attached_name(client)) if client is not None else ""
 
 
-def _plugin_part(name: str, attached: bool, many: bool) -> tuple[str, dict]:
-    """(segment, status) for one plugin factory. Detaches when the attached run ended or is gone."""
-    p = _provider(name)
-    st = p.status()
-    runs = [r for r in st.get("runs") or [] if isinstance(r, dict)]
-    new = next((f"new: {n.get('text', '')}" for n in st.get("notices") or [] if not n.get("seen")), "")
-    label = _label(name, many)
+def _plugin_part(name: str, attached: bool, many: bool) -> str:
+    """The segment for one plugin factory. Detaches when the attached run ended or is gone."""
     ref = None
     if attached:
         cur = _attach_state()
         ref = cur.get("run")
         try:
-            t = p.task(cur.get("id") or ref)
+            t = _provider(name).task(cur.get("id") or ref)
             if t.get("status") in ENDED:
                 _clear_attach()
                 ref = None
@@ -102,39 +93,28 @@ def _plugin_part(name: str, attached: bool, many: bool) -> tuple[str, dict]:
                 _clear_attach()
                 ref = None
     if ref:
-        return " · ".join(x for x in (f"ATTACHED {label} {ref}" if many else f"ATTACHED {ref}", new) if x), st
-    if new:
-        return (f"{label} {new}" if many else new), st
-    for r in runs:
-        if r.get("status") == "running":
-            return (f"{label} {r.get('name')} running" if many else f"{r.get('name')} running"), st
-    if runs:
-        text = f"{runs[0].get('name')} {runs[0].get('status', '')}".strip()
-        return (f"{label} {text}" if many else text), st
-    return "", st
+        return f"ATTACHED {_label(name, many)} {ref}" if many else f"ATTACHED {ref}"
+    return ""
 
 
-def _compute() -> tuple[str, dict, dict | None]:
-    """(segment, {factory: status}, cloud status)."""
+def _compute() -> tuple[str, dict]:
+    """(segment, {plugin factory: status}). A status that cannot be read never hides the segment."""
     plugins, total = _plugin_names()
     att = _attached_factory()
-    cloud_st = None
     if not plugins:
-        seg, cloud_st = _cloud_part(att == CLOUD)
-        return seg, {}, cloud_st
+        return _cloud_part(att == CLOUD), {}
     parts, statuses = [], {}
     try:
-        seg, cloud_st = _cloud_part(att == CLOUD)
-        parts.append(seg)
+        parts.append(_cloud_part(att == CLOUD))
     except CORE_ERRORS:
         pass
     for n in plugins:
         try:
-            seg, statuses[n] = _plugin_part(n, att == n, total > 1)
-            parts.append(seg)
+            parts.append(_plugin_part(n, att == n, total > 1))
+            statuses[n] = _provider(n).status()
         except PLUGIN_ERRORS:
             continue  # a broken plugin never breaks another factory
-    return " · ".join(x for x in parts if x), statuses, cloud_st
+    return " · ".join(x for x in parts if x), statuses
 
 
 def segment() -> str:
@@ -198,12 +178,12 @@ def sync_entries(skills_dir: str) -> list[str]:
     return _write_entries(statuses, Path(skills_dir))
 
 
-def _sync_cloud(cloud_st: dict) -> None:
+def _sync_cloud() -> None:
     try:
         client = cloud_status._make_client()
         if client is not None:
-            cloud_status._maybe_sync(client, status=cloud_st)
-    except CORE_ERRORS:
+            cloud_status._maybe_sync(client)
+    except CORE_ERRORS:  # a failed sync never costs the line or the plugin entries
         pass
 
 
@@ -226,9 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     seg = ""
     cloud_status._set_session(stdin_text)
     try:
-        seg, statuses, cloud_st = _compute()
-        if cloud_st is not None:
-            _sync_cloud(cloud_st)
+        seg, statuses = _compute()
+        _sync_cloud()
         _sync_plugin_entries(statuses)
     except Exception:
         seg = ""

@@ -54,6 +54,8 @@ class Detail:
         self._boundary: int | None = None  # newest event id before the task snapshot: later ids are live
         self._ids: set[int] = set()  # event ids on the feed, so the two streams never show one twice
         self._applied = 0  # newest live event id applied: an id at or below it is a copy or arrived late
+        self._rev = 0  # bumped under _lock by every change to _events: feed() and agents() cache on it
+        self._feed_cache = self._agents_cache = (None, None)  # (key, value), swapped whole: two threads draw
         self.dropped = 0  # events evicted from the front (one feed item each), so a scrolled view keeps its place
         self.verbose = False  # one line per tool call instead of one summary line per run of them
         self._failed_task = None  # the task row of a run that was already failed when opened
@@ -166,7 +168,8 @@ class Detail:
                 self._ids.add(eid)
             if e.get("at") is None:
                 e = {**e, "_seen": time.time()}  # the live stream carries no time: the turn rule shows when it came
-            self._events.append(self._echoes.mark(e))
+            self._events.append(reply_echo.restore(self._events, self._echoes.mark(e)))
+            self._rev += 1
             if len(self._events) > MAX_EVENTS:
                 for old in self._events[:-MAX_EVENTS]:
                     self._ids.discard(old.get("id"))
@@ -263,6 +266,7 @@ class Detail:
     def _note(self, text: str) -> None:
         with self._lock:
             self._events.append({"kind": "_note", "data": {"text": text}})
+            self._rev += 1
 
     def ended(self) -> bool:
         return self.run.get("status") in cloud_watch.TERMINAL
@@ -273,16 +277,29 @@ class Detail:
             return list(self._events)
 
     def feed(self, color: bool = False) -> tuple:
-        """(dropped, items): one feed item per event (feed_layout) and how many were evicted before the first."""
+        """(dropped, items): one feed item per event (feed_layout) and how many were evicted before the first.
+        The same list comes back until an event, color or verbose changes, so callers must not edit it."""
         with self._lock:
+            key = (self._rev, color, self.verbose)
+            was, value = self._feed_cache
+            if was == key:
+                return value
             evs, dropped = list(self._events), self.dropped
-        return dropped, feed_layout.layout(evs, color, self.verbose)
+        value = dropped, feed_layout.layout(evs, color, key[2])
+        self._feed_cache = (key, value)
+        return value
 
     def agents(self) -> list:
         """The run's subagents and background tasks (agents_strip.agents); none still running once the run ended."""
         with self._lock:
+            key = (self._rev, self.ended())
+            was, value = self._agents_cache
+            if was == key:
+                return value
             evs = list(self._events)
-        return agents_strip.agents(evs, self.ended())
+        value = agents_strip.agents(evs, key[1])
+        self._agents_cache = (key, value)
+        return value
 
     def feed_lines(self, color: bool = False) -> list:
         return self.feed(color)[1]

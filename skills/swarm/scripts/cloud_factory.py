@@ -49,7 +49,8 @@ class CloudFactory(cloud_client.Client):
         return f"<CloudFactory {self.url}>"
 
     def send(self, prompt: str, title: str | None = None, repo: str | None = None, base: str | None = None,
-             superlite: bool = False, orchestrator: str = "ai") -> dict:
+             superlite: bool = False, orchestrator: str = "ai", notice=None) -> dict:
+        """POST the run. `notice(text)` takes a warning instead of stderr (the runs TUI owns the screen)."""
         import os
         repo = repo or origin_repo(os.getcwd())
         if not repo:
@@ -67,7 +68,8 @@ class CloudFactory(cloud_client.Client):
         r = self._call("POST", "/api/tasks", body, expect=(200, 201, 202)) or {}
         r = r if isinstance(r, dict) else {}
         if orchestrator == "human" and "orchestrator" not in r:  # an old server ignores the field
-            print("server does not support human orchestration; run is AI", file=sys.stderr)
+            msg = "server does not support human orchestration; run is AI"
+            notice(msg) if notice else print(msg, file=sys.stderr)
         return {"id": r.get("id"), "name": r.get("name"), "status": r.get("status") or "queued",
                 "owner": r.get("owner"), "agent": r.get("agent") or "claude", "title": r.get("title") or title or "",
                 "url": r.get("url"), "created": r.get("created")}

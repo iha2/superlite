@@ -101,7 +101,7 @@ A read-only view, offered when you approve the plan (reply `approve map`), or op
 
 `superlite-cli runs_tui` (or `/superlite:runs-tui`) opens a side pane in herdr or tmux that lists every run you can see on your factory, live: a symbol and a word per status (`⠋ running`, `? answer?`, `▤ approve?`, `✔ done`, `✘ failed`), a step bar, and the age of the last change. It opens by itself after `/superlite:send` and `/superlite:attach`, never at session start.
 
-- Keys: `↑↓` move, `⏎` open a run (feed, plus a box to nudge, answer or `/approve`; `/cancel` asks `y/N` first), `p` plan, `t` time window, `l` live only, `w` needs-you, `s` status, `c` symbols only, `?` help, `q` quit. In a run, `Esc` goes back and `[` `]` switch runs.
+- Keys: `↑↓` move, `n` start a new run (a form: repo from this folder's origin, what you want done, who approves the plan; `⏎` sends, `Ctrl-J` adds a line, `Esc` goes back; runs start with superlite like `/superlite:send --superlite`), `⏎` open a run (feed, plus a box to nudge, answer or `/approve`; `/cancel` asks `y/N` first), `p` plan, `t` time window, `l` live only, `w` needs-you, `s` status, `c` symbols only, `?` help, `q` quit. In a run, `Esc` goes back and `[` `]` switch runs.
 - It closes on: `q`; `superlite-cli runs_tui close`; the session ending; the owning session dying; 20 idle minutes with no live run; `auto off`.
 - Auto off: `superlite-cli runs_tui auto off` (this project), `prefer off` (every project) or `SUPERLITE_NO_RUNS_PANE=1` (one shell).
 - Plans open in [innomd](https://pypi.org/project/innomd/) when installed (`uv tool install innomd==0.5.1`), else in a built-in viewer.

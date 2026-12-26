@@ -101,7 +101,7 @@ def _cloud_main(argv: list[str]) -> int:
 
 
 def _wrapper(on: bool) -> None:
-    """Install (or restore) the status-line wrapper that shows factory runs; a broken settings.json is not fatal."""
+    """Install (or restore) the status-line wrapper that shows `ATTACHED <run>` and syncs the run entries; a broken settings.json is not fatal."""
     import cloud_status
     settings = _reg()._claude_home() / "settings.json"
     try:

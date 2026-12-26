@@ -51,7 +51,7 @@ class Client:
             err = CloudError(f"{ref}: {msg}" if ref else msg)
             err.status = e.code
             raise err from None
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
             raise CloudError(f"cloud unreachable: {self.url}") from None
         if status not in expect:
             raise CloudError(self._scrub(f"{ref}: " if ref else "") + f"unexpected status {status}")

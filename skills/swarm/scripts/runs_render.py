@@ -1,4 +1,5 @@
 """Pure list renderer for the runs TUI: status labels and list_screen lines."""
+import functools
 import re
 import unicodedata
 
@@ -70,8 +71,9 @@ def _walk(s, n, cw):
     return "".join(out), w, False
 
 
+@functools.lru_cache(maxsize=2048)
 def clip(s, n):
-    """Cut to n terminal cells, ignoring escapes and closing any open style."""
+    """Cut to n terminal cells, ignoring escapes and closing any open style. Cached: a redraw repeats most rows."""
     return _walk(s, max(n, 0), _tw)[0]
 
 
@@ -357,10 +359,10 @@ def _filter_bar(model, cols, opts):
 
 
 def _footer(cols, opts):
-    items = ["↑↓/j k move", "⏎/→ open", "p plan", "o preview", "t time", "s status", "l live", "w needs-you", "c compact",
+    items = ["↑↓/j k move", "⏎/→ open", "n new", "p plan", "o preview", "t time", "s status", "l live", "w needs-you", "c compact",
              "r refresh", "? help", "q quit"]
     drop = ["o preview", "r refresh", "c compact", "w needs-you", "l live", "s status", "t time", "p plan", "⏎/→ open", "↑↓/j k move",
-            "q quit"]
+            "n new", "q quit"]
     while True:
         f = _ascii("  ".join(items)) if opts.get("ascii") else "  ".join(items)
         if width(f) <= cols or not drop:
