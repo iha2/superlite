@@ -23,12 +23,15 @@ class BoxMixin:
         if k == "esc":
             self.typing = False
         elif k == "enter":
-            line, self.editor, self.typing = self.editor.buf, line_editor.LineEditor(), False
+            was, self.editor, self.typing = self.editor, line_editor.LineEditor(), False
+            line = was.buf
             if not line.strip():
                 return
             qs = self._open_questions()
             said = self._submit(line)
-            if qs and not self._confirm and not said.startswith(("✗", "⚿")):
+            if said.startswith(("✗", "⚿")):
+                self.editor = was  # not sent: the text stays as a draft
+            elif qs and not self._confirm:
                 self._dismissed = qs  # answered by hand: no picker for what is left of this wait
         elif k in EDIT_KEYS:
             self.editor.feed(EDIT_KEYS[k])
@@ -36,14 +39,30 @@ class BoxMixin:
             self.editor.feed(k.encode())
 
     def paste(self):
-        """A paste starts: in the run view its text belongs in the box, never to the shortcuts."""
-        if self.view == "detail" and not self._confirm:
+        """A paste starts: in the run view its text belongs in the box, never to the shortcuts or to the cancel
+        question (which it closes, keeping the run). False: nothing takes text here, so drop it."""
+        if self.view == "detail":
+            if self.detail.mode() == "ended":
+                return False
+            if self._confirm:
+                self._confirm, self._ask = False, ""
+                self._set_flash(self.detail.confirm("n"))
             self._sync_picker()
             pk = self.picker
             self.typing = self.typing or pk is None
             if pk is not None and pk.stage == "pick":  # choosing an option: the text is this question's Other answer
                 pk.cur = len(pk.q["options"])
                 pk.key("enter")
+        return True
+
+    def _drop_picker(self):
+        """Close the picker because its questions are gone. Someone typing in it goes on in the box, text kept."""
+        pk, self.picker = self.picker, None
+        if pk is None or pk.stage == "pick":
+            return
+        text = " ".join(t for t in (self.editor.buf, (pk.editor if pk.stage == "other" else pk.note).buf) if t)
+        self.editor, self.typing = line_editor.LineEditor(), True
+        self.editor.feed(text.encode())
 
     def _feed_rule(self, cols, feed, o):
         """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""

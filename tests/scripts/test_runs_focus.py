@@ -1,8 +1,10 @@
 """The run view's input box has a focus: typing keys and shortcut keys never mix."""
+import io
+
 import pytest
 
 from test_runs_app import box, clock, fake, integrated, open_run, make, opened, text  # noqa: F401
-from test_runs_tui import vt_screen  # noqa: F401
+import runs_tui  # noqa: E402
 
 FOOT = "╰─ ⏎ send · /approve · /cancel · esc leave ─"
 
@@ -202,3 +204,83 @@ def test_a_pasted_tab_is_a_space_and_never_moves(tmp_path):
     h.key(b"\x1b")
     h.key(b"\x1b")
     h.quit()
+
+
+def paste(a, s):
+    """A bracketed paste through the runtime's key handling."""
+    rt = runs_tui.Runtime(a, a.p, out=io.StringIO(), raw_factory=lambda: None, root=a.root)
+    for k in ("\x1b[200~", *s, "\x1b[201~"):
+        assert rt._handle_key(k, 0.0) is None
+
+
+def test_a_paste_over_the_cancel_question_keeps_the_run_and_is_text(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.key("i")
+    typed(a, "/cancel")
+    a.key("enter")
+    was = a.verbose
+    paste(a, "yes [vp")
+    assert not any(c[0] == "cancel" for c in fake.calls) and not a.detail._confirming
+    assert a.view == "detail" and a.verbose is was
+    assert a.typing and a.editor.buf == "yes [vp"
+
+
+@pytest.mark.parametrize("draft, after", [("", "use vp]"), ("old", "old use vp]")])
+def test_a_wait_that_ends_while_typing_in_the_picker_moves_the_text_to_the_box(fake, tmp_path, clock, draft, after):
+    a = asked(fake, tmp_path, clock)
+    a.editor.feed(draft.encode())
+    a.screen()
+    for k in ("down", "down", "enter", *"use "):  # the Other answer
+        a.key(k)
+    a.detail.state.open_questions = lambda: []
+    a.detail.mode = lambda: "nudge"
+    was = a.verbose
+    typed(a, "vp]")
+    assert a.view == "detail" and a.verbose is was and a.picker is None
+    assert a.typing and a.editor.buf == after
+
+
+def test_new_questions_while_typing_a_note_do_not_take_the_keys(fake, tmp_path, clock):
+    a = asked(fake, tmp_path, clock)
+    a.screen()
+    a.key("enter")
+    assert a.picker.stage == "submit"
+    typed(a, "no")
+    a.detail.state.open_questions = lambda: [{**QS[0], "question": "Another?"}]
+    typed(a, "te")
+    assert a.picker is None and a.typing and a.editor.buf == "note"
+
+
+def test_a_paste_into_a_cancelled_run_does_nothing(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.detail.run["status"] = "cancelled"
+    was = a.verbose
+    paste(a, "o[vp?")
+    assert a.view == "detail" and a.verbose is was and not a.typing and a.editor.buf == ""
+    a.key("v")  # keys work again after it
+    assert a.verbose is not was
+
+
+def test_a_run_cancelled_while_typing_offers_no_send(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.key("i")
+    a.detail.run["status"] = "cancelled"
+    assert a.screen()[-1].startswith("esc leave box")
+
+
+@pytest.mark.parametrize("why", ["✗ server down", "⚿ login expired"])
+def test_a_failed_send_keeps_the_text_as_a_draft(fake, tmp_path, clock, why):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.key("i")
+    typed(a, "use v2")
+    a.detail._send = lambda line: (None, why)
+    a.key("enter")
+    assert a.editor.buf == "use v2" and not a.typing and why in text(a)
+
+
+def test_a_pasted_tab_in_the_picker_stays_in_its_answer(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    a.detail.state.open_questions = lambda: [QS[0], {**QS[0], "header": "Charts"}]
+    a.screen()
+    paste(a, "a\tp")
+    assert a.view == "detail" and a.picker.i == 0 and a.picker.editor.buf == "a p"

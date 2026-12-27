@@ -322,9 +322,11 @@ class App(NewRunMixin, BoxMixin):
     def _sync_picker(self):
         """Open the picker for a question wait with structured questions; close it when that wait ends."""
         qs = self._open_questions() if not self._confirm and not self.typing else []
-        if not qs or qs == self._dismissed:
+        if self.picker is not None and self.picker.qs != qs:
+            self._drop_picker()
+        if not qs or qs == self._dismissed or self.typing:
             self.picker = None
-        elif self.picker is None or self.picker.qs != qs:
+        elif self.picker is None:
             self.picker = question_picker.Picker(qs)
 
     def _feed_rows(self, cols=None, rows=None, box=None):
@@ -563,8 +565,8 @@ class App(NewRunMixin, BoxMixin):
         hints = TYPING_HINTS if self.typing else DETAIL_HINTS
         if self.picker is not None:
             hints = self.picker.hints()
-        elif d.mode() == "ended" and not self.typing:
-            hints = [h for h in DETAIL_HINTS if h[0] != "i"]
+        elif d.mode() == "ended":
+            hints = [h for h in hints if h not in (("i", "type"), ("⏎", "send"))]
         out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
