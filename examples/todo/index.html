@@ -1,10 +1,12 @@
 <!doctype html>
 <meta charset="utf-8"><title>Todo</title>
-<style>body{font:16px sans-serif;max-width:400px;margin:2em auto}li{cursor:pointer}li.d{text-decoration:line-through;color:#888}</style>
+<style>body{font:16px sans-serif;max-width:400px;margin:2em auto}li{cursor:pointer}li.d{text-decoration:line-through;color:#888}@media(prefers-color-scheme:dark){body{background:#121212;color:#eee}input,button{background:#222;color:#eee;border:1px solid #555}li.d{color:#777}}</style>
 <h1>Todo</h1>
 <form id=f><input id=i placeholder="Add a task" autofocus> <button>Add</button></form>
 <ul id=l></ul>
+<p id=c>0 left</p>
 <script>
 const l=document.getElementById('l');
-f.onsubmit=e=>{e.preventDefault();if(!i.value.trim())return;const li=document.createElement('li');li.textContent=i.value;li.onclick=()=>li.classList.toggle('d');li.oncontextmenu=e=>{e.preventDefault();li.remove()};l.append(li);i.value=''};
+f.onsubmit=e=>{e.preventDefault();if(!i.value.trim())return;const li=document.createElement('li');li.textContent=i.value;li.onclick=()=>{li.classList.toggle('d');u()};li.oncontextmenu=e=>{e.preventDefault();li.remove();u()};l.append(li);i.value='';u()};
+function u(){c.textContent=l.querySelectorAll('li:not(.d)').length+' left'}
 </script>
