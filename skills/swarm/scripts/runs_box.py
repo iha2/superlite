@@ -56,13 +56,14 @@ class BoxMixin:
         return True
 
     def _drop_picker(self):
-        """Close the picker because its questions are gone. Someone typing in it goes on in the box, text kept."""
+        """Close the picker because its questions are gone: what was typed in it goes to the box, and so does
+        someone still typing."""
         pk, self.picker = self.picker, None
-        if pk is None or pk.stage == "pick":
-            return
-        text = " ".join(t for t in (self.editor.buf, (pk.editor if pk.stage == "other" else pk.note).buf) if t)
-        self.editor, self.typing = line_editor.LineEditor(), True
-        self.editor.feed(text.encode())
+        now = pk.stage == "other"
+        done = [t for i, t in enumerate(pk.other) if not (now and i == pk.i)]
+        parts = [self.editor.buf, *done, pk.note.buf, pk.editor.buf if now else ""]
+        self.editor, self.typing = line_editor.LineEditor(), pk.stage != "pick"
+        self.editor.feed(" ".join(t for t in parts if t).encode())
 
     def _feed_rule(self, cols, feed, o):
         """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""

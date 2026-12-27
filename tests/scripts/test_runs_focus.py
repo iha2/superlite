@@ -284,3 +284,33 @@ def test_a_pasted_tab_in_the_picker_stays_in_its_answer(fake, tmp_path, clock):
     a.screen()
     paste(a, "a\tp")
     assert a.view == "detail" and a.picker.i == 0 and a.picker.editor.buf == "a p"
+
+
+@pytest.mark.parametrize("keys, left", [
+    (["enter"], "old draft"),  # on the Submit tab: that Enter was for the answers
+    (["down", "down", "enter", *"half"], "old draft half"),  # in an Other answer
+])
+@pytest.mark.parametrize("then", [[], [{**QS[0], "question": "Another?"}]])
+def test_enter_as_the_picker_closes_sends_nothing(fake, tmp_path, clock, keys, left, then):
+    a = asked(fake, tmp_path, clock)
+    a.editor.feed(b"old draft")
+    a.screen()
+    for k in keys:
+        a.key(k)
+    n = len(fake.calls)
+    a.detail.state.open_questions = lambda: then
+    a.key("enter")
+    assert not [c for c in fake.calls[n:] if c[0] in ("nudge", "respond")]
+    assert a.typing and a.editor.buf == left
+
+
+def test_finished_other_answers_are_kept_when_the_wait_ends(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "migrate-db-index")
+    a.detail.state.open_questions = lambda: [QS[0], {**QS[0], "header": "Charts"}]
+    a.screen()
+    for k in ("down", "down", "enter", *"mine", "enter"):
+        a.key(k)
+    assert a.picker.i == 1 and a.picker.stage == "pick"
+    a.detail.state.open_questions = lambda: []
+    a.screen()
+    assert a.editor.buf == "mine" and not a.typing  # choosing, not typing: a draft without the focus

@@ -6,7 +6,7 @@ key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd
 (runtime runs plan_view.install_cmd()), or None.
 Views: welcome, list, new, detail, help, plan_pick, plan_read, install.
 List: up/down/j/k move, enter open, n new run (runs_new form), p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
-? or f1 help, q quit. Detail: i, tab, enter or a paste puts the focus in the input box (typing); there every printable
+? or f1 help, q quit. Detail: i, tab, enter or a paste (dropped in a cancelled run) puts the focus in the input box (typing); there every printable
 key is text, enter submits and leaves, esc leaves and keeps the draft. Outside it: esc back, [ ] prev/next run, p plan,
 ? help, v tool view, o preview. Either way f1 is help, up/down/pgup/pgdn scroll the feed, home top,
 end back to following the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
@@ -259,8 +259,11 @@ class App(NewRunMixin, BoxMixin):
             self._ask = ""
             self._set_flash(d.confirm(k))
             return
+        was = self.picker
         self._sync_picker()
         pk = self.picker
+        if k == "enter" and was is not None and pk is not was:
+            return  # meant for the questions that just went away, never for what is there now
         if pk is not None and k not in SCROLL_KEYS and k != "f1" and not (
                 pk.stage == "pick" and k in ("[", "]", "?", "p")):
             res = pk.key(k)
