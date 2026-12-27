@@ -193,3 +193,12 @@ def test_a_paste_while_choosing_an_option_is_the_other_answer(fake, tmp_path, cl
     typed(a, "[p?] mine")
     assert a.view == "detail" and a.detail.ref == ref
     assert a.picker.stage == "other" and a.picker.editor.buf == "[p?] mine"
+
+
+def test_a_pasted_tab_is_a_space_and_never_moves(tmp_path):
+    h = integrated(tmp_path, 100)
+    h.key(b"\x1b[200~a\tp\x1b[201~")
+    assert h.app.typing and h.app.view == "detail" and h.app.editor.buf == "a p"
+    h.key(b"\x1b")
+    h.key(b"\x1b")
+    h.quit()

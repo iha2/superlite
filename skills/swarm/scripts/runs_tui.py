@@ -237,10 +237,13 @@ class Runtime:
             self._pasting = None  # an unterminated paste that went quiet: Enter is Enter again
         elif self._pasting is not None:
             self._pasting = now  # activity keeps a long paste open: only an idle one expires
-        if self._pasting is not None and key in ("\r", "\n"):  # a pasted line break is never Enter
+        if self._pasting is not None and key in ("\r", "\n", "\t"):  # pasted: never Enter or a move
             with self.lock:
                 in_form = getattr(self.app, "view", "") == "new"
-            key = "\n" if in_form else " "
+            if not in_form:
+                key = " "
+            elif key != "\t":
+                key = "\n"
         key = KEY_NAMES.get(key, key)
         if key == "ctrl-c":
             return "close"
