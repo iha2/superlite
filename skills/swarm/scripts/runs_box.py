@@ -28,8 +28,9 @@ class BoxMixin:
             if not line.strip():
                 return
             qs = self._open_questions()
+            over = self.detail.mode() == "ended"
             said = self._submit(line)
-            if said.startswith(("✗", "⚿")):
+            if over or said.startswith(("✗", "⚿")):
                 self.editor = was  # not sent: the text stays as a draft
             elif qs and not self._confirm:
                 self._dismissed = qs  # answered by hand: no picker for what is left of this wait
@@ -63,6 +64,7 @@ class BoxMixin:
         done = [t for i, t in enumerate(pk.other) if not (now and i == pk.i)]
         parts = [self.editor.buf, *done, pk.note.buf, pk.editor.buf if now else ""]
         self.editor, self.typing = line_editor.LineEditor(), pk.stage != "pick"
+        self._moved = self.typing
         self.editor.feed(" ".join(t for t in parts if t).encode())
 
     def _feed_rule(self, cols, feed, o):
@@ -107,9 +109,9 @@ class BoxMixin:
             title += " · typing"
         if self._confirm:
             rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
-        elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint, no cursor
+        elif self.editor.buf:  # ended (cancelled) shows what was typed, or its hint, and no cursor
             r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
-            rows, cur = [(t, "") for t in r], ((cr, cc) if self.typing else None)
+            rows, cur = [(t, "") for t in r], ((cr, cc) if live else None)
         else:
             rows, cur = [(hold if self.typing else idle, "2")], ((0, 0) if live else None)
         text, until = self._flash

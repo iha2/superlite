@@ -314,3 +314,41 @@ def test_finished_other_answers_are_kept_when_the_wait_ends(fake, tmp_path, cloc
     a.detail.state.open_questions = lambda: []
     a.screen()
     assert a.editor.buf == "mine" and not a.typing  # choosing, not typing: a draft without the focus
+
+
+def test_enter_after_a_redraw_closed_the_picker_asks_again(fake, tmp_path, clock):
+    a = asked(fake, tmp_path, clock)
+    a.screen()
+    for k in ("down", "down", "enter", *"half"):
+        a.key(k)
+    a.detail.state.open_questions = lambda: []
+    a.detail.mode = lambda: "nudge"
+    a.screen()  # the picker goes with this redraw, just before the key
+    n = len(fake.calls)
+    a.key("enter")
+    assert len(fake.calls) == n and a.typing and a.editor.buf == "half"
+    assert "questions closed" in text(a)
+    a.key("enter")  # now it is meant
+    assert [c[2] for c in fake.calls[n:] if c[0] in ("nudge", "respond")] == ["half"]
+
+
+def test_a_key_after_the_picker_closed_makes_enter_send(fake, tmp_path, clock):
+    a = asked(fake, tmp_path, clock)
+    a.screen()
+    for k in ("down", "down", "enter", *"half"):
+        a.key(k)
+    a.detail.state.open_questions = lambda: []
+    a.screen()
+    typed(a, "!")
+    a.key("enter")
+    assert not a.typing and a.editor.buf == ""
+
+
+def test_text_typed_when_the_run_is_cancelled_stays_visible(fake, tmp_path, clock):
+    a = opened(fake, tmp_path, clock, "swarm-lint")
+    a.key("i")
+    typed(a, "use v2")
+    a.detail.run["status"] = "cancelled"
+    assert "use v2" in box(a.screen())[0][1] and a.cursor() is None
+    a.key("enter")
+    assert a.editor.buf == "use v2" and not a.typing and "run ended" in text(a)

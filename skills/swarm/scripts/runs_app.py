@@ -63,6 +63,7 @@ class App(NewRunMixin, BoxMixin):
         self._plan_from = self._back = "list"
         self.detail, self.reader, self.editor = None, None, line_editor.LineEditor()
         self.typing = False  # the detail's input box has the focus: printable keys are text, not shortcuts
+        self._moved = False  # the picker closed under someone typing, and no key came since
         self._drafts = {}  # run ref -> the editor left with unsent text
         self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
         self.picker = self._dismissed = None  # the open question picker; the questions esc set aside for this wait
@@ -262,7 +263,9 @@ class App(NewRunMixin, BoxMixin):
         was = self.picker
         self._sync_picker()
         pk = self.picker
-        if k == "enter" and was is not None and pk is not was:
+        moved, self._moved = self._moved, False
+        if k == "enter" and (moved or (was is not None and pk is not was)):
+            self._set_flash("the questions closed · ⏎ again to go on")
             return  # meant for the questions that just went away, never for what is there now
         if pk is not None and k not in SCROLL_KEYS and k != "f1" and not (
                 pk.stage == "pick" and k in ("[", "]", "?", "p")):
