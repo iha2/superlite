@@ -116,6 +116,7 @@ class Runtime:
         self._last = None
         self._last_tick = float("-inf")
         self._pasting = None  # the time the open paste began, else None
+        self._drop_paste = False  # the open paste has nowhere to go: its keys are ignored
         if hasattr(app, "wake"):
             app.wake = lambda: self.q.put(_WAKE)  # a finished send repaints at once
 
@@ -228,15 +229,24 @@ class Runtime:
             self.app.model.touch(now)
         if key in ("\x1b[200~", "\x1b[201~"):
             self._pasting = now if key == "\x1b[200~" else None
+            start = getattr(self.app, "paste", None)
+            if self._pasting is not None and start is not None:
+                with self.lock:
+                    self._drop_paste = start() is False
             return None
         if self._pasting is not None and (key == "\x1b" or now - self._pasting > PASTE_S):
             self._pasting = None  # an unterminated paste that went quiet: Enter is Enter again
         elif self._pasting is not None:
             self._pasting = now  # activity keeps a long paste open: only an idle one expires
-        if self._pasting is not None and key in ("\r", "\n"):  # a pasted line break is never Enter
+        if self._pasting is not None and self._drop_paste and key != "\x03":
+            return None
+        if self._pasting is not None and key in ("\r", "\n", "\t"):  # pasted: never Enter or a move
             with self.lock:
                 in_form = getattr(self.app, "view", "") == "new"
-            key = "\n" if in_form else " "
+            if not in_form:
+                key = " "
+            elif key != "\t":
+                key = "\n"
         key = KEY_NAMES.get(key, key)
         if key == "ctrl-c":
             return "close"
