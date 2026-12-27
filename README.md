@@ -126,8 +126,8 @@ Every GIF is a recording of the installed product. The runs shown are on a local
 </tr>
 <tr>
 <td width="42%" valign="top">
-<h4>Every command on one screen</h4>
-<p><code>/superlite:intro</code> shows how a build runs and every command.</p>
+<h4>The main commands on one screen</h4>
+<p><code>/superlite:intro</code> shows how a build runs and the main commands.</p>
 <p><a href="https://iha2.github.io/superlite/start/commands/"><sub>Docs · Commands</sub></a></p>
 </td>
 <td width="58%" valign="top">
@@ -162,9 +162,7 @@ Or load a local checkout for one session: `claude --plugin-dir <path-to-superlit
 
 ### First run
 
-Open a fresh session: the superlite intro appears once. Then send `Let's make a react todo list`; a working install starts `inventing` before any code is written. Installs for Codex, Cursor, Gemini CLI, OpenCode and the other harnesses are in [Other harnesses](#installation) below.
-
-superlite shows a one-screen intro the first time; `/superlite:intro` brings it back and `/superlite:help` has every detail.
+Open a fresh session: a one-screen intro appears once (`/superlite:intro` brings it back and `/superlite:help` has every detail). Then send `Let's make a react todo list`; a working install starts `inventing` before any code is written. Installs for Codex, Cursor, Gemini CLI, OpenCode and the other harnesses are in [Other harnesses](#installation) below.
 
 Each run starts its own session automatically (`superlite-cli session ensure`): a branch `superlite/sessions/<topic>` in your checkout, or a parallel worktree if another run is still open. Shipping closes it. See [Sessions](docs/sessions.md).
 
