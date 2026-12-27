@@ -27,11 +27,12 @@ _SYMS = {"question": ("?", "?", "answer?"), "plan": ("▤", "=", "approve?"),
          "failed": ("✗", "x", "failed"), "cancelled": ("⊘", "/", "cancelled")}
 
 
-# mode -> (box title, placeholder)
-MODES = {"nudge": ("nudge", "type a nudge and press ⏎"), "answer": ("answer", "type your answer and press ⏎"),
-         "approve": ("approve?", "/approve or type a change"),
-         "reopen": ("reopen", "type an instruction to reopen this run ⏎"),
-         "ended": ("run ended", "cancelled runs are final · start a new run")}
+# mode -> (box title, placeholder while the box has the focus, and while it has not)
+MODES = {"nudge": ("nudge", "type a nudge and press ⏎", "press i to type a nudge"),
+         "answer": ("answer", "type your answer and press ⏎", "press i to type your answer"),
+         "approve": ("approve?", "/approve or type a change", "press i, then /approve or type a change"),
+         "reopen": ("reopen", "type an instruction to reopen this run ⏎", "press i to reopen this run"),
+         "ended": ("run ended", *["cancelled runs are final · start a new run"] * 2)}
 REOPENABLE = ("done", "failed")  # a message reopens these; a cancelled run is final
 OLD_CLOUD = "✗ this cloud can't reopen runs yet"
 

@@ -250,13 +250,13 @@ def test_o_in_list_without_preview_says_so(app):
     assert run_previews.NONE in "\n".join(a.screen())
 
 
-def test_o_in_detail_opens_preview_and_types_when_input_has_text(app):
+def test_o_in_detail_opens_preview_and_types_in_the_box(app):
     a, fake = app
     _announce(fake, a)
     assert a.key("enter") is None
     assert a.view == "detail"
     assert a.key("o") == f"browser:{URL}"
-    a.key("h")
+    a.key("i")
     assert a.key("o") is None
     assert a.editor.buf.endswith("o")
 
