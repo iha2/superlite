@@ -10,3 +10,4 @@
 /.githooks/ export-ignore
 /scripts/ export-ignore
 /uv.lock export-ignore
+/assets/feature-wall/ export-ignore
