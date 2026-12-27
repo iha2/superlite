@@ -105,6 +105,10 @@ Stop and ask only for: an irreversible or destructive operation; a security-sens
 
 **AI orchestrator** (`superlite-cli orchestrator status`; also user away, "decide yourself"): never end your turn to wait. Take the safe path: defer the outward or destructive action, read a broken plan conservatively, record the ruling; list what you deferred. **Human orchestrator**: nothing is built, dispatched or written but the review plan before the human's approving reply; ask in plain text, end the turn, then if you understand their answer as approval send `bash "$CLI" orchestrator approve --review PATH` and the machine plan. Do not pass their words through. `lint --stable`, `dispatch`, `wave0`, `build_prime` refuse before (`orchestrator.md`).
 
+## Provider lines
+
+- `PRICE NEEDED`, `RECHECK`, `RECHECK ASK` or `PROBE NEEDED` in any output: ask the user in the chat, run the command the line names, never answer for them (docs/providers.md).
+
 ## Red flags
 
 | Thought or act | Do instead |

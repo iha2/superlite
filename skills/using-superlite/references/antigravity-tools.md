@@ -49,3 +49,7 @@ The default agents above stay the defaults; each slot can be overridden globally
 | orchestrate | no: falls back to the main session |
 
 A configured orchestrator is not available here (no nested subagents): the main session keeps the role.
+
+## Provider
+
+Profile: `google`. Antigravity CLI replaced Gemini CLI (2026-06-18); it uses the Gemini API. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).

@@ -5,6 +5,10 @@
     agent_roles.py set <slot> key=value... [--global]
     agent_roles.py unset <slot> [key...] [--global]
     agent_roles.py resolve <slot> [--harness H] [--json]
+    agent_roles.py set provider name=<p> [base_url=] [api_key_env=] [recheck_days=] [--global]
+    agent_roles.py unset provider [--global]
+    agent_roles.py probe <slot> [--check <folder>]
+    agent_roles.py recheck [--now] | recheck confirm <provider>
 """
 from __future__ import annotations
 
@@ -60,7 +64,41 @@ def _status(cwd: Path, harness: str) -> int:
     for s in roles.SLOTS:
         for w in all_[s]["warnings"]:
             print(f"warn: {s}: {w}")
+    prov = roles.provider(cwd, harness)
+    if any(v not in ("harness", "profile", "default") for v in prov["sources"].values()):
+        print(_provider_line(prov))  # nothing set: the output stays as it was
+    for line in _recheck_lines(prov, all_, prov["recheck_days"]) + _probe_lines(prov, all_):
+        print(line)
     return 0
+
+
+def _provider_line(prov: dict) -> str:
+    parts = [f"{k}={prov[k]} ({prov['sources'][k]})" for k in ("name", "base_url", "api_key_env", "recheck_days")
+             if prov.get(k) is not None]
+    return "provider: " + " ".join(parts)
+
+
+def _model_ids(all_: dict) -> dict:
+    return {s: (r.get("model_id") or r["model"]) for s, r in all_.items() if r["model"]}
+
+
+def _recheck_lines(prov: dict, all_: dict, days: int) -> list:
+    import providers
+    import recheck
+    return recheck.findings(prov["name"], providers.load(prov["name"]), _model_ids(all_), prov["base_url"], days)
+
+
+def _probe_lines(prov: dict, all_: dict) -> list:
+    out = []
+    for s, r in all_.items():
+        if r["sources"]["model"] == "default" or not r["model"]:
+            continue  # only a model somebody chose needs a passing probe
+        import probe
+        mid = r.get("model_id") or r["model"]
+        done = probe.status(prov["name"], mid, r["agent"])
+        if not (done and done.get("result") == "pass"):
+            out.append(f"PROBE NEEDED: {s} model {mid} has no passing probe: superlite-cli agent_roles probe {s}")
+    return out
 
 
 def _check(cwd: Path, harness: str) -> int:
@@ -88,6 +126,12 @@ def _check(cwd: Path, harness: str) -> int:
     return 0
 
 
+def _env_harness() -> str:
+    """The harness set/unset validate under (they take no --harness): $SUPERLITE_HOST when it names one, else claude-code."""
+    h = os.environ.get("SUPERLITE_HOST", "").strip().lower()
+    return h if h in roles.HARNESSES else "claude-code"
+
+
 def _target(cwd: Path, is_global: bool):
     if is_global:
         return "global", agent_specs.preferences_path()
@@ -99,15 +143,18 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
     The rest of the target document (other preferences) is kept; it is read BOM-aware like the layers."""
     kind, path = _target(cwd, is_global)
     origin = f"global {path}" if is_global else f"project {state.DIR_NAME}/agents.json"
-    new = roles.validate_agents(origin, agents)
+    harness = _env_harness()
+    import providers
+    prov = roles.provider(cwd, harness)  # the provider this project resolves to (env > project > global > harness)
+    new = roles.validate_agents(origin, agents, providers.load(prov["name"]), prov["base_url"])
     import agent_tools
     for slot, fields in new.items():  # checked even when a higher layer overrides it here
         agent = fields.get("agent")
         if agent and agent not in (roles.DEFAULTS[slot]["agent"], "main"):
             agent_tools.check(slot, agent, cwd)
     if is_global:  # the global file must hold in every repo: on its own over the defaults, too
-        roles.resolve_all_with([("global", path, new)], cwd)
-    roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd)
+        roles.resolve_all_with([("global", path, new)], cwd, harness)
+    roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd, harness)
     _p, doc, _raw = roles.read_raw(kind, cwd)
     doc = dict(doc)
     if agents or not is_global:
@@ -115,7 +162,7 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
     else:
         doc.pop("agents", None)
     base.write_json(path, doc)
-    roles.snapshot(cwd)
+    roles.snapshot(cwd, harness)
 
 
 def _current(cwd: Path, is_global: bool) -> dict:
@@ -125,7 +172,86 @@ def _current(cwd: Path, is_global: bool) -> dict:
     return {s: (dict(v) if isinstance(v, dict) else v) for s, v in raw.items()}
 
 
+PROVIDER_KEYS = ("name", "base_url", "api_key_env", "recheck_days")
+
+
+def _provider_values(pairs: list) -> dict:
+    import providers
+    out: dict = {}
+    for kv in pairs:
+        k, _, v = kv.partition("=")
+        if k not in PROVIDER_KEYS or "=" not in kv:
+            raise RolesError(f'agent_roles: "{kv}" is not key=value; provider keys: {", ".join(PROVIDER_KEYS)}')
+        out[k] = v
+    if "name" in out and out["name"] not in providers.names():
+        raise RolesError(f'agent_roles: unknown provider "{out["name"]}". Providers: {", ".join(providers.names())}')
+    if "recheck_days" in out:
+        if not out["recheck_days"].isdigit() or int(out["recheck_days"]) < 1:
+            raise RolesError("agent_roles: recheck_days must be a whole number of days, 1 or more")
+        out["recheck_days"] = int(out["recheck_days"])
+    return {k: v for k, v in out.items() if v != ""}
+
+
+def _write_provider(cwd: Path, is_global: bool, change: dict | None) -> None:
+    """Merge `change` into the target file's provider key (None removes it); the rest of the file is kept."""
+    kind, path = _target(cwd, is_global)
+    _p, doc, _raw = roles.read_raw(kind, cwd)
+    doc = dict(doc)
+    cur = doc.get("provider") if isinstance(doc.get("provider"), dict) else {}
+    new = {**cur, **change} if change is not None else {}
+    if new:
+        doc["provider"] = new
+    else:
+        doc.pop("provider", None)
+    base.write_json(path, doc)
+    roles.snapshot(cwd, _env_harness())
+
+
+def _set_provider(cwd: Path, args) -> int:
+    values = _provider_values(args.pairs)
+    if not values:
+        raise RolesError("agent_roles: set provider needs name=<p> and/or base_url=, api_key_env=, recheck_days=")
+    _write_provider(cwd, args.is_global, values)
+    print(f"set provider {' '.join(args.pairs)} ({_target(cwd, args.is_global)[0]})")
+    return 0
+
+
+def _probe(cwd: Path, args) -> int:
+    import probe
+    slot = roles.normalise_slot(args.slot)
+    if args.check:
+        res = probe.check(Path(args.check))
+        print(f"probe {slot}: {res['result']}" + (f" ({res['step']})" if res.get("step") else ""))
+        return 0 if res["result"] == "pass" else 1
+    out = probe.prepare(slot, roles.resolve(slot, cwd, _harness(args)), cwd)
+    print(out["line"])
+    print(f"then: superlite-cli agent_roles probe {slot} --check {out['folder']}")
+    return 0
+
+
+def _recheck(cwd: Path, args) -> int:
+    import recheck
+    if args.words[:1] == ["confirm"]:
+        if len(args.words) != 2:
+            raise RolesError("agent_roles: recheck confirm <provider>")
+        import providers
+        if args.words[1] not in providers.names():
+            raise RolesError(f'agent_roles: unknown provider "{args.words[1]}". Providers: {", ".join(providers.names())}')
+        recheck.confirm(args.words[1])
+        print(f"confirmed {args.words[1]}")
+        return 0
+    if args.words:
+        raise RolesError("agent_roles: recheck takes --now, or: recheck confirm <provider>")
+    harness = _harness(args)
+    prov = roles.provider(cwd, harness)
+    lines = _recheck_lines(prov, roles.resolve_all(cwd, harness), 0 if args.now else prov["recheck_days"])
+    print("\n".join(lines) if lines else f"recheck {prov['name']}: nothing to report")
+    return 0
+
+
 def _set(cwd: Path, args) -> int:
+    if args.slot.strip().lower() == "provider":
+        return _set_provider(cwd, args)
     slot = roles.normalise_slot(args.slot)
     cur = _current(cwd, args.is_global)
     if not isinstance(cur.get(slot), dict):
@@ -149,6 +275,12 @@ def _set(cwd: Path, args) -> int:
 
 
 def _unset(cwd: Path, args) -> int:
+    if args.slot.strip().lower() == "provider":
+        if args.keys:
+            raise RolesError("agent_roles: unset provider takes no keys")
+        _write_provider(cwd, args.is_global, None)
+        print(f"unset provider ({_target(cwd, args.is_global)[0]})")
+        return 0
     slot = roles.normalise_slot(args.slot)
     for k in args.keys:
         if k not in roles.FIELDS:
@@ -171,7 +303,7 @@ def _unset(cwd: Path, args) -> int:
 
 def _resolve(cwd: Path, args) -> int:
     harness = _harness(args)
-    roles.snapshot(cwd)  # first: the hooks classify the launch from it, and invalid settings remove a stale one
+    roles.snapshot(cwd, harness)  # first: the hooks classify the launch from it, and invalid settings remove a stale one
     r = roles.resolve(args.slot, cwd, harness)
     if args.json:
         print(json.dumps(r, indent=1))
@@ -201,6 +333,14 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("slot")
     r.add_argument("--harness")
     r.add_argument("--json", action="store_true")
+    pr = sub.add_parser("probe")
+    pr.add_argument("slot")
+    pr.add_argument("--check")
+    pr.add_argument("--harness")
+    rc = sub.add_parser("recheck")
+    rc.add_argument("words", nargs="*")
+    rc.add_argument("--now", action="store_true")
+    rc.add_argument("--harness")
     return p
 
 
@@ -225,9 +365,18 @@ def main(argv: list[str] | None = None) -> int:
             return _set(cwd, args)
         if args.cmd == "unset":
             return _unset(cwd, args)
+        if args.cmd == "probe":
+            return _probe(cwd, args)
+        if args.cmd == "recheck":
+            return _recheck(cwd, args)
         return _resolve(cwd, args)
     except RolesError as e:
         print(e, file=sys.stderr)
+        return 2
+    except ValueError as e:  # providers.ProviderError is a ValueError
+        if type(e).__name__ != "ProviderError":
+            raise
+        print(f"agent_roles: {e}", file=sys.stderr)
         return 2
 
 

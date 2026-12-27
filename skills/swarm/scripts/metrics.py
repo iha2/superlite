@@ -8,7 +8,7 @@ Hook lines (one JSON object per line, `t` in epoch ms):
     {"ev":"stop","t":ms,"agent_id","type","transcript","last"}
 Launch and stop are joined by agent_id. The agent's own transcript (JSONL, `agent_transcript_path`) gives
 usage per assistant message (deduplicated by message id), tool calls and timestamps; prices come from
-config/models.json. An agent is mapped to its task through `.superlite/pool.json` (agent id -> tasks) or the
+the prices module (live lists, remembered or user prices; speeds stay in config/models.json). An agent is mapped to its task through `.superlite/pool.json` (agent id -> tasks) or the
 `Tn` in its launch description; an agent reused for several tasks is split at the user messages that name a
 `Tn`. Output fields reuse the names of bench/mechanical.py: task, kind, model, tier_planned, agent,
 agent_model_used, dispatches, start_s, end_s, duration_s, tokens {in,out,cache_read,cache_write,...},
@@ -93,9 +93,32 @@ def type_family(agent_type, sl_dir=None) -> str | None:
     return family(_run_slot(agent_type, sl_dir)[1].get("model")) or family(agent_type)
 
 
+def _tuple(m: dict, per: float, mult: dict) -> tuple:
+    w5 = m.get("cache_write_5m", m.get("cache_write") or m["input"] * mult.get("5m", 1.25))
+    w1 = m.get("cache_write_1h", m["input"] * mult.get("1h", 2.0))
+    return tuple(float(x) / per for x in (m["input"], m["output"], w5, w1, m.get("cache_read") or 0.0))
+
+
+def _live_cfg() -> dict:
+    """Rate card from the price store, live price lists or the user: only models price_for knows."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import prices as price_store
+    models = {}
+    for name in FAMILIES:
+        p = price_store.price_for(name)
+        if p and p.get("input") is not None and p.get("output") is not None:
+            models[name] = {k: p[k] for k in ("input", "output", "cache_read", "cache_write") if p.get(k) is not None}
+    return {"per_tokens": 1_000_000, "models": models}
+
+
 def load_prices(path=None) -> dict:  # O(file)
-    cfg = json.loads(Path(path or CONFIG_DIR / "models.json").read_text(encoding="utf-8"))
-    if path is None:  # an explicit file wins over superlite.json
+    """{family: (in, out, w5m, w1h, read) per token}. Only priced models appear; a missing one is unpriced."""
+    if path is not None:  # an explicit rate file wins
+        cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+    else:
+        cfg = _live_cfg()
         scripts = str(Path(__file__).resolve().parent)
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
@@ -103,12 +126,16 @@ def load_prices(path=None) -> dict:  # O(file)
         cfg = project_config.apply_project_prices(cfg, Path(".").resolve())
     per = float(cfg.get("per_tokens") or 1_000_000)
     mult = cfg.get("cache_write_multipliers") or {}
-    out = {}
-    for name, m in (cfg.get("models") or {}).items():
-        w5 = m.get("cache_write_5m", m["input"] * mult.get("5m", 1.25))
-        w1 = m.get("cache_write_1h", m["input"] * mult.get("1h", 2.0))
-        out[name] = tuple(float(x) / per for x in (m["input"], m["output"], w5, w1, m["cache_read"]))
-    return out
+    return {n: _tuple(m, per, mult) for n, m in (cfg.get("models") or {}).items() if "input" in m and "output" in m}
+
+
+def rate_of(prices: dict, fam):
+    """The price tuple for a family, or None (unpriced; never another model's price)."""
+    return prices.get(fam)
+
+
+def _cost_or_zero(tok: dict, price) -> float:
+    return cost_of(tok, price) if price else 0.0
 
 
 def cost_of(tok: dict, price: tuple) -> float:
@@ -336,7 +363,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
         t5 = {k: rec[k] for k in tok}
         for k in tok:
             tok[k] += t5[k]
-        by_model[fam] = by_model.get(fam, 0.0) + cost_of(t5, prices.get(fam) or prices["sonnet"])
+        by_model[fam] = by_model.get(fam, 0.0) + _cost_or_zero(t5, prices.get(fam))
         ctx.append(rec["input"] + rec["cache_read"] + rec["cache_write_5m"] + rec["cache_write_1h"])
     ctx.sort()
     return {"turns": len(seen), "tokens": {"in": tok["input"], "out": tok["output"], "cache_read": tok["cache_read"],
@@ -349,7 +376,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
 def agents_cost(sl_dir, prices=None) -> float:  # O(M + B)
     """Cost of every agent segment in metrics.jsonl, including ones not mapped to a plan task."""
     prices = prices or load_prices()
-    return sum(cost_of(s["tok"], prices.get(family(s["model"]) or type_family(a["type"], sl_dir) or "sonnet") or prices["sonnet"])
+    return sum(_cost_or_zero(s["tok"], prices.get(family(s["model"]) or type_family(a["type"], sl_dir) or "sonnet"))
                for a in agent_records(Path(sl_dir)) for s in a["segments"])
 
 
@@ -420,12 +447,12 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         for b in builds:
             for k in tok:
                 tok[k] += b["tok"][k]
-            cost += cost_of(b["tok"], prices.get(b["fam"]) or prices["sonnet"])
+            cost += _cost_or_zero(b["tok"], prices.get(b["fam"]))
         last = builds[-1] if builds else None
         sm = STATUS.search(last["text"]) if last else None
         status = sm.group(1).upper() if sm else None
         rw_s = sum(f["end"] - f["start"] for f in fixes)
-        rw_c = sum(cost_of(f["tok"], prices.get(f["fam"]) or prices["sonnet"]) for f in fixes)
+        rw_c = sum(_cost_or_zero(f["tok"], prices.get(f["fam"])) for f in fixes)
         misses = [i for i in incidents if re.search(rf"kind-miss\s+{tid}\b", str(i.get("context", "")))]
         notes = [n for n in fix_notes if re.search(rf"\bF-{tid}-\d+|\b{tid}\b", n)]
         reworked = bool(fixes or misses or notes)

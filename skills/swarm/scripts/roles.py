@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,8 @@ MAX_INSTRUCTIONS = 2000
 HOOK_EXEMPT = frozenset({"Explore", "explore", "Plan", "claude-code-guide", "cursor-guide", "general-purpose",
                          "generalPurpose"})
 HARNESSES = ("claude-code", "codex", "cursor", "gemini", "hermes", "muse", "antigravity", "pi", "opencode", "kimi")
+PROVIDER_KEYS = ("name", "base_url", "api_key_env", "recheck_days")
+RECHECK_DAYS = 30
 SUBAGENT_DEFAULTS = {"model": "sonnet", "effort": "medium"}
 
 
@@ -105,8 +108,9 @@ def _read(path: Path, label: str) -> dict:
     return data
 
 
-def _validate(label: str, raw) -> dict:
-    """Normalised {slot: {field: value}} from one file's `agents` value, or RolesError."""
+def _validate(label: str, raw, profile: dict | None = None, base_url: str | None = None) -> dict:
+    """Normalised {slot: {field: value}} from one file's `agents` value, or RolesError. With a provider `profile`
+    each model must also be one that profile accepts."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -126,14 +130,18 @@ def _validate(label: str, raw) -> dict:
             if f not in FIELDS:
                 raise RolesError(f"agent_roles: {label} {slot}.{f} is not a setting. Allowed: {', '.join(FIELDS)}")
             _check_value(label, slot, f, v)
+            if f == "model" and profile is not None:
+                _model_for(profile, v, base_url, f"agent_roles: {label} {slot}.model = {v!r}")
             out.setdefault(slot, {})[f] = v
     return out
 
 
 def _check_value(label: str, slot: str, f: str, v) -> None:
     where = f"agent_roles: {label} {slot}.{f}"
-    if f == "model" and v not in MODELS:
-        raise RolesError(f"{where} = {v!r} is not allowed. Allowed: {', '.join(MODELS)}")
+    if f == "model" and (not isinstance(v, str) or not v or not v.isascii() or not v.isprintable()
+                         or any(c.isspace() for c in v)):
+        raise RolesError(f"{where} = {v!r} is not allowed. Allowed: a size (small, mid, large), an alias "
+                         f"({', '.join(MODELS)}) or a model id (printable ASCII, no spaces)")
     if f == "effort" and v not in EFFORTS:
         raise RolesError(f"{where} = {v!r} is not allowed. Allowed: {', '.join(EFFORTS)}")
     if f == "agent":
@@ -158,12 +166,100 @@ def _check_value(label: str, slot: str, f: str, v) -> None:
             raise RolesError(f"{where} is not valid UTF-8 text (a lone surrogate such as \\ud800)") from None
 
 
+def _model_for(profile: dict, value: str, base_url: str | None, where: str) -> str:
+    import providers  # lazy
+    try:
+        return providers.model_id(profile, value, base_url)
+    except providers.ProviderError as e:
+        raise RolesError(f"{where}: {e}") from None
+
+
+def _check_provider(label: str, raw) -> dict:
+    """The validated `provider` object of one file ({} when absent), or RolesError."""
+    import providers  # lazy
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RolesError(f"agent_roles: {label} key \"provider\" must be an object ({', '.join(PROVIDER_KEYS)})")
+    out = {}
+    for k, v in raw.items():
+        where = f"agent_roles: {label} provider.{k}"
+        if k not in PROVIDER_KEYS:
+            raise RolesError(f"{where} is not a setting. Allowed: {', '.join(PROVIDER_KEYS)}")
+        if v is None:
+            continue
+        if k == "name" and v not in providers.names():
+            raise RolesError(f"{where} = {v!r} is not allowed. Allowed: {', '.join(providers.names())}")
+        if k == "recheck_days" and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 365):
+            raise RolesError(f"{where} = {v!r} must be a whole number of days from 1 to 365")
+        if k == "base_url" and (not isinstance(v, str) or not re.fullmatch(r"https?://\S+", v)):
+            raise RolesError(f"{where} = {v!r} must be an http(s) url without spaces")
+        if k == "api_key_env" and (not isinstance(v, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v)):
+            raise RolesError(f"{where} = {v!r} must be an environment variable name")
+        out[k] = v
+    return out
+
+
+def _provider_layers(cwd: Path, skip: str | None = None) -> list[tuple[str, dict]]:
+    """[(origin, provider object)] highest priority first (env, project, global); absent files give {}."""
+    spots = []
+    env = os.environ.get(ENV, "").strip()
+    if env:
+        spots.append(("env", Path(env), f"env {env}"))
+    spots.append(("project", project_path(Path(cwd)), f"project {state.DIR_NAME}/agents.json"))
+    g = agent_specs.preferences_path()
+    spots.append(("global", g, f"global {g}"))
+    out = []
+    for origin, p, label in spots:
+        if origin == skip:
+            out.append((origin, {}))
+            continue
+        try:
+            out.append((origin, _check_provider(label, _read(p, label).get("provider"))))
+        except FileNotFoundError:
+            out.append((origin, {}))
+    return out
+
+
+def provider(cwd: Path, harness: str = "claude-code", *, _skip: str | None = None) -> dict:
+    """The effective provider setting {name, base_url, api_key_env, recheck_days, sources}, per field env >
+    project > global > default (name: the harness profile; base_url, api_key_env: the profile's; recheck_days 30).
+    `sources` names each field's origin: env, project, global, harness (name), profile or default."""
+    import providers  # lazy
+    vals = {}
+    src = {}
+    for origin, obj in _provider_layers(Path(cwd), _skip):
+        for k, v in obj.items():
+            if k not in vals:
+                vals[k], src[k] = v, origin
+    if "name" not in vals:
+        vals["name"], src["name"] = providers.for_harness(harness), "harness"
+    prof = providers.load(vals["name"])
+    for k in ("base_url", "api_key_env"):
+        if k not in vals:
+            vals[k], src[k] = prof.get(k), "profile" if prof.get(k) else "default"
+    if "recheck_days" not in vals:
+        vals["recheck_days"], src["recheck_days"] = RECHECK_DAYS, "default"
+    return {"name": vals["name"], "base_url": vals["base_url"], "api_key_env": vals["api_key_env"],
+            "recheck_days": vals["recheck_days"], "sources": src}
+
+
+def _explicit_profile(cwd: Path) -> tuple[dict | None, str | None]:
+    """(profile, base_url) of a provider a settings file names, else (None, None)."""
+    import providers  # lazy
+    p = provider(cwd)
+    if p["sources"]["name"] == "harness":
+        return None, None
+    return providers.load(p["name"]), p["base_url"]
+
+
 def layers(cwd: Path, *, _skip: str | None = None) -> list[tuple[str, Path, dict]]:
     """[(origin, path, {slot: {field: value}})] highest priority first: env (only when set), project, global.
     An absent file gives {}; a corrupt or invalid one raises RolesError. Origin is `env`, `project` or `global`.
     `_skip` names an origin that is neither read nor validated (its agents are {}): the CLI replaces it."""
     cwd = Path(cwd)
     out = []
+    prof, burl = _explicit_profile(cwd) if _skip is None else (None, None)
     env = os.environ.get(ENV, "").strip()
     if env:
         p = Path(env)
@@ -172,18 +268,18 @@ def layers(cwd: Path, *, _skip: str | None = None) -> list[tuple[str, Path, dict
             data = _read(p, label)
         except FileNotFoundError:
             raise RolesError(f"agent_roles: {label} does not exist") from None
-        out.append(("env", p, _validate(label, data.get("agents"))))
-    out.append(_file_layer("project", project_path(cwd), f"project {state.DIR_NAME}/agents.json", _skip))
+        out.append(("env", p, _validate(label, data.get("agents"), prof, burl)))
+    out.append(_file_layer("project", project_path(cwd), f"project {state.DIR_NAME}/agents.json", _skip, prof, burl))
     p = agent_specs.preferences_path()
-    out.append(_file_layer("global", p, f"global {p}", _skip))
+    out.append(_file_layer("global", p, f"global {p}", _skip, prof, burl))
     return out
 
 
-def _file_layer(origin: str, p: Path, label: str, skip: str | None) -> tuple[str, Path, dict]:
+def _file_layer(origin: str, p: Path, label: str, skip: str | None, prof=None, burl=None) -> tuple[str, Path, dict]:
     if origin == skip:
         return origin, p, {}
     try:
-        return origin, p, _validate(label, _read(p, label).get("agents"))
+        return origin, p, _validate(label, _read(p, label).get("agents"), prof, burl)
     except FileNotFoundError:
         return origin, p, {}
 
@@ -260,9 +356,13 @@ def _warnings(slot: str, vals: dict, src: dict, harness: str) -> list[str]:
     return w
 
 
-def validate_agents(label: str, raw) -> dict:
-    """Public: normalised {slot: {field: value}} from an `agents` value, or RolesError."""
-    return _validate(label, raw)
+def validate_agents(label: str, raw, profile: dict | None = None, base_url: str | None = None) -> dict:
+    """Public: normalised {slot: {field: value}} from an `agents` value, or RolesError. Models are checked
+    against `profile` (default: the anthropic profile)."""
+    if profile is None:
+        import providers  # lazy
+        profile = providers.load("anthropic")
+    return _validate(label, raw, profile, base_url)
 
 
 def resolve(slot: str, cwd: Path, harness: str = "claude-code", *, _lays=None) -> dict:
@@ -275,7 +375,23 @@ def resolve(slot: str, cwd: Path, harness: str = "claude-code", *, _lays=None) -
             agent_tools.check(slot, vals["agent"], cwd)
         except RolesError as e:
             raise RolesError(f"{e} [{slot}.agent set in the {src['agent']} config]") from None
-    return {"slot": slot, **vals, "sources": src, "warnings": _warnings(slot, vals, src, harness)}
+    prov = provider(cwd, harness)
+    ids = _ids(slot, vals, src, prov, cwd)
+    return {"slot": slot, **vals, "sources": src, "warnings": _warnings(slot, vals, src, harness),
+            "provider": prov["name"], **ids}
+
+
+def _ids(slot: str, vals: dict, src: dict, prov: dict, cwd: Path) -> dict:
+    """{model_id, effort_value} of a slot under the provider; a model the profile refuses raises RolesError."""
+    import providers  # lazy
+    prof = providers.load(prov["name"])
+    mid = ""
+    if vals.get("model"):
+        origin = src["model"] if src["model"] != "default" else prov["sources"]["name"]
+        mid = _model_for(prof, vals.get("model"), prov["base_url"],
+                         f"agent_roles: {slot}.model = {vals['model']!r} ({origin} config, provider {prov['name']})")
+    ev = providers.effort_value(prof, vals.get("effort")) if vals.get("effort") else None
+    return {"model_id": mid, "effort_value": ev}
 
 
 def resolve_all(cwd: Path, harness: str = "claude-code") -> dict[str, dict]:
@@ -368,14 +484,16 @@ def slot_for_type(agent_type: str, cwd: Path) -> str | None:
     return t.get(agent_type) if agent_type else None  # exact: the map already holds the supported short names
 
 
-def dispatch_suffix(slot: str, cwd: Path) -> str:
+def dispatch_suffix(slot: str, cwd: Path, harness: str = "claude-code") -> str:
     """` model=M effort=E` when agent, model or effort is configured, then ` instructions=<file>`; never agent=
     (the caller already writes the resolved agent). Skips the tools check."""
     slot = normalise_slot(slot)
     vals, src = _merge(slot, Path(cwd))
     out = ""
-    if any(src[f] != "default" for f in ("agent", "model", "effort")):
-        out += "".join(f" {f}={vals[f]}" for f in ("model", "effort") if vals[f])
+    prov = provider(Path(cwd), harness)
+    if prov["sources"]["name"] != "harness" or any(src[f] != "default" for f in ("agent", "model", "effort")):
+        ids = _ids(slot, vals, src, prov, Path(cwd))
+        out += (f" model={ids['model_id']}" if ids["model_id"] else "") + (f" effort={vals['effort']}" if vals["effort"] else "")
     if vals["instructions"]:
         out += f" instructions={instructions_path(slot, cwd)}"
     return out

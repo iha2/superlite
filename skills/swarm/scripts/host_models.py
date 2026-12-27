@@ -146,7 +146,20 @@ def _slot_default_agent(agent: str) -> str | None:  # O(slots)
     return a if a and a != "main" else None
 
 
-_MODEL_JOB = {"haiku": "mechanical", "sonnet": "build", "opus": "judge"}
+_SIZE_JOB = {"small": "mechanical", "mid": "build", "large": "judge"}
+_MODEL_JOB = {**_SIZE_JOB, "haiku": "mechanical", "sonnet": "build", "opus": "judge"}
+
+
+def _model_job(model: str) -> str | None:
+    """The job of a size, an alias or an exact model id (through providers.size_of)."""
+    job = _MODEL_JOB.get(model)
+    if job or not model:
+        return job
+    try:
+        import providers
+        return _SIZE_JOB.get(providers.size_of(model) or "")
+    except (ImportError, ValueError, AttributeError):
+        return None
 
 
 def _override_job(agent: str, resolved: dict) -> str | None:  # O(slots)
@@ -161,7 +174,7 @@ def _override_job(agent: str, resolved: dict) -> str | None:  # O(slots)
     src = (r or {}).get("sources") or {}
     if not r or all(src.get(f, "default") == "default" for f in ("model", "effort")) or not r.get("model"):
         return None
-    job = _MODEL_JOB.get(r["model"])
+    job = _model_job(r["model"])
     if job == "build" and r["effort"] in ("high", "xhigh", "max"):
         job = "build-hard"
     return job if job in (resolved.get("jobs") or {}) else None
@@ -224,7 +237,7 @@ def parse_dispatch_line(line: str) -> dict | None:  # O(w)
 def _printed_job(parsed: dict, resolved: dict) -> str | None:
     """The job for a dispatch line that prints the role's model (a configured slot): it names the slot's own
     model even when one agent type fills two implement tiers."""
-    job = _MODEL_JOB.get(parsed.get("model") or "")
+    job = _model_job(parsed.get("model") or "")
     if job == "build" and parsed.get("effort") in ("high", "xhigh", "max"):
         job = "build-hard"
     return job if job and job in (resolved.get("jobs") or {}) else None

@@ -443,6 +443,16 @@ def predict_json(*args):
     return json.loads(cp.out)
 
 
+def remember_prices(tmp_path, monkeypatch, sonnet_input=2.0):
+    """Forecasts carry no shipped prices: remember them in a private home (what `prices set` writes)."""
+    home = tmp_path / "pricehome"
+    home.mkdir(exist_ok=True)
+    row = {"output": 10.0, "cache_read": 0.2, "cache_write": 2.5, "source": "user", "date": "2026-12-27"}
+    table = {"sonnet": dict(row, input=sonnet_input), "opus": dict(row, input=4.0, output=20.0), "haiku": dict(row, input=0.1, output=0.5)}
+    (home / "model-prices.json").write_text(json.dumps(table), encoding="utf-8")
+    monkeypatch.setenv("SUPERLITE_HOME", str(home))
+
+
 def test_predict_anchors_match_e2(tmp_path):
     tasks = [
         {"id": "T1", "features": "components=1 · loc=120 · tests=slow"},
@@ -465,7 +475,8 @@ def test_predict_reads_features_from_est_time_parenthetical():
     assert data["T7"]["est_context_k"] > 18
 
 
-def test_predict_totals(tmp_path):
+def test_predict_totals(tmp_path, monkeypatch):
+    remember_prices(tmp_path, monkeypatch)
     out = predict_json("--plan", FIXTURES / "minisheet.md")
     t = out["totals"]
     assert t["tasks"] == 4
@@ -473,33 +484,28 @@ def test_predict_totals(tmp_path):
     assert t["cost_usd"]["total"] == pytest.approx(sum(v["cost"]["total"] for v in out["tasks"].values()), abs=1e-4)
 
 
-def test_predict_uses_price_file(tmp_path):
+def test_predict_uses_price_file(tmp_path, monkeypatch):
     p = make_plan(tmp_path, [{"id": "T1", "features": "components=1 · loc=120 · tests=slow · model=sonnet"},
                              {"id": "T2", "features": "components=1 · loc=120 · tests=slow · model=opus"}])
+    remember_prices(tmp_path, monkeypatch)
     base = predict_json("--plan", p)["tasks"]
-    models = json.loads((CONFIG / "models.json").read_text(encoding="utf-8"))
-    models["models"]["sonnet"]["input"] *= 2
-    mp = tmp_path / "models.json"
-    mp.write_text(json.dumps(models), encoding="utf-8")
-    new = predict_json("--plan", p, "--models", mp)["tasks"]
+    remember_prices(tmp_path, monkeypatch, sonnet_input=4.0)  # the remembered price file, not models.json, sets the cost
+    new = predict_json("--plan", p)["tasks"]
     assert new["T1"]["cost"]["input"] == pytest.approx(2 * base["T1"]["cost"]["input"])
     assert new["T1"]["cost"]["output"] == base["T1"]["cost"]["output"]
     assert new["T2"]["cost"] == base["T2"]["cost"]  # opus untouched
     assert new["T1"]["cost"]["total"] > base["T1"]["cost"]["total"]
 
 
-def test_models_file_has_current_prices():
+def test_models_file_has_speeds_and_no_prices():
     m = json.loads((CONFIG / "models.json").read_text(encoding="utf-8"))["models"]
-    assert (m["opus"]["input"], m["opus"]["output"], m["opus"]["cache_read"]) == (4.00, 20.00, 0.20)
-    assert (m["sonnet"]["input"], m["sonnet"]["output"], m["sonnet"]["cache_read"]) == (2.00, 10.00, 0.10)
-    assert (m["haiku"]["input"], m["haiku"]["output"], m["haiku"]["cache_read"]) == (0.10, 0.50, 0.01)
     for v in m.values():
-        assert v["cache_write_5m"] == pytest.approx(1.25 * v["input"])
-        assert v["cache_write_1h"] == pytest.approx(2 * v["input"])
         assert v["output_tps"] > 0
+        assert not {"input", "output", "cache_read", "cache_write_5m", "cache_write_1h"} & set(v)  # prices come live
 
 
-def test_predict_opus_is_slower_and_dearer(tmp_path):
+def test_predict_opus_is_slower_and_dearer(tmp_path, monkeypatch):
+    remember_prices(tmp_path, monkeypatch)
     f = "components=1 · loc=200 · tests=fast · model="
     p = make_plan(tmp_path, [{"id": "T1", "features": f + "sonnet"}, {"id": "T2", "features": f + "opus"},
                              {"id": "T3", "features": f + "haiku"}])

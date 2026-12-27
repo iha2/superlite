@@ -60,3 +60,7 @@ The default agents above stay the defaults; each slot can be overridden globally
 | orchestrate | no: falls back to the main session |
 
 A configured orchestrator is not available here (no nested subagents): the main session keeps the role.
+
+## Provider
+
+Profile: `anthropic` tier names. A custom endpoint is Cursor's "Override OpenAI Base URL" setting; subagents may not inherit it. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).

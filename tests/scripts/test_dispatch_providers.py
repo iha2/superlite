@@ -1,0 +1,89 @@
+"""Dispatch prints due RECHECK lines on stderr; host_models maps sizes and exact ids to jobs."""
+import sys
+import types
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import dispatch  # noqa: E402
+import host_models  # noqa: E402
+
+LINE = "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"
+
+
+def fake(monkeypatch, findings, model="gpt-6.2-sol", source="project"):
+    roles = types.ModuleType("roles")
+    roles.provider = lambda cwd, harness="claude-code": {"name": "openai", "base_url": None, "recheck_days": 30}
+    roles.resolve_all = lambda cwd, harness="claude-code": {
+        "fix.tier1": {"model": model, "sources": {"model": source}}}
+    prov = types.ModuleType("providers")
+    prov.load = lambda n: {"name": n}
+    prov.size_of = lambda v: {"gpt-6.2-sol": "mid", "sonnet": "mid"}.get(v)
+    rc = types.ModuleType("recheck")
+    rc.findings = findings
+    for n, m in (("roles", roles), ("providers", prov), ("recheck", rc)):
+        monkeypatch.setitem(sys.modules, n, m)
+
+
+def test_dispatch_prints_recheck_lines_to_stderr_when_due(monkeypatch, tmp_path):
+    seen = {}
+
+    def findings(p, prof, slots, base_url=None, days=30):
+        seen.update(slots=slots, days=days)
+        return [LINE]
+    fake(monkeypatch, findings)
+    assert dispatch.recheck_lines(tmp_path) == [LINE]
+    assert seen["slots"] == {"fix.tier1": "gpt-6.2-sol"}
+
+
+def test_dispatch_unchanged_without_settings(monkeypatch, tmp_path):
+    fake(monkeypatch, lambda *a, **k: [LINE], source="default")
+    assert dispatch.recheck_lines(tmp_path) == []
+    monkeypatch.setitem(sys.modules, "recheck", None)  # missing module
+    assert dispatch.recheck_lines(tmp_path) == []
+
+
+def test_dispatch_recheck_errors_are_swallowed(monkeypatch, tmp_path):
+    def boom(*a, **k):
+        raise ValueError("bad")
+    fake(monkeypatch, boom)
+    assert dispatch.recheck_lines(tmp_path) == []
+
+
+def test_host_job_from_size_or_model_id(monkeypatch, tmp_path):
+    fake(monkeypatch, lambda *a, **k: [])
+    assert host_models._model_job("small") == "mechanical"
+    assert host_models._model_job("large") == "judge"
+    assert host_models._model_job("haiku") == "mechanical"
+    assert host_models._model_job("gpt-6.2-sol") == "build"
+    assert host_models._model_job("unknown") is None
+    res = {"jobs": {"build": "x", "build-hard": "y"}}
+    p = {"model": "gpt-6.2-sol", "effort": "high"}
+    assert host_models._printed_job(p, res) == "build-hard"
+
+
+def test_recheck_uses_model_id_and_plan_host(monkeypatch, tmp_path):
+    seen = {}
+
+    def findings(p, prof, slots, base_url=None, days=30):
+        seen["slots"] = slots
+        return []
+    fake(monkeypatch, findings, model="small")
+    sys.modules["roles"].resolve_all = lambda cwd, harness="claude-code": {
+        "fix.tier1": {"model": "small", "model_id": "gpt-6-luna", "sources": {"model": "project"}}}
+    dispatch.recheck_lines(tmp_path, "codex")
+    assert seen["slots"] == {"fix.tier1": "gpt-6-luna"}
+
+
+def test_plan_host_reaches_roles(monkeypatch, tmp_path):
+    import routing
+    plan = tmp_path / "p.md"
+    plan.write_text("# P\n\n**Execution:** host=codex\n")
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    try:
+        assert dispatch.plan_harness(str(plan)) == "codex"
+        assert routing._harness() == "codex"
+        monkeypatch.setenv("SUPERLITE_HOST", "gemini")
+        assert dispatch.plan_harness(str(plan)) == "gemini"
+    finally:
+        routing.use_host("")

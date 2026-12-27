@@ -1,0 +1,36 @@
+{
+  "_comment": "Benchmark-only reference prices (Claude 5.5, as shipped until 2026-12-27) for replaying past runs comparably. Runtime cost never reads this file.",
+  "as_of": "2026-12-27",
+  "currency": "USD",
+  "per_tokens": 1000000,
+  "cache_write_multipliers": {
+    "5m": 1.25,
+    "1h": 2.0
+  },
+  "models": {
+    "opus": {
+      "input": 4.0,
+      "output": 20.0,
+      "cache_write_5m": 5.0,
+      "cache_write_1h": 8.0,
+      "cache_read": 0.2,
+      "output_tps": 45
+    },
+    "sonnet": {
+      "input": 2.0,
+      "output": 10.0,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 4.0,
+      "cache_read": 0.1,
+      "output_tps": 80
+    },
+    "haiku": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_write_5m": 0.125,
+      "cache_write_1h": 0.2,
+      "cache_read": 0.01,
+      "output_tps": 150
+    }
+  }
+}

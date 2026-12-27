@@ -9,6 +9,7 @@ computed), tier_agent, tier_limits, agent_tier (a pool agent's tier). Stdlib onl
 """
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -132,6 +133,25 @@ def _read_tiers(plan_path: str, cfg=None) -> dict:  # O(stable.json) or a comput
     return tiers if tiers else tiers_for_plan(plan_path, cfg)
 
 
+PLAN_HOST = ""  # the plan's Execution host, set by dispatch (use_host); $SUPERLITE_HOST still wins
+
+
+def use_host(host) -> None:
+    """Remember the plan's host so tier_agent/tier_suffix resolve the provider of that host."""
+    global PLAN_HOST
+    PLAN_HOST = (host or "").strip().lower()
+
+
+def _harness() -> str:
+    """The harness dispatch lines are written for: $SUPERLITE_HOST, else the plan's host, when it names one,
+    else claude-code, so the provider (and its model ids) follow the host."""
+    import roles
+    for h in ((os.environ.get("SUPERLITE_HOST") or "").strip().lower(), PLAN_HOST):
+        if h in roles.HARNESSES:
+            return h
+    return "claude-code"
+
+
 def tier_slot(tier: str) -> str:
     """The roles slot a routing tier builds in: haiku is the mechanical slot, every other tier the standard one."""
     return "implement.mechanical" if tier == "haiku" else "implement.standard"
@@ -141,14 +161,14 @@ def tier_agent(cfg: dict, tier: str) -> str:
     """The slot's resolved agent when a setting overrides it, else the routing.json agent. RolesError propagates."""
     configured = (cfg.get("tiers", {}).get(tier) or cfg["tiers"][cfg.get("default_tier", "sonnet")])["agent"]
     import roles
-    r = roles.resolve(tier_slot(tier), Path.cwd())
+    r = roles.resolve(tier_slot(tier), Path.cwd(), _harness())
     return r["agent"] if (r.get("sources") or {}).get("agent", "default") != "default" else configured
 
 
 def tier_suffix(tier: str) -> str:
     """` model=M effort=E[ instructions=P]` for the tier's slot, "" with no settings. RolesError propagates."""
     import roles
-    return roles.dispatch_suffix(tier_slot(tier), Path.cwd())
+    return roles.dispatch_suffix(tier_slot(tier), Path.cwd(), _harness())
 
 
 def tier_limits(cfg: dict, tier: str) -> dict:

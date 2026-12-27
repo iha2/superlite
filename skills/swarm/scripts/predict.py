@@ -6,7 +6,7 @@
 
 Reads each task's measurable features (Components, LOC owned, Tests: fast|slow, Model),
 computes Est. time, Est. context and a per-task cost, and prints run totals as JSON.
-Prices and speeds live in config/models.json; coefficients in config/predictor.json.
+Speeds live in config/models.json, prices come from prices.price_for; coefficients in config/predictor.json.
 --refit fits the time coefficients to predicted-against-actual data (ridge toward the
 current coefficients) and writes them back. Stdlib only.
 """
@@ -46,15 +46,37 @@ def _load_json(path: Path, what: str) -> dict:  # O(S) read+parse
         raise PredictError(f"{what} is not valid JSON ({path}): {exc}") from exc
 
 
+PRICE_KEYS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h", "cache_write")
+
+
+def _price_for(name: str):  # the live or remembered price, or None (also when prices.py is absent)
+    try:
+        import prices
+    except ImportError:
+        return None
+    return prices.price_for(name)
+
+
+def _apply_price(name: str, m: dict) -> None:  # prices come only from price_for; speeds stay in the file
+    for k in PRICE_KEYS:
+        m.pop(k, None)
+    got = _price_for(name)
+    if not got or got.get("input") is None or got.get("output") is None:
+        return
+    inp = got["input"]
+    write = got.get("cache_write")
+    m.update(input=inp, output=got["output"], cache_read=got.get("cache_read") or 0.0,
+             cache_write_5m=write if write is not None else inp * 1.25,
+             cache_write_1h=write if write is not None else inp * 2.0)
+
+
 def load_models(path=None) -> dict:  # O(S + M)
     data = _load_json(Path(path) if path else CONFIG_DIR / "models.json", "models file")
     if path is None:  # an explicit file wins over superlite.json
         import project_config
         data = project_config.apply_project_prices(data, Path(".").resolve())
-    mult = data.get("cache_write_multipliers", {"5m": 1.25, "1h": 2.0})
-    for m in data.get("models", {}).values():
-        m.setdefault("cache_write_5m", m["input"] * mult.get("5m", 1.25))
-        m.setdefault("cache_write_1h", m["input"] * mult.get("1h", 2.0))
+    for name, m in data.get("models", {}).items():
+        _apply_price(name, m)
         m.setdefault("output_tps", 60)
     return data
 
@@ -153,6 +175,8 @@ def cost_from(feats: dict, peak: int, model: str, models: dict, coef: dict) -> d
         "cache_write": variable,
         "cache_read": calls * avg_ctx,
     }
+    if "input" not in price:  # no price known: tokens only, cost unavailable
+        return {"usd": None, "tokens": {k: int(round(v)) for k, v in tokens.items()}, "unpriced": [model]}
     write_price = price["cache_write_1h" if c.get("cache_ttl") == "1h" else "cache_write_5m"]
     per_m = {"input": price["input"], "output": price["output"], "cache_write": write_price,
              "cache_read": price["cache_read"]}
@@ -194,6 +218,7 @@ def predict_task(task, models: dict, coef: dict) -> dict:  # O(M) via resolve_mo
         "stated_time_min": task.stated_time,
         "stated_context": task.stated_context,
         "cost": cost["usd"],
+        "unpriced": cost.get("unpriced", []),
         "tokens": cost["tokens"],
     }
 
@@ -202,18 +227,23 @@ def predict_plan(plan, models: dict, coef: dict) -> dict:  # O(n)
     tasks = {}
     totals = {"input": 0.0, "output": 0.0, "cache_write": 0.0, "cache_read": 0.0, "total": 0.0}
     minutes = 0.0
+    unpriced: list = []
     for t in plan.tasks:
         p = predict_task(t, models, coef)
         tasks[t.id] = p
         minutes += p["est_time_min"]
+        for m in p["unpriced"]:
+            if m not in unpriced:
+                unpriced.append(m)
         for k in totals:
-            totals[k] += p["cost"][k]
+            totals[k] += (p["cost"] or {}).get(k, 0.0)
     return {
         "tasks": tasks,
         "totals": {
             "tasks": len(tasks),
             "sum_task_min": round(minutes, 3),
             "cost_usd": {k: round(v, 6) for k, v in totals.items()},
+            "unpriced": unpriced,
         },
     }
 

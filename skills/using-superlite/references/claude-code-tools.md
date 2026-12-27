@@ -37,3 +37,7 @@ The default agents above stay the defaults; each slot can be overridden globally
 | orchestrate | yes: nested subagent, relay its `Ruling:` lines |
 
 A configured orchestrator: dispatch the resolved agent with the plan path after approval and relay its `Ruling:` lines verbatim.
+
+## Provider
+
+Profile: `anthropic` (sizes pass as `haiku`, `sonnet`, `opus`). Non-Claude models need an Anthropic-format proxy such as LiteLLM, set with `ANTHROPIC_BASE_URL`. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).

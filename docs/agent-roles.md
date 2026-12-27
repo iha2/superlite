@@ -87,6 +87,10 @@ Harness ids: `claude-code codex cursor gemini hermes muse antigravity pi opencod
 
 `instructions` apply everywhere. A configured orchestrator on Claude Code is dispatched with the plan after approval and relays its `Ruling:` lines. The hook guards (batch, question, fixer tier, coordinator-must-not-edit) keep their original scope, the main session as coordinator: inside a configured orchestrator subagent they do not run, so that build relies on the swarm rules in `agents/orchestrator.md`. Plugin agents are checked against the installation in `installed_plugins.json` that applies to this project.
 
+## Providers and sizes
+
+`model` also takes the sizes `small`, `mid`, `large` (aliases `haiku`, `sonnet`, `opus`) or an exact model ID. A `provider` setting maps sizes to real model IDs for OpenAI, Google or an OpenAI-compatible endpoint, and `status` shows `RECHECK`, `PRICE NEEDED` and `PROBE NEEDED` lines. See [providers.md](providers.md).
+
 ## Migration
 
 The old agent names stay the defaults; use them as slot aliases. A run snapshots the resolved roles with `agent_roles snapshot`.

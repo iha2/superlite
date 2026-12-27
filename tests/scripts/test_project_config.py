@@ -109,16 +109,16 @@ def test_host_candidates_replace_one_job(tmp_path, monkeypatch):
 
 
 def test_model_price_tagged_project(tmp_path, monkeypatch):
-    _write(tmp_path, {"version": 1, "models": {"haiku": {"input": 9}}})
+    import prices
+    _write(tmp_path, {"version": 1, "models": {"haiku": {"input": 9, "output": 18}}})
     monkeypatch.chdir(tmp_path)
-    data = predict.load_models()
-    assert data["models"]["haiku"]["input"] == 9
-    assert data["models"]["haiku"]["source"] == "project"
-    shipped = predict.load_models(ROOT / "skills" / "swarm" / "config" / "models.json")
-    assert shipped["models"]["haiku"]["input"] == 0.10
-    assert "source" not in shipped["models"]["haiku"]
-    prices = metrics.load_prices()
-    assert prices["haiku"][0] == pytest.approx(9 / 1_000_000)
+    got = prices.price_for("haiku")
+    assert got["input"] == 9 and got["output"] == 18
+    assert got["source"] == "project"
+    raw = json.loads((ROOT / "skills" / "swarm" / "config" / "models.json").read_text(encoding="utf-8"))
+    assert "input" not in raw["models"]["haiku"]
+    assert predict.load_models()["models"]["haiku"]["input"] == 9
+    assert metrics.load_prices()["haiku"][0] == pytest.approx(9 / 1_000_000)
 
 
 def test_testprobe_overlay_and_env_wins(tmp_path, monkeypatch):

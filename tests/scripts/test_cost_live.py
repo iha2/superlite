@@ -45,6 +45,7 @@ def test_silent_before_host_reports(tmp_path):
     assert cost.line(str(sl)) is None
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_line_from_host_tokens_with_rates(tmp_path):
     sl = _sl(tmp_path)
     _host_usage(sl)

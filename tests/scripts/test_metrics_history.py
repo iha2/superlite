@@ -5,6 +5,8 @@ import json
 import os
 import time
 
+import pytest
+
 from test_plan_tools import SCRIPTS, run
 from test_routing import mech_plan, mixed, plan, task
 
@@ -55,6 +57,7 @@ def records(tmp_path, p):
     return {r["task"]: r for r in json.loads(cp.out)}
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_metrics_joins_launch_stop_and_splits_a_reused_agent(tmp_path):
     p = mech_plan(tmp_path, 2)
     setup_run(tmp_path)
@@ -74,6 +77,7 @@ def test_metrics_joins_launch_stop_and_splits_a_reused_agent(tmp_path):
         assert k in r["T1"]
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_metrics_cost_uses_model_prices(tmp_path):
     p = mech_plan(tmp_path, 1)
     sl = setup_run(tmp_path)
@@ -132,6 +136,7 @@ def test_history_import_converts_bench_score_files_once(tmp_path, monkeypatch):
         assert row["source"] == "import" and row["slack_min"] == 2.0 and row["tier"] == "haiku"
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_budget_line_warn_and_over_cap(tmp_path):
     header = "**Target-min:** 1\n**Budget-usd:** {cap}\n"
     p = mech_plan(tmp_path, 2)
@@ -311,6 +316,7 @@ def _session_run(tmp_path, turns=4, ctx=1000):
     return sl
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_coordinator_record_from_the_main_transcript(tmp_path):
     sl = _session_run(tmp_path, turns=4, ctx=1000)
     cp = run(METRICS, "--dir", sl, "--json", "--all", cwd=tmp_path)
@@ -333,6 +339,7 @@ def test_output_tokens_are_topped_up_from_text_length(tmp_path):
     assert co["tokens"]["out"] >= 1000
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_reconcile_against_the_stream_log(tmp_path):
     sl = _session_run(tmp_path)
     mine = json.loads(run(METRICS, "--dir", sl, "--json", "--all", cwd=tmp_path).out)
@@ -343,6 +350,7 @@ def test_reconcile_against_the_stream_log(tmp_path):
     assert rc["higher"] == "stream" and abs(rc["diff_pct"]) < 4 and abs(rc["metrics_usd"] - total) < 1e-5
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_budget_shows_the_cost_split_and_the_coordinator_hint(tmp_path):
     sl = _session_run(tmp_path, turns=40, ctx=80_000)
     p = mech_plan(tmp_path, 1)

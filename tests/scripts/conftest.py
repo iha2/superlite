@@ -38,3 +38,16 @@ def _no_multiplexer(monkeypatch):
     """No test sees the developer's herdr/tmux; tests that need one set it (and inject run= or a fake binary)."""
     for k in MUX_VARS:
         monkeypatch.delenv(k, raising=False)
+
+
+@pytest.fixture
+def claude_prices(_isolated_superlite_home):
+    """Remember the old shipped Claude prices (USD/Mtok) in the isolated home: opus 4/20/0.2, sonnet 2/10/0.1, haiku 0.1/0.5/0.01."""
+    from pathlib import Path
+    scripts = str(Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import prices
+    prices.remember("opus", 4.0, 20.0, "test", cache_read=0.2)
+    prices.remember("sonnet", 2.0, 10.0, "test", cache_read=0.1)
+    prices.remember("haiku", 0.1, 0.5, "test", cache_read=0.01)

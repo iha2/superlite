@@ -58,7 +58,7 @@ def build_projection(plan_path) -> dict:  # O(n*(n + e) + n*M)
     return {"v": 1, "saved": datetime.now().isoformat(timespec="seconds"), "plan_sha": _sha(plan_path),
             "wall_min": round(rep["build_min"], 3), "critical_path": list(rep["critical_path"]),
             "critical_path_min": round(rep["critical_path_min"], 3), "peak_width": rep["peak_width"],
-            "sum_task_min": round(sum(times.values()), 3), "cost_usd": pred["totals"]["cost_usd"]["total"],
+            "sum_task_min": round(sum(times.values()), 3), "cost_usd": None if pred["totals"].get("unpriced") else pred["totals"]["cost_usd"]["total"],
             "agents": len(times), "tasks": tasks}
 
 
@@ -303,7 +303,7 @@ def render(c) -> str:  # O(n)
         out += ["", "agent cost table:", "| agent | model | wall_min | tokens | usd |",
                 "| --- | --- | --- | --- | --- |"]
         for r in ct.get("rows") or []:
-            out.append(f"| {r['agent']} | {r['model']} | {r['wall_min']} | {r['tokens']} | {r['usd']} |")
+            out.append(f"| {r['agent']} | {r['model']} | {r['wall_min']} | {r['tokens']} | {'n/a' if r['usd'] is None else r['usd']} |")
         out.append(f"| totals |  | {ct.get('wall_min')} | {ct.get('tokens')} | {ct.get('usd')} |")
         out.append(f"cost source: {ct.get('source', 'est')}")
     out += [""] + [x for x in (c.get("trend"), c.get("lessons")) if x] + ["takeaway: " + takeaway(c)]

@@ -1,0 +1,55 @@
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILES = ("anthropic", "openai", "google", "openai-compatible")
+LINES = ("PRICE NEEDED", "RECHECK", "RECHECK ASK", "PROBE NEEDED")
+
+
+def _text(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def test_providers_doc_lists_profiles_and_lines():
+    t = _text("docs/providers.md")
+    rows = {}
+    for m in re.finditer(r"^\| `([a-z-]+)` \| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|", t, re.M):
+        rows[m.group(1)] = m.groups()[1:]
+    assert set(rows) == set(PROFILES)
+    for name, sizes in rows.items():
+        p = ROOT / "skills/swarm/config/providers" / (name + ".json")
+        if not p.exists():
+            pytest.skip("profile %s not built yet" % name)
+        want = json.loads(p.read_text(encoding="utf-8"))["sizes"]
+        assert sizes == (want["small"], want["mid"], want["large"]), name
+    found = set(re.findall(r"^`(PRICE NEEDED|RECHECK ASK|RECHECK|PROBE NEEDED)[:` ]", t, re.M))
+    assert found == set(LINES)
+
+
+def test_providers_doc_covers_harnesses_and_cli():
+    t = _text("docs/providers.md")
+    for h in ("claude-code", "codex", "opencode", "pi", "hermes", "gemini", "antigravity", "cursor", "kimi"):
+        assert re.search(r"^\| %s \|" % h, t, re.M), h
+    for verb in (r"agent_roles set provider", r"agent_roles probe", r"agent_roles recheck",
+                 r"prices (show|set|unset)"):
+        assert re.search(verb, t), verb
+    assert re.search(r"2026-06-18", t)
+
+
+def test_swarm_says_how_to_handle_lines():
+    t = _text("skills/swarm/SKILL.md")
+    for line in LINES:
+        assert re.search(r"`%s`" % line, t), line
+    assert re.search(r"ask the user in the chat", t, re.I)
+
+
+def test_refs_and_readme_point_to_providers_doc():
+    for p in sorted((ROOT / "skills/using-superlite/references").glob("*-tools.md")):
+        t = p.read_text(encoding="utf-8")
+        assert re.search(r"^## Provider\b", t, re.M), p.name
+        assert re.search(r"docs/providers\.md", t), p.name
+    assert re.search(r"\]\(docs/providers\.md\)", _text("README.md"))
+    assert re.search(r"providers\.md", _text("docs/agent-roles.md"))

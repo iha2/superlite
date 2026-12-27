@@ -45,15 +45,15 @@ def proj(tmp_path):
 
 # ---- 1. prices -------------------------------------------------------------------------------
 
-def test_prices_come_from_models_json(tmp_path, monkeypatch):
-    cfg = json.loads(harness.MODELS_JSON.read_text(encoding="utf-8"))
+def test_prices_come_from_reference_prices(tmp_path, monkeypatch):
+    cfg = json.loads(harness.PRICES_JSON.read_text(encoding="utf-8"))
     s = cfg["models"]["sonnet"]
     assert harness.PRICES["sonnet"] == tuple(x / cfg["per_tokens"] for x in (
         s["input"], s["output"], s["cache_write_5m"], s["cache_write_1h"], s["cache_read"]))
     # An edited file changes the review cost; cache write prices fall back to input x multiplier.
     s.update(input=10.0, output=100.0, cache_read=1.0)
     del s["cache_write_5m"], s["cache_write_1h"]
-    edited = tmp_path / "models.json"
+    edited = tmp_path / "reference_prices.json"
     edited.write_text(json.dumps(cfg), encoding="utf-8")
     prices = harness.load_prices(edited)
     assert prices["sonnet"] == pytest.approx((10e-6, 100e-6, 12.5e-6, 20e-6, 1e-6))

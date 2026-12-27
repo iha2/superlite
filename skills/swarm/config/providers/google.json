@@ -1,0 +1,27 @@
+{
+  "name": "google",
+  "checked": "2026-12-27",
+  "sources": [
+    "https://aistudio.google.com/docs/models",
+    "https://aistudio.google.com/docs/thinking",
+    "https://geminicli.com/docs/core/subagents/"
+  ],
+  "sizes": {
+    "small": "gemini-3.5-flash-lite",
+    "mid": "gemini-helium",
+    "large": "gemini-4-carbon"
+  },
+  "effort": {
+    "low": null,
+    "medium": null,
+    "high": null,
+    "xhigh": null,
+    "max": null
+  },
+  "models_url": "https://generativelanguage.googleapis.com/v1beta/models",
+  "price_list_url": null,
+  "api_key_env": "GEMINI_API_KEY",
+  "base_url": null,
+  "local": false,
+  "notes": "Gemini CLI was replaced by Antigravity CLI (2026-06-18)."
+}

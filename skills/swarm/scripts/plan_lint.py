@@ -15,6 +15,7 @@ if str(HERE) not in sys.path:
 import base  # noqa: E402
 import plan_tools as pt  # noqa: E402
 import proto_lint  # noqa: E402
+from forecast_lines import _price_needed, _run_provider  # noqa: E402,F401
 from plan_schedule import (CTX_CEILING, DEFAULT_SIZE_BAND, ancestors, block_hash, chain_id, dispatched_tasks, edge_notes,
                            effective_context, effective_times, example_issues, find_cycle, parse_taskgraph,
                            schedule_report, split_notes, stable_partition, task_interface, waited_graph)
@@ -422,13 +423,19 @@ def _tiers(plan: Plan, args, run_dir: Path, stable: list) -> tuple[dict, list, s
     tiers = {t: v for t, v in all_tiers.items() if t in stable}
     line = f"stats: n={stats.get('rows', 0)}" + (f" (history gate kept {' '.join(sorted(set(gated)))} off haiku)" if gated else "")
     pred = f"predicted: {rep['total_min']:.1f} min"
+    needed: list = []
     try:  # cost from the predictor (history-refit coefficients when enough rows)
         import predict
-        pred += f", ${predict.predict_plan(plan, predict.load_models(), predict.load_coef())['totals']['cost_usd']['total']:.2f}"
+        totals = predict.predict_plan(plan, predict.load_models(), predict.load_coef())["totals"]
+        if totals.get("unpriced"):
+            pred += f", forecast unavailable (no price for: {', '.join(totals['unpriced'])})"
+            needed = _price_needed(totals["unpriced"], str(plan.path or ""))
+        else:
+            pred += f", ${totals['cost_usd']['total']:.2f}"
     except base.advisory_errors() as e:  # the cost is advisory: logged, the line goes without it
         print(f"predict: cost not computed ({e})", file=sys.stderr)
     pred += " (history-backed)" if stats.get("rows", 0) >= 30 else " (shipped coefficients)"
-    return tiers, list(rep["critical_path"]), line + "; " + pred
+    return tiers, list(rep["critical_path"]), "\n".join([line + "; " + pred] + needed)
 
 
 def _wave0_line(plan_path: str, run_dir: Path, pending: list, sent: set) -> list[str]:

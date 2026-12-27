@@ -484,7 +484,7 @@ def assign_main(argv):  # O(L + a*o*F*len)
     a = ap.parse_args(argv)
     import roles
     try:
-        roles.snapshot(Path.cwd())  # invalid settings stop here, as in the main dispatch
+        roles.snapshot(Path.cwd(), plan_harness(a.plan or load_pool(a.pool).get("plan") or nt.DEFAULT_PLAN))  # invalid settings stop here, as in the main dispatch
     except roles.RolesError as e:
         print(e, file=sys.stderr)
         return 2
@@ -508,6 +508,37 @@ def assign_main(argv):  # O(L + a*o*F*len)
         scores[agent["id"]] = score(agent, graph.get(a.task, []), task["owns"], info)
     print(decide(scores))
     return 0
+
+
+def plan_harness(plan):  # O(plan)
+    """The harness named by $SUPERLITE_HOST or the plan's Execution header, else claude-code; also tells routing."""
+    import roles
+    import routing
+    try:
+        import host_models as hm
+        host = (hm.detect_host(plan) or "").strip().lower()
+    except (OSError, ValueError):
+        host = ""
+    routing.use_host(host)
+    return routing._harness()
+
+
+def recheck_lines(cwd, harness="claude-code"):  # O(slots)
+    """Due RECHECK lines for the configured models; [] when anything is missing or invalid."""
+    try:
+        import providers
+        import recheck
+        import roles
+        prov = roles.provider(cwd, harness)
+        slots = {s: (r.get("model_id") or r["model"]) for s, r in roles.resolve_all(cwd, harness).items()
+                 if r.get("model") and (r.get("sources") or {}).get("model", "default") != "default"}
+        if not slots:
+            return []
+        profile = providers.load(prov["name"])
+        return list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"),
+                                     prov.get("recheck_days", 30)))
+    except (ImportError, ValueError, OSError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
@@ -537,8 +568,9 @@ def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
     if blocked:
         return blocked
     import roles
+    harness = plan_harness(plan)
     try:
-        roles.snapshot(Path.cwd())  # first: invalid settings remove the stale snapshot before anything else
+        roles.snapshot(Path.cwd(), harness)  # first: invalid settings remove the stale snapshot before anything else
         lines, evict = run(plan, a.pool, a.ledger, a.checkpointed, a.running, cap, a.batch)
     except roles.RolesError as e:
         print(str(e), file=sys.stderr)
@@ -550,6 +582,8 @@ def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
         swarm = None
     write_dispatch_json(plan, lines)
     render(lines, evict, swarm)
+    for ln in recheck_lines(Path.cwd(), harness):
+        print(ln, file=sys.stderr)
     try:  # the budget line when it changed (needs .superlite/metrics.jsonl)
         import budget
         budget.maybe_print(plan, str(Path(a.pool).parent))
