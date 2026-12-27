@@ -41,8 +41,6 @@ from terminal_text import clean  # noqa: E402
 TOAST_S = 4.0
 FLASH_S = 3.0
 BOX_ROWS = 3
-BOX_FOOT = "i type · ← back"
-TYPING_FOOT = "⏎ send · /approve · /cancel · esc leave"
 FOCUS_KEYS = ("i", "tab", "enter")
 DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("i", "type"),
                 ("p/→", "plan"), ("o", "preview"), ("v", "tools"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
@@ -50,7 +48,6 @@ TYPING_HINTS = [("⏎", "send"), ("esc", "leave box"), ("F1", "help"), ("↑↓ 
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
-EDIT_KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "backspace": b"\x7f"}
 SCROLL_KEYS = ("pgup", "pgdn", "home", "end")
 
 
@@ -305,29 +302,6 @@ class App(NewRunMixin, BoxMixin):
             if url:
                 return f"browser:{url}"
             self._set_flash(run_previews.NONE)
-
-    def _type(self, k):
-        """A key for the focused input box."""
-        if k == "esc":
-            self.typing = False
-        elif k == "enter":
-            line, self.editor, self.typing = self.editor.buf, line_editor.LineEditor(), False
-            if not line.strip():
-                return
-            qs = self._open_questions()
-            said = self._submit(line)
-            if qs and not self._confirm and not said.startswith(("✗", "⚿")):
-                self._dismissed = qs  # answered by hand: no picker for what is left of this wait
-        elif k in EDIT_KEYS:
-            self.editor.feed(EDIT_KEYS[k])
-        elif len(k) == 1 and k.isprintable():
-            self.editor.feed(k.encode())
-
-    def paste(self):
-        """A paste starts: in the run view its text belongs in the box, never to the shortcuts."""
-        if self.view == "detail" and not self._confirm:
-            self._sync_picker()
-            self.typing = self.typing or self.picker is None
 
     def _submit(self, line):
         d = self.detail
@@ -593,38 +567,6 @@ class App(NewRunMixin, BoxMixin):
             hints = [h for h in DETAIL_HINTS if h[0] != "i"]
         out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
-
-    def _input_box(self, d, cols, now, o):
-        """The bordered input box rows and the cursor (row in box, cell col), None when there is none."""
-        mode = d.mode()
-        title, hold, idle = run_detail.MODES[mode]
-        w, cur = max(cols - 4, 1), None
-        if self.picker is not None and not self._confirm:
-            return self._picker_box(cols, w, now, o)
-        live = mode != "ended" and (self.typing or self._confirm)  # lit and with a cursor only while it takes keys
-        border, tone = "1;36" if live else "2", "1;33" if mode in ("answer", "approve") else ""
-        if self.typing:
-            title += " · typing"
-        if self._confirm:
-            rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
-        elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint, no cursor
-            r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
-            rows, cur = [(t, "") for t in r], ((cr, cc) if self.typing else None)
-        else:
-            rows, cur = [(hold if self.typing else idle, "2")], ((0, 0) if live else None)
-        text, until = self._flash
-        if not (text and now < until):
-            text, until = self._toast
-            tint = "32"
-        else:
-            tint = "31" if text[0] in "✗⚿" else "32"
-        if text and now < until:
-            code = tint
-        else:
-            feet = ({"reopen": "⏎ send · esc leave", "ended": "esc leave"}.get(mode, TYPING_FOOT) if self.typing
-                    else {"ended": "← back"}.get(mode, BOX_FOOT))
-            text, code = feet, "2"
-        return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
 
     def cursor(self):
         """Where the real cursor sits (1-based row, col), or None to hide it."""
