@@ -6,10 +6,12 @@ key() returns "quit", "innomd:<path>" (runtime suspends the pane and runs innomd
 (runtime runs plan_view.install_cmd()), or None.
 Views: welcome, list, new, detail, help, plan_pick, plan_read, install.
 List: up/down/j/k move, enter open, n new run (runs_new form), p plan, o preview, t window, l live, w needs-you, c compact, r refresh,
-? or f1 help, q quit. Detail: text goes to the editor, enter submits, esc back, [ ] prev/next run,
-f1 help, ? help, v tool view and o preview only when the input is empty, up/down/pgup/pgdn scroll the feed, home top,
+? or f1 help, q quit. Detail: i, tab, enter or a paste puts the focus in the input box (typing); there every printable
+key is text, enter submits and leaves, esc leaves and keeps the draft. Outside it: esc back, [ ] prev/next run, p plan,
+? help, v tool view, o preview. Either way f1 is help, up/down/pgup/pgdn scroll the feed, home top,
 end back to following the newest lines. A question wait with structured questions shows a picker in the box (question_picker): it takes
-the keys except pgup/pgdn/home/end/f1 (and [ ] ? p while choosing); esc drops to the plain box for that wait. Plan: enter read, d download all, esc back.
+the keys except pgup/pgdn/home/end/f1 (and [ ] ? p while choosing); esc drops to the plain box, focused, for that wait.
+It never opens over someone typing. Plan: enter read, d download all, esc back.
 """
 import json
 import os
@@ -39,9 +41,12 @@ from terminal_text import clean  # noqa: E402
 TOAST_S = 4.0
 FLASH_S = 3.0
 BOX_ROWS = 3
-BOX_FOOT = "⏎ send · /approve · /cancel · ← back"
-DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("⏎", "send"),
+BOX_FOOT = "i type · ← back"
+TYPING_FOOT = "⏎ send · /approve · /cancel · esc leave"
+FOCUS_KEYS = ("i", "tab", "enter")
+DETAIL_HINTS = [("esc/←", "back"), ("[ ]", "prev/next"), ("i", "type"),
                 ("p/→", "plan"), ("o", "preview"), ("v", "tools"), ("?", "help"), ("↑↓ PgUp/Dn", "scroll")]
+TYPING_HINTS = [("⏎", "send"), ("esc", "leave box"), ("F1", "help"), ("↑↓ PgUp/Dn", "scroll")]
 PICK_HINTS = [("↑↓/j k", "move"), ("⏎/→", "read"), ("d", "download"), ("o", "browser"), ("esc/←", "back")]
 READ_HINTS = [("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("g/G", "top/end"), ("d", "download"), ("o", "browser"),
               ("esc/←", "back")]
@@ -60,6 +65,8 @@ class App(NewRunMixin, BoxMixin):
         self._toast = self._flash = ("", 0.0)
         self._plan_from = self._back = "list"
         self.detail, self.reader, self.editor = None, None, line_editor.LineEditor()
+        self.typing = False  # the detail's input box has the focus: printable keys are text, not shortcuts
+        self._drafts = {}  # run ref -> the editor left with unsent text
         self._feed_top = None  # (absolute feed line, wrapped row in it) at the top while scrolled up; None follows
         self.picker = self._dismissed = None  # the open question picker; the questions esc set aside for this wait
         self._built = (None, 0, 0, None)  # the last (feed items, dropped, cols, wrapped feed): see _feed
@@ -237,10 +244,12 @@ class App(NewRunMixin, BoxMixin):
         self.model.select(0)  # pin the selection
         if self.detail is not None:
             self.detail.close()
+            if self.editor.buf:
+                self._drafts[self.detail.ref] = self.editor
         self.detail = run_detail.Detail(self.p, run)
         self.detail.verbose = self.verbose
         self.detail.start()
-        self.editor = line_editor.LineEditor()
+        self.editor, self.typing = self._drafts.pop(run["ref"], None) or line_editor.LineEditor(), False
         self._feed_top = None
         self.picker, self._dismissed = None, None
         self._confirm, self._flash, self._ask = False, ("", 0.0), ""
@@ -259,31 +268,14 @@ class App(NewRunMixin, BoxMixin):
                 pk.stage == "pick" and k in ("[", "]", "?", "p")):
             res = pk.key(k)
             if res == ("cancel",):
-                self._dismissed, self.picker = pk.qs, None
+                self._dismissed, self.picker, self.typing = pk.qs, None, True
             elif res and res[0] == "send":
                 said = self._submit(res[1])
                 if not said.startswith(("✗", "⚿")):  # failed: keep the picker for a retry
                     self._dismissed, self.picker = pk.qs, None
             return
-        if k == "esc" or (k == "left" and not self.editor.buf):
-            d.close()
-            self.view = "list"
-        elif k == "right" and not self.editor.buf:
-            self._open_plan("detail")
-        elif k == "f1" or (k == "?" and not self.editor.buf):
+        if k == "f1":
             self._back, self.view = "detail", "help"
-        elif k in ("[", "]") and not self.editor.buf:
-            self._step(1 if k == "]" else -1)
-        elif k == "p" and not self.editor.buf:
-            self._open_plan("detail")
-        elif k == "v" and not self.editor.buf:  # one line per tool call, or one summary per run of them
-            self.verbose = d.verbose = not d.verbose
-            self._feed_top = feed_scroll.settle(self._feed_top, self._feed(self.size()[0]))
-        elif k == "o" and not self.editor.buf:
-            url = run_previews.latest_url(d.events() + run_previews.fetch_events(self.p, d.ref))  # feed may be partial
-            if url:
-                return f"browser:{url}"
-            self._set_flash(run_previews.NONE)
         elif k in ("up", "down"):
             self._scroll_feed(1 if k == "down" else -1)
         elif k in ("pgup", "pgdn"):
@@ -292,13 +284,50 @@ class App(NewRunMixin, BoxMixin):
             self._scroll_feed(-(1 << 30))
         elif k == "end":
             self._feed_top = None
+        elif self.typing:
+            self._type(k)
+        elif k in ("esc", "left"):
+            d.close()
+            self.view = "list"
+        elif k in FOCUS_KEYS:
+            self.typing = d.mode() != "ended"  # a cancelled run takes no text
+        elif k in ("right", "p"):
+            self._open_plan("detail")
+        elif k == "?":
+            self._back, self.view = "detail", "help"
+        elif k in ("[", "]"):
+            self._step(1 if k == "]" else -1)
+        elif k == "v":  # one line per tool call, or one summary per run of them
+            self.verbose = d.verbose = not d.verbose
+            self._feed_top = feed_scroll.settle(self._feed_top, self._feed(self.size()[0]))
+        elif k == "o":
+            url = run_previews.latest_url(d.events() + run_previews.fetch_events(self.p, d.ref))  # feed may be partial
+            if url:
+                return f"browser:{url}"
+            self._set_flash(run_previews.NONE)
+
+    def _type(self, k):
+        """A key for the focused input box."""
+        if k == "esc":
+            self.typing = False
         elif k == "enter":
-            line, self.editor = self.editor.buf, line_editor.LineEditor()
-            self._submit(line)
+            line, self.editor, self.typing = self.editor.buf, line_editor.LineEditor(), False
+            if not line.strip():
+                return
+            qs = self._open_questions()
+            said = self._submit(line)
+            if qs and not self._confirm and not said.startswith(("✗", "⚿")):
+                self._dismissed = qs  # answered by hand: no picker for what is left of this wait
         elif k in EDIT_KEYS:
             self.editor.feed(EDIT_KEYS[k])
         elif len(k) == 1 and k.isprintable():
             self.editor.feed(k.encode())
+
+    def paste(self):
+        """A paste starts: in the run view its text belongs in the box, never to the shortcuts."""
+        if self.view == "detail" and not self._confirm:
+            self._sync_picker()
+            self.typing = self.typing or self.picker is None
 
     def _submit(self, line):
         d = self.detail
@@ -312,10 +341,13 @@ class App(NewRunMixin, BoxMixin):
             self._set_flash(res)
         return res or ""
 
+    def _open_questions(self):
+        d = self.detail
+        return d.state.open_questions() if d is not None and d.mode() == "answer" else []
+
     def _sync_picker(self):
         """Open the picker for a question wait with structured questions; close it when that wait ends."""
-        d = self.detail
-        qs = d.state.open_questions() if d is not None and not self._confirm and d.mode() == "answer" else []
+        qs = self._open_questions() if not self._confirm and not self.typing else []
         if not qs or qs == self._dismissed:
             self.picker = None
         elif self.picker is None or self.picker.qs != qs:
@@ -369,7 +401,6 @@ class App(NewRunMixin, BoxMixin):
         i = refs.index(self.detail.ref) + delta
         if 0 <= i < len(vis):
             self.model._sel = refs[i]
-            self.editor = line_editor.LineEditor()
             self._open_detail()
 
     def _k_help(self, k, now):
@@ -555,25 +586,32 @@ class App(NewRunMixin, BoxMixin):
         out = [clip(d.header(pos, len(vis), o), cols), clip(self._feed_rule(cols, feed, o), cols),
                *[clip(s, cols) for s in body], *[""] * (n - len(body))]  # clip still guards a cell wider than cols
         top = len(out)
-        hints = self.picker.hints() if self.picker is not None else DETAIL_HINTS
+        hints = TYPING_HINTS if self.typing else DETAIL_HINTS
+        if self.picker is not None:
+            hints = self.picker.hints()
+        elif d.mode() == "ended" and not self.typing:
+            hints = [h for h in DETAIL_HINTS if h[0] != "i"]
         out += [clip(s, cols) for s in (*box, *self._strip(rows, box), runs_render.hints(hints, o))]
         return out, (top + 2 + cur[0], cur[1] + 3) if cur else None
 
     def _input_box(self, d, cols, now, o):
         """The bordered input box rows and the cursor (row in box, cell col), None when there is none."""
         mode = d.mode()
-        title, hold = run_detail.MODES[mode]
+        title, hold, idle = run_detail.MODES[mode]
         w, cur = max(cols - 4, 1), None
         if self.picker is not None and not self._confirm:
             return self._picker_box(cols, w, now, o)
-        border, tone = ("2", "") if mode == "ended" else ("1;36", "1;33" if mode in ("answer", "approve") else "")
+        live = mode != "ended" and (self.typing or self._confirm)  # lit and with a cursor only while it takes keys
+        border, tone = "1;36" if live else "2", "1;33" if mode in ("answer", "approve") else ""
+        if self.typing:
+            title += " · typing"
         if self._confirm:
             rows = [(t, "33") for t in runs_render.edit_rows(self._ask, 0, w)[0]]
         elif self.editor.buf and mode != "ended":  # ended (cancelled) shows its hint, no cursor
             r, cr, cc = runs_render.edit_rows(self.editor.buf, self.editor.cur, w)
-            rows, cur = [(t, "") for t in r], (cr, cc)
+            rows, cur = [(t, "") for t in r], ((cr, cc) if self.typing else None)
         else:
-            rows, cur = [(hold, "2")], (None if mode == "ended" else (0, 0))
+            rows, cur = [(hold if self.typing else idle, "2")], ((0, 0) if live else None)
         text, until = self._flash
         if not (text and now < until):
             text, until = self._toast
@@ -583,7 +621,9 @@ class App(NewRunMixin, BoxMixin):
         if text and now < until:
             code = tint
         else:
-            text, code = {"reopen": "⏎ send · ← back", "ended": "← back"}.get(mode, BOX_FOOT), "2"
+            feet = ({"reopen": "⏎ send · esc leave", "ended": "esc leave"}.get(mode, TYPING_FOOT) if self.typing
+                    else {"ended": "← back"}.get(mode, BOX_FOOT))
+            text, code = feet, "2"
         return runs_render.input_box(cols, o, title, rows, text, border=border, tone=tone, foot_code=code), cur
 
     def cursor(self):

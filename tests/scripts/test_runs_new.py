@@ -158,6 +158,7 @@ def test_n_is_plain_text_in_the_detail_editor(fake, tmp_path, clock):
     a = make(fake, tmp_path, clock)
     a.key("enter")
     assert a.view == "detail"
+    a.key("i")
     a.key("n")
     assert a.view == "detail" and a.editor.buf == "n"
 

@@ -78,6 +78,7 @@ def test_acceptance_flow(fake, tmp_path, clock):
     a.key("enter")
     assert a.view == "detail"
     assert "tick-run-1" in a.screen()[0] and "[1/" in a.screen()[0]
+    a.key("i")
     for ch in "hello":
         a.key(ch)
     a.key("enter")
@@ -131,6 +132,7 @@ def test_help_question_mark_rules(fake, tmp_path, clock):
     assert a.view == "help"
     a.key("esc")
     assert a.view == "detail"
+    a.key("i")
     a.key("h")
     a.key("?")
     assert a.view == "detail" and a.editor.buf == "h?"
@@ -141,6 +143,7 @@ def test_help_question_mark_rules(fake, tmp_path, clock):
 def test_cancel_confirm(fake, tmp_path, clock):
     a = make(fake, tmp_path, clock)
     open_run(a, "swarm-lint")
+    a.key("i")
     for ch in "/cancel":
         a.key(ch)
     a.key("enter")
@@ -149,6 +152,7 @@ def test_cancel_confirm(fake, tmp_path, clock):
     a.key("x")  # any other key keeps it, and is not typed
     assert "kept running" in text(a) and a.editor.buf == ""
     assert not any(c[0] == "cancel" for c in fake.calls)
+    a.key("i")
     for ch in "/cancel":
         a.key(ch)
     a.key("enter")
@@ -390,6 +394,7 @@ def test_arrows_move_cursor_when_text_typed(tmp_path, clock):
     fake = runs_fake.FakeFactory(clock=clock[0])
     a = make(fake, tmp_path, clock)
     open_run(a, "swarm-lint")
+    a.key("i")
     a.key("h")
     a.key("i")
     a.key("left")
@@ -533,12 +538,17 @@ def test_integrated_screen_shows_box_placeholder_and_cursor(tmp_path, cols):
     scr = h.screen()
     rows, top = box(scr)
     assert len(rows) == 3 and rows[0].startswith("╭─ nudge ─") and rows[0].endswith("╮"), scr
-    assert rows[1].startswith("│ type a nudge and press ⏎") and rows[1].endswith(" │")
-    assert rows[2].startswith("╰─ ⏎ send · /approve · /cancel · ← back ─") and rows[2].endswith("╯")
+    assert rows[1].startswith("│ press i to type a nudge") and rows[1].endswith(" │")
+    assert rows[2].startswith("╰─ i type · ← back ─") and rows[2].endswith("╯")
     assert "nudge› " not in "\n".join(scr)
     assert all(tw(ln) <= cols for ln in scr), scr
     assert scr[-1].startswith("esc/← back")  # hints keep the last row
-    # the real cursor sits at the start of the content row; typing replaces the placeholder
+    assert h.app.cursor() is None
+    # focused: the real cursor sits at the start of the content row; typing replaces the placeholder
+    h.key(b"i")
+    rows, top = box(h.screen())
+    assert rows[1].startswith("│ type a nudge and press ⏎")
+    assert rows[2].startswith("╰─ ⏎ send · /approve · /cancel · esc leave ─") and rows[2].endswith("╯")
     assert h.app.cursor() == (top + 2, 3)
     h.key(b"hi")
     rows, top = box(h.screen())
@@ -548,9 +558,10 @@ def test_integrated_screen_shows_box_placeholder_and_cursor(tmp_path, cols):
     assert painted.rstrip().endswith(f"\x1b[{top + 2};5H\x1b[?25h"), painted[-60:]
     g = vt_screen(painted, cols, 40)
     assert g[top + 1].startswith("│ hi"), g
-    h.key(b"\x1b")  # back to the list: the cursor goes away
+    h.key(b"\x1b")  # out of the box: the cursor goes away
     assert h.app.cursor() is None
     assert h.out.getvalue().rstrip().endswith("\x1b[?25l")
+    h.key(b"\x1b")  # back to the list
     h.quit()
 
 
@@ -561,8 +572,9 @@ def test_integrated_screen_shows_box_placeholder_and_cursor(tmp_path, cols):
 ])
 def test_title_and_placeholder_per_mode(fake, tmp_path, clock, name, title, hold):
     a = opened(fake, tmp_path, clock, name)
+    a.key("i")
     rows, _ = box(a.screen())
-    assert rows[0].startswith(f"╭─ {title} ─") and hold in rows[1]
+    assert rows[0].startswith(f"╭─ {title} · typing ─") and hold in rows[1]
     a.color = True
     scr = "\n".join(a.screen())
     assert f"\x1b[1;36m" in scr and f"\x1b[2m{hold}" in scr
@@ -585,6 +597,7 @@ def test_cancelled_run_box_is_dim_and_has_no_cursor(fake, tmp_path, clock):
 def test_long_text_wraps_three_rows_then_scrolls(fake, tmp_path, clock, cols):
     a = opened(fake, tmp_path, clock, "swarm-lint", cols)
     w = cols - 4
+    a.key("i")
     for ch in "x" * (w + 5):
         a.key(ch)
     rows, top = box(a.screen())
@@ -597,13 +610,13 @@ def test_long_text_wraps_three_rows_then_scrolls(fake, tmp_path, clock, cols):
     assert len(rows) == 5, rows  # three content rows at most
     assert rows[3].rstrip(" │").endswith(("a", "b")) and a.cursor()[0] == top + 4
     assert all(tw(ln) <= cols for ln in scr)
-    assert len(scr) <= 30 and scr[-1].startswith("esc/←")
+    assert len(scr) <= 30 and scr[-1].startswith("⏎ send")
 
 
 def test_feed_shrinks_by_the_box(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint", 100, 30)
     assert len(a.screen()) == 30
-    a.key("x")
+    a.key("i")
     for _ in range(100):
         a.key("x")
     assert len(a.screen()) == 30  # taller box, shorter feed, same frame
@@ -611,6 +624,7 @@ def test_feed_shrinks_by_the_box(fake, tmp_path, clock):
 
 def test_confirm_renders_in_the_box_and_flash_reports(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint", 52)
+    a.key("i")
     for ch in "/cancel":
         a.key(ch)
     a.key("enter")
@@ -623,17 +637,19 @@ def test_confirm_renders_in_the_box_and_flash_reports(fake, tmp_path, clock):
     assert "⊘ cancel sent" in rows[-1]
     clock[1][0] += 3.5  # the flash lasts 3 s
     rows, _ = box(a.screen())
-    assert "cancel sent" not in rows[-1] and "⏎ send" in rows[-1]
+    assert "cancel sent" not in rows[-1] and "i type" in rows[-1]
 
 
 def test_send_flashes_green_and_errors_red_for_three_seconds(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint")
     a.color = True
+    a.key("i")
     for ch in "go":
         a.key(ch)
     a.key("enter")
     assert "\x1b[32m→ queued" in "\n".join(a.screen())
     a.detail._send = lambda line: (None, "✗ server down")
+    a.key("i")
     a.key("x")
     a.key("enter")
     assert "\x1b[31m✗ server down" in "\n".join(a.screen())
@@ -643,6 +659,7 @@ def test_send_flashes_green_and_errors_red_for_three_seconds(fake, tmp_path, clo
 
 def test_answer_box_flashes_answered(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "migrate-db-index")
+    a.key("i")
     for ch in "btree":
         a.key(ch)
     a.key("enter")
@@ -653,11 +670,12 @@ def test_answer_box_flashes_answered(fake, tmp_path, clock):
 def test_ascii_and_no_color_boxes(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint", 52)
     a.ascii = True
+    a.key("i")
     scr = a.screen()
     rows, _ = box(scr)
-    assert rows[0].startswith("+- nudge -") and rows[0].endswith("+")
+    assert rows[0].startswith("+- nudge - typing -") and rows[0].endswith("+")
     assert rows[1].startswith("| type a nudge and press Enter") and rows[1].endswith(" |")
-    assert rows[2].startswith("+- Enter send - /approve - /cancel - <- back -") and rows[2].endswith("+")
+    assert rows[2].startswith("+- Enter send - /approve - /cancel - esc leave -") and rows[2].endswith("+")
     assert all(ord(c) < 128 for ln in rows for c in ln)
     assert "\x1b" not in "\n".join(scr)  # NO_COLOR: color stays off
     a2 = opened(fake, tmp_path, clock, "swarm-lint", 52)
@@ -666,6 +684,7 @@ def test_ascii_and_no_color_boxes(fake, tmp_path, clock):
 
 def test_box_never_wider_than_cols_with_wide_text(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "swarm-lint", 20)
+    a.key("i")
     for ch in "界" * 30:
         a.key(ch)
     scr = a.screen()
@@ -886,6 +905,7 @@ def test_feed_scroll_resets_on_run_switch_and_reopen(fake, tmp_path, clock):
 
 def test_scroll_keys_leave_the_input_box_alone(fake, tmp_path, clock):
     a, feed = scrolled(fake, tmp_path, clock)
+    a.key("i")
     for ch in "hi Gg":
         a.key(ch)
     assert a.editor.buf == "hi Gg" and a._feed_top is None  # g/G are text here, not top/end
@@ -982,7 +1002,7 @@ def test_esc_drops_to_the_plain_box_for_this_wait(fake, tmp_path, clock):
     a.key("down")
     a.key("esc")
     rows, _ = box(a.screen())
-    assert rows[0].startswith("╭─ answer ─") and "type your answer" in rows[1]
+    assert rows[0].startswith("╭─ answer · typing ─") and "type your answer" in rows[1]
     for ch in "my own words":
         a.key(ch)
     assert a.editor.buf == "my own words"
@@ -991,8 +1011,9 @@ def test_esc_drops_to_the_plain_box_for_this_wait(fake, tmp_path, clock):
     assert a.view == "detail"
 
 
-def test_esc_twice_leaves_the_detail(fake, tmp_path, clock):
+def test_esc_leaves_the_picker_the_box_and_the_detail(fake, tmp_path, clock):
     a = asking(fake, tmp_path, clock)
+    a.key("esc")
     a.key("esc")
     a.key("esc")
     assert a.view == "list" and responds(fake) == []
@@ -1051,6 +1072,7 @@ def test_no_questions_keeps_the_plain_answer_box(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "migrate-db-index")
     rows, _ = box(a.screen())
     assert rows[0].startswith("╭─ answer ─")
+    a.key("i")
     for ch in "btree":
         a.key(ch)
     a.key("enter")
@@ -1174,10 +1196,10 @@ def test_v_toggles_one_line_per_tool_and_keeps_the_view(fake, tmp_path, clock):
 
 def test_v_is_text_while_typing_and_listed_in_hints_and_help(fake, tmp_path, clock):
     a = tooled(fake, tmp_path, clock)
-    a.key("h")
+    assert "v tools" in a.screen()[-1]
+    a.key("i")
     a.key("v")
-    assert a.editor.buf == "hv" and not a.detail.verbose
-    assert "v tools" in a.screen()[-1] or "v tools" in text(a)
+    assert a.editor.buf == "v" and not a.detail.verbose
     assert "v  tool calls" in "\n".join(plan_view.help_lines(100, {}))
 
 
@@ -1223,8 +1245,9 @@ def test_agents_strip_yields_to_the_picker(fake, tmp_path, clock):
 def test_failed_run_box_offers_reopen_with_a_cursor(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "cache-warmup")
     assert a.detail.mode() == "reopen"
+    a.key("i")
     rows, top = box(a.screen())
-    assert rows[0].startswith("╭─ reopen ─") and "type an instruction to reopen this run ⏎" in rows[1]
+    assert rows[0].startswith("╭─ reopen · typing ─") and "type an instruction to reopen this run ⏎" in rows[1]
     assert a.cursor() is not None
     a.color = True
     assert "\x1b[1;36m" in "\n".join(a.screen())
@@ -1232,6 +1255,7 @@ def test_failed_run_box_offers_reopen_with_a_cursor(fake, tmp_path, clock):
 
 def test_typing_into_a_done_run_reopens_it(fake, tmp_path, clock):
     a = opened(fake, tmp_path, clock, "docs-tools-table")
+    a.key("i")
     for ch in "add a row":
         a.key(ch)
     a.key("enter")
@@ -1244,6 +1268,7 @@ def test_typing_into_a_done_run_reopens_it(fake, tmp_path, clock):
 def test_reopen_on_an_older_cloud_flashes_why(fake, tmp_path, clock):
     fake.reopens = False
     a = opened(fake, tmp_path, clock, "cache-warmup")
+    a.key("i")
     for ch in "again":
         a.key(ch)
     a.key("enter")
@@ -1253,13 +1278,14 @@ def test_reopen_on_an_older_cloud_flashes_why(fake, tmp_path, clock):
 
 
 @pytest.mark.parametrize("name,status,foot", [
-    ("cache-warmup", None, "⏎ send · ← back"),
+    ("cache-warmup", None, "⏎ send · esc leave"),
     ("swarm-lint", "cancelled", "← back"),
 ])
 def test_ended_box_footer_drops_approve_and_cancel(fake, tmp_path, clock, name, status, foot):
     a = opened(fake, tmp_path, clock, name)
     if status:
         a.detail.run["status"] = status
+    a.key("i")
     rows, _ = box(a.screen())
     assert foot in rows[-1] and "/approve" not in rows[-1] and "/cancel" not in rows[-1]
 
@@ -1267,6 +1293,7 @@ def test_ended_box_footer_drops_approve_and_cancel(fake, tmp_path, clock, name, 
 def test_a_later_wait_with_the_same_questions_gets_the_picker_again(fake, tmp_path, clock):
     a = asking(fake, tmp_path, clock)
     a.key("esc")  # this wait: the plain box
+    a.key("esc")
     assert box(a.screen())[0][0].startswith("╭─ answer ─")
     ref = a.detail.ref
     a.event({"id": 950, "kind": "status", "data": {"ref": ref, "to": "running"}})

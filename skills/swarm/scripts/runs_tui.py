@@ -228,6 +228,10 @@ class Runtime:
             self.app.model.touch(now)
         if key in ("\x1b[200~", "\x1b[201~"):
             self._pasting = now if key == "\x1b[200~" else None
+            start = getattr(self.app, "paste", None)
+            if self._pasting is not None and start is not None:
+                with self.lock:
+                    start()
             return None
         if self._pasting is not None and (key == "\x1b" or now - self._pasting > PASTE_S):
             self._pasting = None  # an unterminated paste that went quiet: Enter is Enter again
