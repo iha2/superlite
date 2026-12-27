@@ -8,8 +8,8 @@ real model ID for one provider. Superlite ships profiles for Anthropic (today's 
 Google (Gemini) and one generic **OpenAI-compatible** profile that covers local servers (Ollama, LM Studio, vLLM,
 llama.cpp) and hosted routers (OpenRouter, Together, Groq, Fireworks). For open models the defaults are chosen for
 reliable tool calling, and a probe checks that a configured model can actually use tools on your setup.
-**Cost is never read from a file: it comes from what the provider reports, live.** **Stale model choices are always
-shown to you.** With no setting under Claude Code, the agents and dispatch are unchanged.
+**Cost is never read from a file: it comes from what the provider reports, live; when a forecast price is unknown,
+superlite asks you.** **Model choices are rechecked on a schedule, and you are told what the recheck found.** With no setting under Claude Code, the agents and dispatch are unchanged.
 
 ## What you will get
 - **Profiles** in `skills/swarm/config/providers/<name>.json`, each with the three sizes and their model IDs, an effort
@@ -29,15 +29,22 @@ shown to you.** With no setting under Claude Code, the agents and dispatch are u
     per-request `usage.cost` (OpenRouter returns it), or a provider's usage API where one exists.
   - Forecasts and budgets use the provider's live price list where it publishes one (for example OpenRouter's models
     endpoint), fetched when needed, cached for one day, with the fetch time shown.
-  - Where a provider reports neither, the run shows its tokens and "cost not reported by <provider>", never a guess.
-    Local models report $0.
-- **Staleness, shown to you:**
-  - `agent_roles status`, `resolve`, every dispatch and the run report print a line when a profile's model choices are
-    older than 30 days: `openai profile checked 2026-12-26 (45 days ago): model names may be out of date`.
-  - Where the provider lists its models (`/v1/models`, Ollama's `/api/tags`, Gemini's models list), `status` checks
-    each slot's model is still offered and warns when it is gone or renamed.
-  - A slot whose model has no passing probe, or a probe older than its profile, is flagged too.
-  - A live price list older than its one-day cache is refreshed; if it cannot be, its age is shown with the forecast.
+  - **Unknown forecast price: ask in the chat.** When a forecast needs a model's price and no live price list has it,
+    the coordinator asks you once in the chat: give the price, let superlite search the web for it (it shows what it
+    found and the source, and you confirm), or skip the forecast. The answer is kept per model with its source and date
+    and reused until that model's next recheck. Superlite never guesses a price.
+  - Actual cost after a run: where the provider reports none, the run shows its tokens and "cost not reported by
+    <provider>". Local models report $0.
+- **Rechecks, and what they found, shown to you:**
+  - The threshold (default 30 days) is **when superlite rechecks**, not when a model is called stale. A profile or
+    a remembered price older than it is rechecked the next time it is used: the live model list where the provider
+    publishes one (`/v1/models`, Ollama's `/api/tags`, Gemini's models list) and the live price list.
+  - Nothing is reported when the recheck confirms the model is still offered. You are told when a model is gone or
+    renamed, when a price changed, or when the recheck could not run ("could not check, last confirmed 2026-12-26");
+    that line appears in `status`, `resolve`, dispatch and the run report.
+  - Where a provider publishes no model list, the recheck asks you in the chat, the same way as a price: still right,
+    search the web, or change it.
+  - A slot whose model has no passing probe, or whose probe predates a model change, is flagged.
 - **Probe:** `superlite-cli agent_roles probe <slot>` asks the slot's agent, through the harness, to read a file, make
   one edit and run one command in a scratch folder, and reports pass or fail with the step that broke.
 - **Docs:** `docs/providers.md` (profiles, choosing one, connecting each harness to a local server or router, cost
@@ -51,7 +58,8 @@ shown to you.** With no setting under Claude Code, the agents and dispatch are u
 | `provider` setting | Layers, CLI, automatic choice per harness, clear errors | S | a careful helper |
 | Dispatch + host map | Dispatch lines and the Cursor/host map use the profile's model IDs | M | a careful helper |
 | Live cost | Reported cost from the harness or provider; live price lists for forecasts, cached a day; $0 local; "not reported" otherwise | M | a careful helper |
-| Staleness | Profile age, live model-list check, probe age; shown in status, resolve, dispatch and the run report | S | a careful helper |
+| Rechecks | Recheck schedule, live model-list and price-list checks, chat questions when nothing is published, findings in status, resolve, dispatch and the report | S | a careful helper |
+| Chat questions | Ask the user for an unknown price or an unlisted model (give it, web search with source, or skip); remember the answer with source and date | S | a careful helper |
 | Probe | Tool-use check through the harness, result recorded | M | a careful helper |
 | Docs + harness refs | providers.md, harness setup for local servers and routers | S | a fast helper |
 | Tests | Unit, CLI, and a golden "no setting under Claude Code" test, with each part | | |
@@ -65,9 +73,10 @@ flowchart LR
   F --> R["roles.resolve: size to model ID"]
   R --> D["dispatch / wave0 / host map"]
   F --> C["cost: reported by provider, live prices"]
-  F --> SL["staleness: age, live model list"]
+  F --> SL["recheck: model list, prices"]
+  SL --> ASK["ask in chat when unknown"]
   R --> Q["agent_roles probe"]
-  SL --> ST["status / dispatch / report warnings"]
+  SL --> ST["status / dispatch / report findings"]
   Q --> ST
 ```
 
@@ -100,7 +109,7 @@ flowchart LR
   B --> C["Wave 3: provider setting"]
   B --> D["Wave 3: dispatch + host map"]
   B --> E["Wave 3: live cost"]
-  B --> F["Wave 3: staleness + probe"]
+  B --> F["Wave 3: rechecks, chat questions, probe"]
   C --> G["Wave 4: docs + harness refs"]
   D --> G
   E --> G
@@ -114,16 +123,18 @@ flowchart LR
   together, groq) as thin copies of openai-compatible.
 - **Exact model IDs:** allowed for non-Anthropic profiles (default) | sizes only everywhere.
 - **Local cost:** $0 (default) | "not reported".
-- **Forecasts where a provider has no live price list** (the research checks Anthropic, OpenAI and Google): show
-  "forecast unavailable, no live prices" and use only the reported cost after the run (default) | something else you
-  prefer. Today's `config/models.json` stops being a price source either way.
-- **Staleness threshold:** 30 days (default) | your number.
+- **Unknown forecast price:** ask you in the chat: give it, web search (shown with its source, you confirm), or skip
+  (your direction). Today's `config/models.json` stops being a price source.
+- **Recheck interval:** 30 days (default) | your number. It schedules a recheck; it does not mark a model stale.
 - **Probe:** opt-in command plus the warnings (default) | required before a non-default model can dispatch.
 - **Run the whole test suite at finish?** no, affected tests only (default) | yes.
 
 ## Risks
-- **Model names go stale fast.** Picks carry a `checked` date and sources; you are told when a profile is older than
-  30 days, when a provider no longer lists a model, and when a probe is missing or old.
+- **Model names and prices change.** Picks and remembered prices carry a source and a date; they are rechecked on the
+  interval, and you hear only what changed or could not be checked.
+- **A question in the chat needs you.** Price and model questions are asked once per model and remembered; in AI
+  orchestrator mode the run skips the forecast instead of waiting, and says so.
+- **A web search can find a wrong price.** Superlite shows the source and waits for your confirmation before using it.
 - **Some providers report no cost or no prices.** Then superlite says so and shows tokens instead of guessing. A plan's
   `**Budget-usd:**` cap warns that it cannot be enforced for that provider rather than enforcing a guessed number.
 - **Live lookups need the network and can fail.** Price lists and model lists are fetched only when needed, cached a
@@ -150,8 +161,11 @@ flowchart LR
 - `set fix.tier3 model=qwen3.6-27b` works on openai-compatible and is refused on anthropic with a clear message.
 - A run through OpenRouter shows the cost OpenRouter reported; a local run shows $0; a provider that reports no cost
   shows tokens and "cost not reported by <provider>".
-- With a profile checked 45 days ago, `status`, dispatch and the report print the staleness line; a slot whose model the
-  provider no longer lists gets a warning; a failed lookup shows "could not check" and dispatch still runs.
+- With a profile checked 45 days ago, the next use rechecks it: a model still offered prints nothing; one the provider
+  no longer lists gets a warning in `status`, dispatch and the report; a failed lookup shows "could not check, last
+  confirmed <date>" and dispatch still runs.
+- A forecast for a model with no live price asks in the chat; "search" shows a price with its source for you to
+  confirm; the confirmed price is reused until the next recheck.
 - `agent_roles probe review` passes against a working local model and fails, naming the step, against one that cannot
   call tools.
 - Full test suite green apart from the known baseline failures.
