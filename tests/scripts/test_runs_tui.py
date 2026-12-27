@@ -1135,3 +1135,29 @@ def test_a_slow_first_key_ends_the_burst(monkeypatch):
     r.app.key = lambda k: (t.__setitem__(0, t[0] + 0.1), real(k))[1]  # each key takes 100 ms
     assert r._loop() is None
     assert r.draws == [["a"], ["a", "b"]]
+
+
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGWINCH"), reason="no SIGWINCH")
+def test_resize_signal_never_waits_on_the_event_queue():
+    """A resize lands while the main loop is inside q.get(): the handler must not wait on the queue's lock,
+    which the interrupted main thread holds (a hang that froze the pane on its welcome screen)."""
+    import signal
+    r = rt(signals=True)
+    saved: dict = {}
+    r._install_signals(saved)
+    try:
+        handler = signal.getsignal(signal.SIGWINCH)
+        held = getattr(r.q, "mutex", None)  # what an interrupted q.get() holds, if the queue has one
+        if held is not None:
+            held.acquire()
+        try:
+            t = threading.Thread(target=handler, args=(signal.SIGWINCH, None), daemon=True)
+            t.start()
+            t.join(2)
+            assert not t.is_alive(), "the SIGWINCH handler blocked on the event queue"
+        finally:
+            if held is not None:
+                held.release()
+        assert r.q.get_nowait() is runs_tui._WAKE
+    finally:
+        r._restore_signals(saved)

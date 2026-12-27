@@ -110,7 +110,9 @@ class Runtime:
         self.sleep = sleep or self.stop.wait
         self.lock = threading.RLock()       # app, output
         self.read_lock = threading.Lock()   # the reader owns stdin while it holds this
-        self.q: queue.Queue = queue.Queue()
+        # SimpleQueue: put() is reentrant, so the SIGWINCH handler can call it while the main thread it
+        # interrupted is inside q.get(); a Queue's lock would be held there and the pane would freeze.
+        self.q: queue.SimpleQueue = queue.SimpleQueue()
         self.raw = None
         self._vt = None
         self._last = None
