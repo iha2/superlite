@@ -39,7 +39,11 @@ class BoxMixin:
         """A paste starts: in the run view its text belongs in the box, never to the shortcuts."""
         if self.view == "detail" and not self._confirm:
             self._sync_picker()
-            self.typing = self.typing or self.picker is None
+            pk = self.picker
+            self.typing = self.typing or pk is None
+            if pk is not None and pk.stage == "pick":  # choosing an option: the text is this question's Other answer
+                pk.cur = len(pk.q["options"])
+                pk.key("enter")
 
     def _feed_rule(self, cols, feed, o):
         """The rule under the header; while scrolled up it says how many lines arrived and how to follow again."""

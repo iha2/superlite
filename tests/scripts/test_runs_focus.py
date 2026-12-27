@@ -183,3 +183,13 @@ def test_a_typed_answer_does_not_bring_the_picker_back(fake, tmp_path, clock):
     a.key("enter")
     a.screen()
     assert a.picker is None and not a.typing
+
+
+def test_a_paste_while_choosing_an_option_is_the_other_answer(fake, tmp_path, clock):
+    a = asked(fake, tmp_path, clock)
+    ref = a.detail.ref
+    a.screen()
+    a.paste()
+    typed(a, "[p?] mine")
+    assert a.view == "detail" and a.detail.ref == ref
+    assert a.picker.stage == "other" and a.picker.editor.buf == "[p?] mine"
