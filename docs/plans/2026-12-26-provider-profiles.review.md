@@ -2,46 +2,59 @@
 
 ## Summary
 Agent roles (PR #98) let each slot pick an agent, model and effort, but the model values are Claude tiers
-(`haiku`, `sonnet`, `opus`) and costs use Claude prices, so the defaults only make sense under Claude. This adds
-**provider profiles**: the three tiers become sizes (small, mid, large) and a profile maps each size to a real model ID
-and price for one provider. Superlite ships profiles for Anthropic (today's behaviour), OpenAI (Codex / ChatGPT),
+(`haiku`, `sonnet`, `opus`) and costs use a shipped Claude price file, so the defaults only make sense under Claude.
+This adds **provider profiles**: the three tiers become sizes (small, mid, large) and a profile maps each size to a
+real model ID for one provider. Superlite ships profiles for Anthropic (today's agents), OpenAI (Codex / ChatGPT),
 Google (Gemini) and one generic **OpenAI-compatible** profile that covers local servers (Ollama, LM Studio, vLLM,
 llama.cpp) and hosted routers (OpenRouter, Together, Groq, Fireworks). For open models the defaults are chosen for
-reliable tool calling, and a new probe checks that a configured model can actually use tools on your setup.
-With no setting under Claude Code, nothing changes.
+reliable tool calling, and a probe checks that a configured model can actually use tools on your setup.
+**Cost is never read from a file: it comes from what the provider reports, live.** **Stale model choices are always
+shown to you.** With no setting under Claude Code, the agents and dispatch are unchanged.
 
 ## What you will get
-- Profiles in `skills/swarm/config/providers/<name>.json`, each with: the three sizes and their model IDs, effort mapping,
-  prices (or `null` for local, reported as $0), a `checked` date and its sources, and for `openai-compatible` a
-  `base_url` and `api_key_env`.
-- Profile choice: automatic from the harness (claude-code → anthropic, codex → openai, gemini → google, others →
-  their native provider or `inherit`), overridable by a new `provider` setting (global or project, same layers as
-  agent roles): `superlite-cli agent_roles set provider openai-compatible base_url=http://localhost:11434/v1`.
-- Slot `model` accepts a size (`small|mid|large`), the old Claude names as aliases (`haiku`=small, `sonnet`=mid,
-  `opus`=large, so existing settings keep working), or, for non-Anthropic profiles, an exact model ID.
-- Defaults per size, from a short sourced research step (current names, prices, tool-calling quality, and how each
-  harness is pointed at a provider). Open-model defaults favour tool calling: large and mid from the strongest
-  open agentic-coding models (candidates today: Kimi K3.x, DeepSeek V4.x, GLM-5.x), small from a model that runs on one
-  GPU with good tool use (candidate: Qwen3.6-27B). Each pick records why and when it was checked.
-- `superlite-cli agent_roles probe <slot>`: asks the slot's agent, through the harness, to read a file, make one edit and
-  run one command in a scratch folder, and reports pass/fail with what went wrong. `status` warns for slots whose
-  model has no passing probe on record.
-- Cost reports price runs with their profile's prices; local models cost $0; an unknown model is "unpriced" instead of
-  guessed as sonnet.
-- Docs: `docs/providers.md` (profiles, choosing one, connecting each harness to a local server or router, the probe),
-  and each harness reference says which profiles it can use.
+- **Profiles** in `skills/swarm/config/providers/<name>.json`, each with the three sizes and their model IDs, an effort
+  mapping, a `checked` date and its sources, where to read live cost and the live model list (`cost_source`,
+  `models_url`), and for `openai-compatible` a `base_url` and `api_key_env`. No prices.
+- **Profile choice:** automatic from the harness (Claude Code uses anthropic, Codex openai, Gemini google, others their
+  native provider or `inherit`), overridable by a new `provider` setting with the same layers as agent roles:
+  `superlite-cli agent_roles set provider openai-compatible base_url=http://localhost:11434/v1`.
+- **Slot models:** a size (`small|mid|large`), the old Claude names as aliases (`haiku` = small, `sonnet` = mid,
+  `opus` = large, so existing settings keep working), or, for non-Anthropic profiles, an exact model ID.
+- **Defaults per size** from a short sourced research step (current names, tool-calling quality, how each harness is
+  pointed at a provider, and which cost and model-list APIs each provider offers). Open-model defaults favour tool
+  calling: mid and large from the strongest open agentic-coding models (candidates today: Kimi K3.x, DeepSeek V4.x,
+  GLM-5.x), small from a model that runs on one GPU with good tool use (candidate: Qwen3.6-27B).
+- **Live cost, from the providers:**
+  - Actual cost is what the provider or harness reports for the run: Claude Code's `total_cost_usd`, a router's
+    per-request `usage.cost` (OpenRouter returns it), or a provider's usage API where one exists.
+  - Forecasts and budgets use the provider's live price list where it publishes one (for example OpenRouter's models
+    endpoint), fetched when needed, cached for one day, with the fetch time shown.
+  - Where a provider reports neither, the run shows its tokens and "cost not reported by <provider>", never a guess.
+    Local models report $0.
+- **Staleness, shown to you:**
+  - `agent_roles status`, `resolve`, every dispatch and the run report print a line when a profile's model choices are
+    older than 30 days: `openai profile checked 2026-12-26 (45 days ago): model names may be out of date`.
+  - Where the provider lists its models (`/v1/models`, Ollama's `/api/tags`, Gemini's models list), `status` checks
+    each slot's model is still offered and warns when it is gone or renamed.
+  - A slot whose model has no passing probe, or a probe older than its profile, is flagged too.
+  - A live price list older than its one-day cache is refreshed; if it cannot be, its age is shown with the forecast.
+- **Probe:** `superlite-cli agent_roles probe <slot>` asks the slot's agent, through the harness, to read a file, make
+  one edit and run one command in a scratch folder, and reports pass or fail with the step that broke.
+- **Docs:** `docs/providers.md` (profiles, choosing one, connecting each harness to a local server or router, cost
+  sources, staleness, the probe), and each harness reference says which profiles it can use.
 
 ## What will be built
 | Part | What it does | Size | Built by |
 |---|---|---|---|
-| Research | Current model IDs, prices, tool-calling evidence, harness provider setup; a sourced ledger | M | a careful helper (researcher) |
-| Profile format + loader | Schema, validation, the four shipped profiles, size/alias/exact-ID resolution | M | a careful helper |
-| `provider` setting | Layers, CLI, auto-pick per harness, clear errors | S | a careful helper |
-| Dispatch + host map | Dispatch lines and the Cursor/host job map use the profile's model IDs | M | a careful helper |
-| Cost | Prices from the run's profile; $0 local; "unpriced" for unknown | S | a careful helper |
-| Probe | Tool-use smoke test through the harness, result recorded, `status` warning | M | a careful helper |
+| Research | Current model IDs, tool-calling evidence, harness provider setup, and each provider's cost and model-list APIs, in a sourced ledger | M | a careful helper (researcher) |
+| Profile format + loader | Schema, validation, the four profiles, size/alias/exact-ID resolution | M | a careful helper |
+| `provider` setting | Layers, CLI, automatic choice per harness, clear errors | S | a careful helper |
+| Dispatch + host map | Dispatch lines and the Cursor/host map use the profile's model IDs | M | a careful helper |
+| Live cost | Reported cost from the harness or provider; live price lists for forecasts, cached a day; $0 local; "not reported" otherwise | M | a careful helper |
+| Staleness | Profile age, live model-list check, probe age; shown in status, resolve, dispatch and the run report | S | a careful helper |
+| Probe | Tool-use check through the harness, result recorded | M | a careful helper |
 | Docs + harness refs | providers.md, harness setup for local servers and routers | S | a fast helper |
-| Tests | Unit, CLI, golden "no setting = today" test | with each part | |
+| Tests | Unit, CLI, and a golden "no setting under Claude Code" test, with each part | | |
 
 ## How it fits together
 ```mermaid
@@ -51,30 +64,33 @@ flowchart LR
   P --> F["providers/name.json"]
   F --> R["roles.resolve: size to model ID"]
   R --> D["dispatch / wave0 / host map"]
-  F --> C["cost: profile prices"]
+  F --> C["cost: reported by provider, live prices"]
+  F --> SL["staleness: age, live model list"]
   R --> Q["agent_roles probe"]
-  Q --> ST["status: probe warnings"]
+  SL --> ST["status / dispatch / report warnings"]
+  Q --> ST
 ```
 
 ## Key code changes
-A shipped profile (values filled by the research step):
+A shipped profile (model IDs filled by the research step; no prices):
 ```json
-{"name": "openai-compatible", "checked": "2026-12-26",
+{"name": "openai-compatible", "checked": "2026-12-26", "sources": ["..."],
  "base_url": "http://localhost:11434/v1", "api_key_env": null,
  "sizes": {"small": "qwen3.6-27b", "mid": "<research>", "large": "<research>"},
  "effort": {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"},
- "prices": null, "tool_calling": {"small": "probe-required", "mid": "good", "large": "good"},
- "sources": ["..."]}
+ "cost_source": "usage.cost", "price_list_url": "/models", "models_url": "/models",
+ "tool_calling": {"small": "probe-required", "mid": "good", "large": "good"}}
 ```
-How a slot's model is resolved:
+How a run's cost is found, in order:
 ```python
-def model_for(slot_model: str, profile: dict) -> str:
-    size = ALIASES.get(slot_model, slot_model)      # haiku->small, sonnet->mid, opus->large
-    if size in ("small", "mid", "large"):
-        return profile["sizes"][size]
-    if profile["name"] == "anthropic":
-        raise RolesError("anthropic takes sizes or haiku/sonnet/opus only")
-    return slot_model                               # an exact ID for other providers
+def run_cost(run) -> Cost:
+    if run.harness_reported_cost is not None:        # e.g. Claude Code total_cost_usd
+        return Cost(run.harness_reported_cost, source="harness")
+    if run.provider_reported_cost is not None:       # e.g. OpenRouter usage.cost per request, summed
+        return Cost(run.provider_reported_cost, source=run.provider)
+    if run.profile.local:
+        return Cost(0.0, source="local")
+    return Cost(None, source=f"not reported by {run.provider}", tokens=run.tokens)  # never a guess
 ```
 
 ## How it gets built
@@ -83,8 +99,8 @@ flowchart LR
   A["Wave 1: research ledger"] --> B["Wave 2: profile format + loader"]
   B --> C["Wave 3: provider setting"]
   B --> D["Wave 3: dispatch + host map"]
-  B --> E["Wave 3: cost"]
-  B --> F["Wave 3: probe"]
+  B --> E["Wave 3: live cost"]
+  B --> F["Wave 3: staleness + probe"]
   C --> G["Wave 4: docs + harness refs"]
   D --> G
   E --> G
@@ -94,42 +110,52 @@ flowchart LR
 
 ## Decisions you can change
 - **Where it goes:** a new branch and PR from `main` after #98 merges (default) | stacked on #98 now.
-- **Profiles shipped:** anthropic, openai, google, openai-compatible (default) | add named router presets (openrouter,
+- **Profiles shipped:** anthropic, openai, google, openai-compatible (default) | also named router presets (openrouter,
   together, groq) as thin copies of openai-compatible.
 - **Exact model IDs:** allowed for non-Anthropic profiles (default) | sizes only everywhere.
-- **Local cost:** $0 (default) | "unknown".
-- **Probe:** opt-in command plus a `status` warning (default) | required before a non-default model can dispatch.
-- **Open-model defaults:** picked for tool calling, per the research, each with a checked date (your direction).
+- **Local cost:** $0 (default) | "not reported".
+- **Forecasts where a provider has no live price list** (the research checks Anthropic, OpenAI and Google): show
+  "forecast unavailable, no live prices" and use only the reported cost after the run (default) | something else you
+  prefer. Today's `config/models.json` stops being a price source either way.
+- **Staleness threshold:** 30 days (default) | your number.
+- **Probe:** opt-in command plus the warnings (default) | required before a non-default model can dispatch.
 - **Run the whole test suite at finish?** no, affected tests only (default) | yes.
 
 ## Risks
-- **Model names go stale fast.** Every pick carries a `checked` date and sources; `status` notes profiles older than
-  90 days; the probe is the real check.
+- **Model names go stale fast.** Picks carry a `checked` date and sources; you are told when a profile is older than
+  30 days, when a provider no longer lists a model, and when a probe is missing or old.
+- **Some providers report no cost or no prices.** Then superlite says so and shows tokens instead of guessing. A plan's
+  `**Budget-usd:**` cap warns that it cannot be enforced for that provider rather than enforcing a guessed number.
+- **Live lookups need the network and can fail.** Price lists and model lists are fetched only when needed, cached a
+  day, and a failed fetch is shown as "could not check" with the cached age; it never blocks a dispatch.
 - **Superlite does not call models itself**: the harness does. A profile only works where the harness can reach that
   provider (OpenCode, Pi and Codex accept custom OpenAI-compatible endpoints; Claude Code needs a translating proxy such
   as LiteLLM). The research verifies each; the docs show the setup; unsupported pairs warn.
-- **Tool calling depends on serving, not only the model** (chat template, quantisation, the server's tool parser). The
-  probe runs through your real setup for that reason.
-- **Behaviour drift under Claude.** A golden test: with no setting under Claude Code every slot, dispatch line and
-  cost equals today's.
-- **The probe spends tokens and runs a command.** It runs only when asked, in a scratch folder, with a fixed harmless
-  task, and never on a dispatch.
+- **Tool calling depends on serving, not only the model** (chat template, quantisation, the server's tool parser), so the
+  probe runs through your real setup.
+- **Behaviour drift under Claude.** A golden test: with no setting under Claude Code every slot and dispatch line equals
+  today's. Cost reporting there switches from the price file to Claude Code's own reported cost, on purpose.
+- **The probe spends tokens and runs a command.** Only when asked, in a scratch folder, with a fixed harmless task.
 
 ## Out of scope
-- Superlite calling model APIs directly or managing servers (starting Ollama, downloading models).
-- Auto-switching models when a probe fails.
+- Superlite calling model APIs to run agents, or managing servers (starting Ollama, downloading models).
+- Auto-switching models when a probe fails or a model disappears.
 - Benchmarking models beyond the pass/fail tool-use probe.
 
 ## How we will know it works
-- With no setting under Claude Code: `agent_roles status`, dispatch output and cost are unchanged (golden test).
+- With no setting under Claude Code: `agent_roles status` and dispatch output are unchanged (golden test), and the run
+  report's cost equals Claude Code's reported `total_cost_usd`.
 - Under Codex with no setting, `resolve implement.standard` prints the OpenAI mid model; `set provider
   openai-compatible base_url=...` makes it print the open mid model.
 - `set fix.tier3 model=qwen3.6-27b` works on openai-compatible and is refused on anthropic with a clear message.
-- `agent_roles probe review` against a working local model passes; against a model that cannot call tools it fails
-  with the step that broke; `status` warns until a probe passes.
-- A run on a local model reports $0; an unknown model is shown as unpriced.
+- A run through OpenRouter shows the cost OpenRouter reported; a local run shows $0; a provider that reports no cost
+  shows tokens and "cost not reported by <provider>".
+- With a profile checked 45 days ago, `status`, dispatch and the report print the staleness line; a slot whose model the
+  provider no longer lists gets a warning; a failed lookup shows "could not check" and dispatch still runs.
+- `agent_roles probe review` passes against a working local model and fails, naming the step, against one that cannot
+  call tools.
 - Full test suite green apart from the known baseline failures.
 
 ## Rough time and cost
-About 8 to 10 tasks after the research step, about 4 in parallel: roughly 40 to 70 minutes and $6 to $12. This is
-a rough range until the machine plan is linted; the research step is about 10 minutes of that.
+About 9 to 11 tasks after the research step, about 4 in parallel: roughly 45 to 80 minutes and $7 to $14. Rough until
+the machine plan is linted; the research step is about 10 minutes of that.
