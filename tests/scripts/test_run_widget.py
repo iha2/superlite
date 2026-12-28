@@ -100,6 +100,14 @@ def test_missing_values_read_na_and_the_coordinator_gets_a_bar():
     assert "superlite run · feature: run-widget · human orchestrator" in card
 
 
+def test_unpriced_cost_is_partial_or_na_never_a_bare_total():
+    base = {"headline": {"cost_usd_agents": {"projected": 1.0, "actual": None}}}
+    part = run_widget.render({**base, "cost_split": {"total_usd": 0.47, "coordinator_usd": 0.47, "unpriced": ["gizmo"]}}, [], 0)
+    assert "partial: $0.47 (no price: gizmo)" in part and "n/a (no price: gizmo)" in part
+    none = run_widget.render({**base, "cost_split": {"total_usd": None, "coordinator_usd": None, "unpriced": ["gizmo"]}}, [], 0)
+    assert "total cost n/a (no price: gizmo)" in none and "$0.00" not in none
+
+
 def test_many_rulings_are_capped(tmp_path):
     card = run_widget.render({}, [f"r{i}" for i in range(8)], 1, "", "")
     assert card.count("<li>") == run_widget.MAX_RULINGS + 1 and "+3 more in the finish summary" in card

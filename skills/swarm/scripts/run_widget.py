@@ -57,6 +57,15 @@ def num(v, fmt, prefix="", suffix="") -> str:
     return f"{prefix}{format(round(v) if fmt.endswith('d') else v, fmt)}{suffix}"
 
 
+def money(v, unpriced, partial=False) -> str:
+    """`$1.23`; with unpriced models the figure is `partial: $1.23 (no price: m)` or `n/a (no price: m)`, never a bare sum."""
+    miss = ", ".join(str(m) for m in unpriced) if isinstance(unpriced, list) else ""
+    base = num(v, ".2f", "$")
+    if not miss:
+        return base
+    return f"{'partial: ' if partial and is_num(v) else ''}{base} (no price: {miss})"
+
+
 def diff(proj, act, fmt) -> str:
     """`proj 12.0 · +2.2`; n/a where either side is missing."""
     if not is_num(proj) or not is_num(act):
@@ -170,13 +179,13 @@ def render(rep, rulings, checkpoints, title="", mode="") -> str:  # O(m log m + 
     """The after card for one report.json dict, the ledger's rulings and the hidden checkpoint count."""
     h, cs = obj(rep.get("headline")), obj(rep.get("cost_split"))
     w, k, a = (obj(h.get(x)) for x in ("wall_min", "cost_usd_agents", "agents"))
-    summary = (f"superlite run: {num(w.get('actual'), '.1f')} minutes, total cost {num(cs.get('total_usd'), '.2f', '$')}, "
+    summary = (f"superlite run: {num(w.get('actual'), '.1f')} minutes, total cost {money(cs.get('total_usd'), cs.get('unpriced'), True)}, "
                f"{plural(len(rulings), 'ruling')}")
     head = " · ".join(p for p in ("superlite run", title, mode) if p)
     return card(summary, head, [
         tiles([("Wall time", num(w.get("actual"), ".1f", suffix=" min"), diff(w.get("projected"), w.get("actual"), ".1f")),
-               ("Agent cost", num(k.get("actual"), ".2f", "$"), diff(k.get("projected"), k.get("actual"), ".2f")),
-               ("Total cost", num(cs.get("total_usd"), ".2f", "$"), "coord " + num(cs.get("coordinator_usd"), ".2f", "$")),
+               ("Agent cost", money(k.get("actual"), cs.get("unpriced"), True), diff(k.get("projected"), k.get("actual"), ".2f")),
+               ("Total cost", money(cs.get("total_usd"), cs.get("unpriced"), True), "coord " + num(cs.get("coordinator_usd"), ".2f", "$")),
                ("Agents", num(a.get("actual"), "d"), diff(a.get("projected"), a.get("actual"), "d"))]),
         section("Tasks and tests", quality_rows(rep)),
         section("Cost by model", actual_model_rows(rep)),
