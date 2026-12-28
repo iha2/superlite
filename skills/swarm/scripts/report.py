@@ -255,6 +255,14 @@ def _pct(num, den) -> int | None:  # O(1)
     return round(100 * num / den) if den else None
 
 
+def _cost_unknown(r: dict) -> bool:  # O(1) a missing cost with work behind it (tokens, rework, fixer) is unpriced
+    tk = r.get("tokens") if isinstance(r.get("tokens"), dict) else {}
+    used = any(isinstance(v, (int, float)) and v > 0 for v in tk.values())
+    reworked = bool(r.get("rework_dispatches") or r.get("rework_s"))
+    return ((r.get("cost_usd") is None and used) or (r.get("rework_cost") is None and reworked)
+            or ("fixer_cost" in r and r["fixer_cost"] is None))
+
+
 def trend_line(rows: list, last_n: int = 10) -> str:  # O(R)
     """First-time pass, findings and rework cost share over the last runs, oldest first; "" with no rows."""
     runs: dict = {}
@@ -269,12 +277,15 @@ def trend_line(rows: list, last_n: int = 10) -> str:  # O(R)
         known = [r["first_time_pass"] for r in rs if r.get("first_time_pass") is not None]
         ftp.append(_pct(sum(1 for x in known if x), len(known)))
         fnd.append(sum(r["findings"] for r in rs if isinstance(r.get("findings"), (int, float))))
+        if any(_cost_unknown(r) for r in rs):  # unpriced spend is unknown, not 0%
+            rw.append(None)
+            continue
         extra = sum((r.get("rework_cost") or 0) + (r.get("fixer_cost") or 0) for r in rs)
         rw.append(_pct(extra, extra + sum((r.get("cost_usd") or 0) for r in rs)))
-    chain = lambda xs, u="": " -> ".join("n/a" if x is None else f"{x}{u}" for x in xs)  # noqa: E731
+    chain = lambda xs, u="", na="n/a": " -> ".join(na if x is None else f"{x}{u}" for x in xs)  # noqa: E731
     n = len(runs)
     return (f"trend (last {n} run{'s' if n != 1 else ''}): first-time pass {chain(ftp, '%')}; "
-            f"findings {chain(fnd)}; rework+fixer cost {chain(rw, '%')}")
+            f"findings {chain(fnd)}; rework+fixer cost {chain(rw, '%', 'n/a (no price)')}")
 
 
 def lessons_line(store: dict) -> str:  # O(n) "lessons: N cached, M proven", "" when none are cached

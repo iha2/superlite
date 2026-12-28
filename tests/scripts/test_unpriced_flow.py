@@ -302,3 +302,15 @@ def test_p115_snapshot_records_the_provider(tmp_path, monkeypatch):
     (tmp_path / ".superlite" / "agents.json").write_text('{"provider": {"name": "google"}}')
     doc = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))
     assert doc["provider"]["name"] == "google" and "base_url" in doc["provider"]
+
+
+def test_trend_rework_share_of_an_unpriced_run_is_n_a_not_zero():
+    tk = {"in": 10, "out": 5, "cache_read": 0, "cache_write": 0}
+    unpriced = {"run": "20260101-000000", "task": "T1", "first_time_pass": True, "findings": 0, "tokens": tk,
+                "cost_usd": None, "rework_cost": None, "rework_s": 30.0}
+    priced = {"run": "20260102-000000", "task": "T1", "first_time_pass": True, "findings": 0, "tokens": tk,
+              "cost_usd": 1.0, "rework_cost": 1.0}
+    partial = dict(priced, task="T2", run=unpriced["run"])  # a priced task beside the unpriced rework: old code said 0%
+    line = report.trend_line([unpriced, partial, priced])
+    assert "rework+fixer cost n/a (no price) -> 50%" in line
+    assert "rework+fixer cost n/a (no price)" in report.trend_line([dict(priced, fixer_cost=None)])  # a None fixer cost is unknown
