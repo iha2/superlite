@@ -188,3 +188,37 @@ def test_real_roles_agree(monkeypatch, tmp_path):
     bad = mk(tmp_path / "bad.md", fm("Read"))
     with pytest.raises(roles.RolesError):
         agent_tools.check("review", str(bad), tmp_path)
+
+
+@pytest.mark.parametrize("tools", ["read, edit, write, bash", "[read, Edit, WRITE, bash]", "- read\n  - edit\n  - write\n  - bash"])
+def test_pi_worker_passes_implement(tmp_path, tools):
+    body = f"---\nname: x\ntools: {tools}\n---\nb\n" if "\n" not in tools else \
+        "---\nname: x\ntools:\n  - read\n  - edit\n  - write\n  - bash\n---\nb\n"
+    agent_tools.check("implement.standard", str(mk(tmp_path / "p.md", body)), tmp_path)
+
+
+def test_pi_read_only_reviewer_passes_final_review(tmp_path):
+    agent_tools.check("final_review", str(mk(tmp_path / "r.md", fm("read, grep, find, ls"))), tmp_path)
+
+
+def test_pi_bash_in_final_reviewer_refused_with_both_names(tmp_path):
+    with pytest.raises(FakeErr) as e:
+        agent_tools.check("final_review", str(mk(tmp_path / "r.md", fm("read, bash"))), tmp_path)
+    assert "not read-only" in str(e.value) and "bash (Bash)" in str(e.value)
+
+
+def test_pi_disallowed_native_name_counts(tmp_path):
+    p = mk(tmp_path / "a.md", fm(extra="disallowedTools: bash\n"))
+    with pytest.raises(FakeErr, match="Bash"):
+        agent_tools.check("review", str(p), tmp_path)
+
+
+def test_pi_missing_tool_message_shows_written_and_canonical(tmp_path):
+    with pytest.raises(FakeErr) as e:
+        agent_tools.check("implement.standard", str(mk(tmp_path / "p.md", fm("read, edit"))), tmp_path)
+    assert "Bash" in str(e.value) and "read (Read)" in str(e.value)
+
+
+def test_unknown_tool_stays_outside_read_only(tmp_path):
+    with pytest.raises(FakeErr, match="mystery"):
+        agent_tools.check("final_review", str(mk(tmp_path / "r.md", fm("read, mystery"))), tmp_path)

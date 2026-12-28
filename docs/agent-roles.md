@@ -60,7 +60,17 @@ A replacement agent must have the tools its role needs.
 | `research` | Read, Bash, WebSearch, WebFetch |
 | `final_review` | Read; allows only Read, Grep, Glob |
 
-`Task` counts as `Agent`. A definition with no `tools:` line has all tools, which fails `final_review`. A replacement `final_review` may carry only the frontmatter keys `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `color` and `memory: none` (bare or quoted); any other key, such as `memory: project`, `mcpServers:` or `hooks:`, fails it. A definition the guard cannot read for sure (a top-level line that is not a plain `key: value`, or a `tools:` value that is an unfinished `[` list or a block scalar) is refused for every role. Project and user agents are found by their frontmatter `name:` (subfolders included, project first); two files declaring one name in the same folder tree is an error.
+Tool names are matched after mapping native names to the canonical ones, case-insensitively, in `tools:` and `disallowedTools:` (inline or list form), so a Pi worker declaring `read, edit, write, bash` passes the same checks as one declaring `Read, Edit, Write, Bash`:
+
+| Written | Canonical |
+|---|---|
+| `read`, `edit`, `write`, `bash`, `grep`, `glob` | `Read`, `Edit`, `Write`, `Bash`, `Grep`, `Glob` |
+| `find`, `ls` | `Glob` |
+| `websearch` or `web_search`; `webfetch` or `web_fetch` | `WebSearch`; `WebFetch` |
+| `task`, `agent` (and `Task`) | `Agent` |
+| `sendmessage` or `send_message`; `skill` | `SendMessage`; `Skill` |
+
+An unknown name stays as written, so for `final_review` it counts as outside Read, Grep, Glob: a Pi reviewer with `read, grep, find` passes, one with `bash` is refused. Messages show each name as the file wrote it, with the canonical name in brackets where it differs. A definition with no `tools:` line has all tools, which fails `final_review`. A replacement `final_review` may carry only the frontmatter keys `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `color` and `memory: none` (bare or quoted); any other key, such as `memory: project`, `mcpServers:` or `hooks:`, fails it. A definition the guard cannot read for sure (a top-level line that is not a plain `key: value`, or a `tools:` value that is an unfinished `[` list or a block scalar) is refused for every role. Project and user agents are found by their frontmatter `name:` (subfolders included, project first); two files declaring one name in the same folder tree is an error.
 
 ## Errors
 

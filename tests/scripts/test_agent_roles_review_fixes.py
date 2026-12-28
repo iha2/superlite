@@ -851,3 +851,22 @@ def test_duplicate_tools_key_refused(tmp_path):
     _def(tmp_path, "---\nname: a\ndescription: x\ntools: Read, Grep, Glob\ntools: Read, Write\n---\n")
     with pytest.raises(roles.RolesError, match="declared twice"):
         agent_tools.check("final_review", "myplug:a", tmp_path)
+
+
+def test_pi_lowercase_worker_and_read_only_reviewer(tmp_path):
+    _agent(tmp_path / ".claude" / "agents", "piw", "read, edit, write, bash")
+    _agent(tmp_path / ".claude" / "agents", "pir", "read, grep, find, ls")
+    _agent(tmp_path / ".claude" / "agents", "pib", "read, grep, bash")
+    for slot in ("implement.standard", "fix.tier1", "review"):
+        agent_tools.check(slot, "piw", tmp_path)
+    agent_tools.check("final_review", "pir", tmp_path)
+    with pytest.raises(roles.RolesError, match="not read-only"):
+        agent_tools.check("final_review", "pib", tmp_path)
+
+
+def test_claude_names_unchanged(tmp_path):
+    _agent(tmp_path / ".claude" / "agents", "cw", "Read, Edit, Write, Bash")
+    agent_tools.check("implement.standard", "cw", tmp_path)
+    _agent(tmp_path / ".claude" / "agents", "cr", "Read, Edit")
+    with pytest.raises(roles.RolesError, match="lacks tools its role needs: Bash, Write"):
+        agent_tools.check("implement.standard", "cr", tmp_path)

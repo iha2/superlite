@@ -4,7 +4,8 @@
     agent_tools.check(slot, agent, cwd)   raises roles.RolesError, or returns None when the agent is fit
 
 An agent definition is a Markdown file with `---` frontmatter. `tools:` is a comma list, an inline [list]
-or a YAML list; no `tools:` line means all tools minus `disallowedTools:`. `Task` counts as `Agent`.
+or a YAML list; no `tools:` line means all tools minus `disallowedTools:`. Native names of other harnesses (Pi's lowercase
+`read`, `edit`, `bash`, `grep`, `find`, `ls`; `Task`) map to the canonical Claude names before any check.
 """
 from __future__ import annotations
 
@@ -275,9 +276,29 @@ def _field(path: Path, key: str) -> list[str] | None:
     return None
 
 
+# Native tool names of other harnesses (Pi's lowercase read/edit/write/bash and read-only grep/find/ls, among
+# them), by lower-case spelling, to the canonical Claude name every capability check uses. Unknown names stay.
+CANONICAL_TOOLS = {
+    "read": "Read", "edit": "Edit", "write": "Write", "bash": "Bash", "grep": "Grep", "glob": "Glob",
+    "find": "Glob", "ls": "Glob", "websearch": "WebSearch", "web_search": "WebSearch",
+    "webfetch": "WebFetch", "web_fetch": "WebFetch", "task": "Agent", "agent": "Agent",
+    "sendmessage": "SendMessage", "send_message": "SendMessage", "skill": "Skill",
+}
+
+
 def _norm(tool: str) -> str:
-    tool = re.sub(r"\(.*$", "", tool.strip().strip("'\""))
-    return "Agent" if tool == "Task" else tool
+    """A tool name as the file wrote it, without quotes or an argument pattern: `Bash(git *)` -> `Bash`."""
+    return re.sub(r"\(.*$", "", tool.strip().strip("'\""))
+
+
+def canonical(tool: str) -> str:
+    """The canonical name of a native tool name (`read` -> `Read`, `find` -> `Glob`, `Task` -> `Agent`)."""
+    return CANONICAL_TOOLS.get(tool.lower(), tool)
+
+
+def _named(tools: list[str]) -> str:
+    """Tool names as written, each followed by its canonical name where that differs: `read (Read), Bash`."""
+    return ", ".join(t if canonical(t) == t else f"{t} ({canonical(t)})" for t in sorted(set(tools)))
 
 
 def _write_capable_keys(path: Path) -> str:
@@ -301,9 +322,9 @@ READ_ONLY_KEYS = frozenset({"name", "description", "tools", "disallowedTools", "
 
 
 def parse_tools(path: Path) -> frozenset | None:
-    """The `tools:` of a definition as a frozenset (Task -> Agent), None when it has no tools line."""
+    """The `tools:` of a definition as a frozenset of canonical names, None when it has no tools line."""
     t = _field(path, "tools")
-    return None if t is None else frozenset(t)
+    return None if t is None else frozenset(map(canonical, t))
 
 
 def check(slot: str, agent: str, cwd: Path) -> None:
@@ -320,13 +341,15 @@ def check(slot: str, agent: str, cwd: Path) -> None:
     if odd:
         raise err(f'agent_roles: {slot}.agent "{agent}": cannot read `{odd}` in {found} for sure. Write each '
                   f"frontmatter key as a plain `key: value` line and tools as `tools: Read, Grep` or a `- item` list, or run: {fix}")
-    tools = parse_tools(found)
-    denied = frozenset(_field(found, "disallowedTools") or [])
-    escaped = sorted(t for t in (tools or frozenset()) | denied if "\\" in t or t.startswith(("*", "&")))
+    written = _field(found, "tools")
+    tools = None if written is None else frozenset(map(canonical, written))
+    written_denied = _field(found, "disallowedTools") or []
+    denied = frozenset(map(canonical, written_denied))
+    escaped = sorted(t for t in [*(written or []), *written_denied] if "\\" in t or t.startswith(("*", "&")))
     if escaped:  # YAML escapes, anchors and aliases are not resolved here: refuse rather than misread a tool name
         raise err(f'agent_roles: {slot}.agent "{agent}": cannot read the escaped tool name {escaped[0]!r} in {found} '
                   f"for sure. Write tool names plainly, or run: {fix}")
-    shown = f"{found}: tools: {', '.join(sorted(tools))}" if tools is not None else f"{found}: no tools line"
+    shown = f"{found}: tools: {_named(written)}" if written is not None else f"{found}: no tools line"
     if slot == "final_review":
         ro = roles.ALLOWED_ONLY[slot]
         writes = _write_capable_keys(found)
@@ -339,9 +362,9 @@ def check(slot: str, agent: str, cwd: Path) -> None:
         if tools is None:
             raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it has no tools line, so it has '
                       f"all tools (from {shown}). Add `tools: Read, Grep, Glob` or run: {fix}")
-        extra = sorted(tools - ro)
+        extra = [t for t in written if canonical(t) not in ro]
         if extra:
-            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it allows {", ".join(extra)} '
+            raise err(f'agent_roles: {slot}.agent "{agent}" is not read-only: it allows {_named(extra)} '
                       f"(from {shown}). Only {', '.join(sorted(ro))} are allowed. Edit that file or run: {fix}")
         need = roles.REQUIRED_TOOLS[slot]
         missing = sorted((need - tools) | (need & denied))
