@@ -116,9 +116,8 @@ def _price_lines(prov: dict, all_: dict) -> list:
 def _recheck_lines(prov: dict, all_: dict, days: int) -> list:
     import recheck
     out = recheck.findings(prov["name"], _profile(prov), _model_ids(prov, all_), prov["base_url"], days)
-    load = getattr(recheck, "_load", None)
-    entry = load().get(prov["name"]) if load else None
-    if out or not isinstance(entry, dict) or not entry.get("error") or not _model_ids(prov, all_):
+    entry = recheck.entry_for(prov["name"], _profile(prov), prov["base_url"])  # keyed by the effective list url
+    if out or not entry.get("error") or not _model_ids(prov, all_):
         return out
     if not recheck._due(entry, days):
         return out
@@ -193,8 +192,10 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
         agent = fields.get("agent")
         if agent and agent not in (roles.DEFAULTS[slot]["agent"], "main"):
             agent_tools.check(slot, agent, cwd)
-    if is_global:  # the global file must hold in every repo: on its own over the defaults, too
-        roles.resolve_all_with([("global", path, new)], cwd, harness)
+    if is_global:  # the global file must hold in every repo: on its own over the defaults, too, with its own provider
+        gprov = roles.provider(cwd, harness, _skip=roles.GLOBAL_ONLY)  # a project provider must not mask a bad value
+        roles.validate_agents(origin, agents, providers.load(gprov["name"]), gprov["base_url"], gprov["sources"]["name"])
+        roles.resolve_all_with([("global", path, new)], cwd, harness, gprov)
     roles.resolve_all_with(roles.layers_replacing(cwd, kind, new), cwd, harness)
     _p, doc, _raw = roles.read_raw(kind, cwd)
     doc = dict(doc)
@@ -243,6 +244,14 @@ def _check_provider_change(cwd: Path, kind: str, path: Path, new: dict, unsettin
     harness = _env_harness()
     prov = roles.provider_replacing(cwd, harness, (kind, obj))
     lays = roles.layers(cwd, _models=False)
+    _refuse_bad(cwd, harness, lays, prov, unsetting)
+    if kind == "global":  # the global file must also hold on its own: a project provider must not mask a bad value
+        gprov = roles.provider_replacing(cwd, harness, (kind, obj), _skip=roles.GLOBAL_ONLY)
+        _refuse_bad(cwd, harness, [lay for lay in lays if lay[0] == "global"], gprov, unsetting)
+
+
+def _refuse_bad(cwd: Path, harness: str, lays: list, prov: dict, unsetting: bool) -> None:
+    """Resolve every slot over `lays` under `prov`; RolesError for the first one that fails."""
     bad = []
     for s in roles.SLOTS:
         try:
@@ -308,7 +317,11 @@ def _recheck(cwd: Path, args) -> int:
         import providers
         if args.words[1] not in providers.names():
             raise RolesError(f'agent_roles: unknown provider "{args.words[1]}". Providers: {", ".join(providers.names())}')
-        recheck.confirm(args.words[1])
+        prov = roles.provider(cwd, _harness(args))
+        if prov["name"] == args.words[1]:  # the effective list (a gateway's own, say); another provider: its shipped one
+            recheck.confirm(args.words[1], profile=_profile(prov), base_url=prov["base_url"])
+        else:
+            recheck.confirm(args.words[1])
         print(f"confirmed {args.words[1]}")
         return 0
     if args.words:

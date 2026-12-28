@@ -100,7 +100,7 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
     if unpriced:  # the priced spend is a floor: a projection on top of it would claim a total nobody measured
         proj_cost = None
     from_history = history_mean is not None and bool(left) and proj_cost is not None
-    provider = metrics.provider_ctx()[0] if unpriced else ""
+    provider = metrics.provider_ctx(sl_dir=sl)[0] if unpriced else ""
     import prices as price_store
     target, cap = plan.header_target(), header_budget(plan)
     out = {"coordinator_usd": round(co_usd, 3), "agents_usd": round(agents_usd, 3), "coordinator": co,

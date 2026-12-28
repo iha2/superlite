@@ -187,3 +187,15 @@ def test_wave0_resolves_the_plans_harness(tmp_path, monkeypatch):
     assert "model=" not in cp.out.splitlines()[0].split("prompt=")[0]
     snap = json.loads((tmp_path / ".superlite" / "agent-roles.resolved.json").read_text(encoding="utf-8"))
     assert snap["slots"]["implement.mechanical"]["provider"] == "anthropic"
+
+
+def test_wave0_agent_line_launches_the_mapped_effort(tmp_path, monkeypatch):
+    """P118: codex maps xhigh to high; the Wave 0 Agent line carries the launched value."""
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    (tmp_path / ".superlite").mkdir()
+    (tmp_path / ".superlite" / "agents.json").write_text(
+        json.dumps({"agents": {"implement.mechanical": {"effort": "xhigh"}}}), encoding="utf-8")
+    p = plan(tmp_path, "**Tech stack:** Go\n**Execution:** host=codex", "go.mod", TS)
+    line = run(WAVE0, "--plan", p, cwd=tmp_path).out.splitlines()[0].split("prompt=")[0]
+    assert 'effort="high"' in line and "xhigh" not in line

@@ -142,11 +142,11 @@ def feature_lines(f, indent="") -> list[str]:
     return out
 
 
-def price_needed(models) -> list[str]:  # O(models)
+def price_needed(models, sl_dir=None) -> list[str]:  # O(models)
     """One PRICE NEEDED line per unpriced model (`unknown` names no model and has none)."""
     import prices as price_store
     names = [m for m in models if m != "unknown"]
-    provider = metrics.provider_ctx()[0] if names else ""
+    provider = metrics.provider_ctx(sl_dir=sl_dir)[0] if names else ""
     return [price_store.needed_line(m, provider) for m in names]
 
 
@@ -233,7 +233,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
         "cost_split": {"agents_usd": None if agents_usd is None else round(agents_usd, 6), "rework_usd": None if rework_usd is None else round(rework_usd, 6),
                        "coordinator_usd": coord_usd, "unpriced": unpriced,
                        "total_usd": None if agents_usd is None else round(agents_usd + rework_part + (coord_usd or 0.0), 6)},
-        "price_needed": price_needed(unpriced),
+        "price_needed": price_needed(unpriced, sl_dir),
         "recheck": recheck_lines(plan_harness(plan_path)),
         "concurrency": {"peak": peak_concurrency(rows), "projected_peak": (proj or {}).get("peak_width")},
         "critical_path": {"actual": [r["task"] for r in rows if r.get("on_critical_path")],

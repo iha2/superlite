@@ -176,6 +176,7 @@ def test_recheck_findings_come_from_the_cache_without_network(tmp_path, monkeypa
     (tmp_path / ".superlite").mkdir()
     (tmp_path / ".superlite" / "agents.json").write_text(json.dumps(
         {"provider": {"name": "openai"}, "agents": {"review": {"model": "gpt-6.2-sol"}}}))
+    import providers
     import recheck
 
     def no_network(*a, **k):
@@ -185,13 +186,15 @@ def test_recheck_findings_come_from_the_cache_without_network(tmp_path, monkeypa
     assert report.recheck_lines() == [f"RECHECK: openai could not check models (no cached model list), last confirmed never"]
     assert not checks.exists()  # the report recorded nothing
     checks.parent.mkdir(parents=True, exist_ok=True)
-    checks.write_text(json.dumps({"openai": {"confirmed": "2000-01-01", "models": ["gpt-other"], "error": None}}))
+    key = recheck.cache_key("openai", providers.load("openai"))
+    checks.write_text(json.dumps({key: {
+        "confirmed": "2000-01-01", "models": ["gpt-other"], "error": None}}))
     before = checks.read_text()
     lines = report.recheck_lines()  # a non-Claude provider's default ids are rechecked too (F-A-2)
     assert "RECHECK: openai no longer lists gpt-6.2-sol (review)" in lines and len(lines) > 1
     assert checks.read_text() == before
     ids = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"]
-    checks.write_text(json.dumps({"openai": {"confirmed": "2000-01-01", "models": ids, "error": None}}))
+    checks.write_text(json.dumps({key: {"confirmed": "2000-01-01", "models": ids, "error": None}}))
     assert report.recheck_lines() == []
 
 
@@ -230,7 +233,9 @@ def test_p96_cost_rows_use_the_snapshot_not_the_agent_name(tmp_path, monkeypatch
 def test_p97_reconcile_unpriced_prints_comparison_unavailable(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(metrics, "reconcile", lambda *a, **k: {"diff_usd": None, "unpriced": ["deepseek/foo-1"], "diff_pct": None})
     assert metrics.main(["--dir", str(tmp_path), "--reconcile", str(tmp_path / "log")]) == 0
-    assert "comparison unavailable (unpriced: deepseek/foo-1)" in capsys.readouterr().out
+    out, err = capsys.readouterr()
+    assert "comparison unavailable (unpriced: deepseek/foo-1)" in err  # P112: the diagnostic is stderr's
+    assert json.loads(out)["unpriced"] == ["deepseek/foo-1"]  # stdout is one JSON document
 
 
 def test_p97_reconcile_with_unpriced_and_a_stream_total_does_not_crash(tmp_path):
@@ -268,3 +273,32 @@ def test_collect_unpriced_fixer_rework_is_n_a_end_to_end(tmp_path, claude_prices
     assert c["cost_split"]["rework_usd"] is None
     text = report.render(c)
     assert f"rework n/a (no price: {PROXY})" in text and "rework $0.00" not in text
+
+
+def test_p115_a_run_is_priced_with_its_own_snapshot_provider(tmp_path, monkeypatch):
+    """P115: the provider and base_url a run recorded in its snapshot decide its price lookup, not the cwd's settings."""
+    import rates
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    run = tmp_path / "snaprun"
+    run.mkdir()
+    (run / "agent-roles.resolved.json").write_text(json.dumps(
+        {"slots": {}, "types": {}, "provider": {"name": "openai", "base_url": "https://old.example/v1"}}), encoding="utf-8")
+    name, profile, burl = rates.provider_ctx("claude-code", run)
+    assert (name, burl) == ("openai", "https://old.example/v1") and profile is not None
+    seen = []
+    monkeypatch.setattr(prices, "price_for", lambda m, prof=None, url=None: seen.append((prof and prof.get("name"), url)))
+    assert rates.price_of({}, "gpt-x", "claude-code", run) is None
+    assert seen == [("openai", "https://old.example/v1")]
+    assert metrics.provider_ctx("claude-code", tmp_path / "none")[0] != "openai"  # no snapshot: the current provider
+
+
+def test_p115_snapshot_records_the_provider(tmp_path, monkeypatch):
+    import roles
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    (tmp_path / ".superlite").mkdir()
+    (tmp_path / ".superlite" / "agents.json").write_text('{"provider": {"name": "google"}}')
+    doc = json.loads(roles.snapshot(tmp_path).read_text(encoding="utf-8"))
+    assert doc["provider"]["name"] == "google" and "base_url" in doc["provider"]

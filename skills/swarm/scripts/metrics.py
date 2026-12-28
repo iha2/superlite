@@ -134,9 +134,10 @@ def key_of(model) -> str:
     return family(model) or str(model or "") or "unknown"
 
 
-def spend(tok: dict, prices: dict, model) -> tuple:
-    """(usd, None), or (None, model name) when tokens were used and the model has no price; no tokens is $0."""
-    price = price_of(prices, model)
+def spend(tok: dict, prices: dict, model, sl_dir=None) -> tuple:
+    """(usd, None), or (None, model name) when tokens were used and the model has no price; no tokens is $0.
+    sl_dir: the measured run's folder, whose snapshot names the provider it was priced under."""
+    price = price_of(prices, model, sl_dir=sl_dir)
     if price:
         return cost_of(tok, price), None
     return (0.0, None) if not any(tok.values()) else (None, key_of(model))
@@ -366,7 +367,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
         t5 = {k: rec[k] for k in tok}
         for k in tok:
             tok[k] += t5[k]
-        usd, miss = spend(t5, prices, rec["model"])
+        usd, miss = spend(t5, prices, rec["model"], sl_dir)
         if miss:
             unpriced.add(miss)
             by_model[fam] = None
@@ -394,7 +395,7 @@ def agents_spend(sl_dir, prices=None) -> tuple:  # O(M + B)
     usd, unpriced = 0.0, set()
     for a in agent_records(Path(sl_dir)):
         for s in a["segments"]:
-            got, miss = spend(s["tok"], prices, model_of(s, a, sl_dir))
+            got, miss = spend(s["tok"], prices, model_of(s, a, sl_dir), sl_dir)
             usd += got or 0.0
             if miss:
                 unpriced.add(miss)
@@ -476,7 +477,7 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         for b in builds:
             for k in tok:
                 tok[k] += b["tok"][k]
-            usd, miss = spend(b["tok"], prices, b["model"])
+            usd, miss = spend(b["tok"], prices, b["model"], sl_dir)
             cost += usd or 0.0
             if miss:
                 unpriced.add(miss)
@@ -486,7 +487,7 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         rw_s = sum(f["end"] - f["start"] for f in fixes)
         rw_c = 0.0
         for f in fixes:
-            usd, miss = spend(f["tok"], prices, f["model"])
+            usd, miss = spend(f["tok"], prices, f["model"], sl_dir)
             rw_c += usd or 0.0
             if miss:
                 rw_unpriced.add(miss)
@@ -568,7 +569,8 @@ def main(argv=None):  # O(M + B)
     if a.reconcile:
         rec = reconcile(a.dir, a.reconcile)
         print(json.dumps(rec, indent=1))
-        print(f"comparison unavailable (unpriced: {', '.join(rec['unpriced'])})" if rec["diff_usd"] is None and rec["unpriced"] else "", end="")
+        if rec["diff_usd"] is None and rec["unpriced"]:  # stdout stays one JSON document
+            print(f"comparison unavailable (unpriced: {', '.join(rec['unpriced'])})", file=sys.stderr)
         return 0
     if not (Path(a.dir) / "metrics.jsonl").is_file():
         print(f"metrics: no metrics.jsonl in {a.dir} (--dir is the {state.DIR_NAME} folder itself)", file=sys.stderr)

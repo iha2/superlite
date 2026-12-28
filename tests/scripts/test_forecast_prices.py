@@ -205,3 +205,10 @@ def test_p105_rates_profile_keeps_the_configured_key_env(monkeypatch, tmp_path):
         {"provider": {"name": "openai-compatible", "api_key_env": "MY_GATEWAY_KEY"}}))
     _, profile, _ = rates.provider_ctx()
     assert profile["api_key_env"] == "MY_GATEWAY_KEY" and "api_key_explicit" in profile
+
+
+def test_p113_cache_write_1h_defaults_to_twice_input_and_explicit_wins(monkeypatch, tmp_path):
+    fake_prices(monkeypatch, {"sonnet": SONNET, "haiku": dict(SONNET, cache_write_1h=7.0)})
+    m = predict.load_models(models_file(tmp_path))["models"]
+    assert m["sonnet"]["cache_write_5m"] == 2.5 and m["sonnet"]["cache_write_1h"] == 4.0  # input x 2, not the 5m rate
+    assert m["haiku"]["cache_write_1h"] == 7.0

@@ -95,6 +95,12 @@ def test_project_superlite_json_price_wins(tmp_path):
     assert (p["input"], p["output"], p["source"]) == (5.0, 6.0, "project")
 
 
+def test_p114_project_price_keeps_cache_write_1h(tmp_path):
+    (tmp_path / "superlite.json").write_text(json.dumps(
+        {"version": 1, "models": {"m1": {"input": 5, "output": 6, "cache_write_1h": 9}}}))
+    assert prices.price_for("m1")["cache_write_1h"] == 9.0
+
+
 def test_local_is_zero():
     prof = dict(OR, local=False, sizes_local=LOCAL_IDS)
     p = prices.price_for("qwen3.8:27b", prof, "http://localhost:11434/v1")

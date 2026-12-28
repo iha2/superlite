@@ -10,11 +10,11 @@ import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_specs  # noqa: E402
 import base  # noqa: E402
+from key_policy import KEY_TRUSTED, key_applies, key_explicit, key_note  # noqa: E402,F401  (re-exported: api-key policy)
 import state  # noqa: E402
 
 ENV = "SUPERLITE_AGENT_ROLES"
@@ -180,45 +180,6 @@ def _model_for(profile: dict, value: str, base_url: str | None, where: str, slot
         raise RolesError(f"{where}: {e}: superlite-cli agent_roles set {slot} model=<size> or unset {slot} model") from None
 
 
-def _host(url) -> str:
-    try:
-        return (urlparse(url).hostname or "").lower() if isinstance(url, str) else ""
-    except ValueError:
-        return ""
-
-
-def key_applies(profile: dict, url: str | None, explicit: bool = False) -> bool:
-    """Whether the profile's api key may be sent to `url`: only to the profile's own hosts (its shipped models_url,
-    base_url and price_list_url), or to any host when `explicit` (see `key_explicit`: base_url and api_key_env both
-    came from the user's own global or env settings, never from a project file). Never to localhost or other hosts."""
-    own = {_host(profile.get(k)) for k in ("models_url", "base_url", "price_list_url")} - {""}
-    return explicit or _host(url) in own
-
-
-KEY_TRUSTED = ("env", "global")  # the user's own machine settings; a project file is never trusted with a key
-
-
-def key_explicit(prov: dict) -> bool:
-    """True when base_url AND api_key_env both come from the env layer or the global preferences: only then may
-    the key go to a host that is not the profile's own."""
-    src = prov.get("sources") or {}
-    return bool(prov.get("api_key_env")) and src.get("api_key_env") in KEY_TRUSTED and src.get("base_url") in KEY_TRUSTED
-
-
-def key_note(prov: dict) -> str:
-    """The status line saying a settings file's api_key_env is not sent to the effective host, else ''."""
-    import prices  # lazy
-    import providers
-    if (prov.get("sources") or {}).get("api_key_env", "profile") in ("profile", "default") or not prov.get("api_key_env"):
-        return ""
-    prof = prices.keyed_profile(providers.load(prov["name"]), prov)
-    url = prov.get("base_url") or prof.get("models_url")
-    if not _host(url) or key_applies(prof, url, bool(prof.get("api_key_explicit"))):
-        return ""
-    return (f"api_key_env ignored for {_host(url)}: set base_url and api_key_env in your global settings "
-            "to send a key there")
-
-
 def _check_provider(label: str, raw) -> dict:
     """The validated `provider` object of one file ({} when absent), or RolesError."""
     import providers  # lazy
@@ -245,7 +206,7 @@ def _check_provider(label: str, raw) -> dict:
     return out
 
 
-def _provider_layers(cwd: Path, skip: str | None = None, replace: tuple | None = None) -> list[tuple[str, dict]]:
+def _provider_layers(cwd: Path, skip: str | tuple | None = None, replace: tuple | None = None) -> list[tuple[str, dict]]:
     """[(origin, provider object)] highest priority first (env, project, global); absent files give {}.
     `replace` = (origin, object) stands in for that file's provider (a would-be setting, already validated)."""
     spots = []
@@ -256,9 +217,10 @@ def _provider_layers(cwd: Path, skip: str | None = None, replace: tuple | None =
     g = agent_specs.preferences_path()
     spots.append(("global", g, f"global {g}"))
     out = []
+    skipped = (skip,) if isinstance(skip, str) else tuple(skip or ())  # origins that are neither read nor validated
     for origin, p, label in spots:
-        if origin == skip or (replace and origin == replace[0]):
-            out.append((origin, {} if origin == skip else replace[1]))
+        if origin in skipped or (replace and origin == replace[0]):
+            out.append((origin, {} if origin in skipped else replace[1]))
             continue
         try:
             out.append((origin, _check_provider(label, _read(p, label).get("provider"))))
@@ -267,12 +229,12 @@ def _provider_layers(cwd: Path, skip: str | None = None, replace: tuple | None =
     return out
 
 
-def provider(cwd: Path, harness: str = "claude-code", *, _skip: str | None = None) -> dict:
+def provider(cwd: Path, harness: str = "claude-code", *, _skip: str | tuple | None = None) -> dict:
     return provider_replacing(cwd, harness, _skip=_skip)
 
 
 def provider_replacing(cwd: Path, harness: str = "claude-code", replace: tuple | None = None, *,
-                       _skip: str | None = None) -> dict:
+                       _skip: str | tuple | None = None) -> dict:
     """The effective provider setting {name, base_url, api_key_env, recheck_days, sources}, per field env >
     project > global > default (name: the harness profile; base_url, api_key_env: the profile's; recheck_days 30).
     `sources` names each field's origin: env, project, global, harness (name), profile or default.
@@ -294,6 +256,9 @@ def provider_replacing(cwd: Path, harness: str = "claude-code", replace: tuple |
         vals["recheck_days"], src["recheck_days"] = RECHECK_DAYS, "default"
     return {"name": vals["name"], "base_url": vals["base_url"], "api_key_env": vals["api_key_env"],
             "recheck_days": vals["recheck_days"], "sources": src}
+
+
+GLOBAL_ONLY = ("env", "project")  # `_skip` of the global layer on its own: the user's file over the defaults
 
 
 def _explicit_profile(cwd: Path) -> tuple[dict | None, str | None, str]:
@@ -389,6 +354,11 @@ def _merge(slot: str, cwd: Path, lays=None) -> tuple[dict, dict]:
     return vals, src
 
 
+def launch_effort(harness: str, effort):
+    """The effort a harness really launches: codex and pi map xhigh and max to high (the warning says so)."""
+    return "high" if harness in ("codex", "pi") and effort in ("xhigh", "max") else effort
+
+
 def _warnings(slot: str, vals: dict, src: dict, harness: str) -> list[str]:
     model_ok, efforts, types_ok, nested = _CAPS.get(harness, (False, (), False, False))
     w = []
@@ -433,8 +403,11 @@ def resolve(slot: str, cwd: Path, harness: str = "claude-code", *, _lays=None, _
         except RolesError as e:
             raise RolesError(f"{e} [{slot}.agent set in the {src['agent']} config]") from None
     prov = _prov or provider(cwd, harness)
+    warnings = _warnings(slot, vals, src, harness)  # names the configured value; the launched one is mapped
+    if vals.get("effort"):
+        vals = {**vals, "effort": launch_effort(harness, vals["effort"])}
     ids = _ids(slot, vals, src, prov, cwd)
-    return {"slot": slot, **vals, "sources": src, "warnings": _warnings(slot, vals, src, harness),
+    return {"slot": slot, **vals, "sources": src, "warnings": warnings,
             "provider": prov["name"], **ids}
 
 
@@ -553,7 +526,7 @@ def dispatch_suffix(slot: str, cwd: Path, harness: str = "claude-code") -> str:
     if (prov["sources"]["name"] != "harness" or prov["name"] != "anthropic"
             or any(src[f] != "default" for f in ("agent", "model", "effort"))):
         ids = _ids(slot, vals, src, prov, Path(cwd))
-        out += (f" model={ids['model_id']}" if ids["model_id"] else "") + (f" effort={vals['effort']}" if vals["effort"] else "")
+        out += (f" model={ids['model_id']}" if ids["model_id"] else "") + (f" effort={launch_effort(harness, vals['effort'])}" if vals["effort"] else "")
     if vals["instructions"]:
         out += f" instructions={instructions_path(slot, cwd)}"
     return out
@@ -578,7 +551,9 @@ def snapshot(cwd: Path, harness: str = "claude-code") -> Path:
         out.unlink(missing_ok=True)  # a stale snapshot would keep the hooks on the old settings
         raise
     folder = state.path(cwd, "agent-roles")
-    base.write_json(out, {"slots": slots, "types": _types(cwd, {s: r["agent"] for s, r in slots.items()})})
+    prov = provider(cwd, harness)  # the provider the run is priced under, whatever the cwd's settings later become
+    base.write_json(out, {"slots": slots, "types": _types(cwd, {s: r["agent"] for s, r in slots.items()}),
+                          "provider": {"name": prov["name"], "base_url": prov.get("base_url")}})
     want = {s: r["instructions"] for s, r in slots.items() if r["instructions"]}
     if want:
         folder.mkdir(parents=True, exist_ok=True)

@@ -58,21 +58,21 @@ def _host_of(e: dict) -> str:
     return str(e.get("host") or "").strip().lower()
 
 
-def _provider_of(e: dict) -> str:
-    """The provider of a run: the settings' (agent_roles provider) else the one of the row's host."""
+def _provider_of(e: dict, run_dir=None) -> str:
+    """The provider of a run: its snapshot's, else the settings' (agent_roles provider), else the one of the row's host."""
     import metrics
-    return metrics.provider_ctx(_host_of(e))[0]
+    return metrics.provider_ctx(_host_of(e), run_dir)[0]
 
 
-def _rate(model, agent_type, prices: dict, host: str = "claude-code"):
+def _rate(model, agent_type, prices: dict, host: str = "claude-code", run_dir=None):
     """(price tuple | None, model name): the model's own price (exact id through the run's provider profile, else its
     family's card), else, with no model, the agent type's family card. The key is metrics.price_of's, as in budget and report."""
     import metrics
     key = str(model or metrics.family(agent_type) or "")
-    return metrics.price_of(prices, key, host), (metrics.key_of(model) if model else key)
+    return metrics.price_of(prices, key, host, run_dir), (metrics.key_of(model) if model else key)
 
 
-def _row_usd(e: dict, prices: dict) -> tuple:
+def _row_usd(e: dict, prices: dict, run_dir=None) -> tuple:
     """(usd | None, source, price-needed line | None, model name) for one host_usage row: the host's usd as is, else the
     live rates on its tokens, else unpriced. A row naming no model and no type is unpriced and reported (as `unknown`,
     with a PRICE NEEDED line): never another model's price, never silently $0."""
@@ -85,14 +85,14 @@ def _row_usd(e: dict, prices: dict) -> tuple:
     tok["output"] = int(e.get("output") or 0)
     tok["cache_read"] = int(e.get("cache_read") or 0)
     tok["cache_write_5m"] = int(e.get("cache_write") or 0)
-    price, mid = _rate(e.get("model"), e.get("agent_type"), prices, host)
+    price, mid = _rate(e.get("model"), e.get("agent_type"), prices, host, run_dir)
     if price is None and not mid:  # nothing names the model: unpriced, never guessed at another model's price
         name = "unknown"
     else:
         name = mid
     if price is not None:
         return metrics.cost_of(tok, price), "host+rates", None, name
-    provider = _provider_of(e)
+    provider = _provider_of(e, run_dir)
     if mid:
         import prices as price_store
         need = price_store.needed_line(mid, provider)
@@ -132,7 +132,7 @@ def summary(run_dir) -> dict | None:  # O(L + rates)
         tok["output"] += int(e.get("output") or 0)
         tok["cache_read"] += int(e.get("cache_read") or 0)
         tok["cache_write_5m"] += int(e.get("cache_write") or 0)
-        row_usd, src, need, name = _row_usd(e, prices)
+        row_usd, src, need, name = _row_usd(e, prices, run_dir)
         sources.add(src)
         if need and need not in needed:
             needed.append(need)
@@ -195,7 +195,7 @@ def _norm_row(r: dict) -> dict:
 def _rows_from_metrics(run_dir: Path) -> list:  # O(A + B)
     import metrics
     prices = metrics.load_prices()
-    state_provider = _provider_of({})
+    state_provider = _provider_of({}, run_dir)
     sl = Path(run_dir)
     rows = []
     for a in metrics.agent_records(run_dir):
@@ -205,7 +205,7 @@ def _rows_from_metrics(run_dir: Path) -> list:  # O(A + B)
                 tok[k] += (s.get("tok") or {}).get(k) or 0
         model = a.get("model") or next((s["model"] for s in a.get("segments") or [] if s.get("model")), "")
         slotted = bool(metrics._run_slot(a.get("type"), sl)[0])  # the run's snapshot names this type's slot: no legacy name fallback
-        price, fam = _rate(model or metrics.type_family(a.get("type"), sl), None if slotted else a.get("type"), prices)
+        price, fam = _rate(model or metrics.type_family(a.get("type"), sl), None if slotted else a.get("type"), prices, run_dir=sl)
         fam = fam or "unknown"
         start = (a.get("start_ms") or 0) / 1000.0
         stop = (a.get("stop_ms") or a.get("start_ms") or 0) / 1000.0

@@ -241,3 +241,19 @@ def test_tier_limits_come_from_the_tier_entry():
     assert routing.tier_limits(cfg, "haiku") == {"max_tasks": 20, "max_context_k": 60, "max_idle_min": 50}
     with pytest.raises(ValueError, match="must set"):
         routing.tier_limits({"tiers": {"x": {"max_context_k": 1}}}, "x")
+
+
+def test_kind_miss_resolves_the_fixer_under_the_plans_harness(tmp_path, monkeypatch):
+    """P119: routing miss reads fix.tier1 under the plan's host like dispatch and wave0 (a codex model id is valid there)."""
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    (tmp_path / ".superlite").mkdir()
+    (tmp_path / ".superlite" / "agents.json").write_text(
+        json.dumps({"agents": {"fix.tier1": {"model": "gpt-6.2-sol"}}}), encoding="utf-8")
+    p = mech_plan(tmp_path, 2)
+    cp = run(ROUTING, "miss", "--task", "T1", "--plan", p, cwd=tmp_path)
+    assert cp.returncode == 2 and "gpt-6.2-sol" in cp.both  # claude-code: anthropic refuses the id
+    p.write_text(p.read_text(encoding="utf-8").replace("**Tech stack:** Python", "**Tech stack:** Python\n**Execution:** host=codex"),
+                 encoding="utf-8")
+    cp = run(ROUTING, "miss", "--task", "T1", "--plan", p, cwd=tmp_path)
+    assert cp.returncode == 0, cp.both

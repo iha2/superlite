@@ -241,7 +241,8 @@ def _project(model: str):
     row = models.get(model) if isinstance(models, dict) else None
     if isinstance(row, dict) and "input" in row and "output" in row:
         try:
-            return _entry(row["input"], row["output"], "project", row.get("cache_read"), row.get("cache_write"))
+            return _entry(row["input"], row["output"], "project", row.get("cache_read"), row.get("cache_write"),
+                          cache_write_1h=row.get("cache_write_1h"))
         except (TypeError, ValueError):
             return None
     return None

@@ -37,7 +37,8 @@ def fakes(monkeypatch):
     rc = types.ModuleType("recheck")
     rc.findings = lambda p, prof, slots, base_url=None, days=30: (
         calls["findings"].append((p, dict(slots), base_url, days)) or ["RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"])
-    rc.confirm = lambda p, models=None: calls["confirm"].append(p)
+    rc.confirm = lambda p, models=None, profile=None, base_url=None: calls["confirm"].append(p)
+    rc.entry_for = lambda p, profile=None, base_url=None: {}
     monkeypatch.setitem(sys.modules, "recheck", rc)
     pr = types.ModuleType("probe")
     pr.prepare = lambda slot, r, cwd: (calls["prepare"].append(slot) or
@@ -209,6 +210,7 @@ def test_model_refusal_from_the_harness_default_says_so(capsys, env):
 def test_resolve_and_status_show_the_concrete_model_id(capsys, env, monkeypatch):
     rc_stub = types.ModuleType("recheck")  # no network: nothing is due
     rc_stub.findings = lambda *a, **k: []
+    rc_stub.entry_for = lambda *a, **k: {}
     monkeypatch.setitem(sys.modules, "recheck", rc_stub)
     rc, out, _ = run(capsys, "resolve", "review")
     assert out.splitlines()[0] == "review agent=superlite:package-reviewer model=sonnet effort=medium"
@@ -279,7 +281,8 @@ def test_status_keeps_showing_a_recorded_recheck_failure_during_backoff(capsys, 
     rc = types.ModuleType("recheck")
     today = datetime.date.today().isoformat()
     rc.findings = lambda *a, **k: []  # backoff: no new fetch
-    rc._load = lambda: {"openai": {"confirmed": "2020-01-01", "models": [], "error": "timed out", "tried": today}}
+    rc.entry_for = lambda p, profile=None, base_url=None: {"confirmed": "2020-01-01", "models": [], "error": "timed out",
+                                                           "tried": today}
     rc._due = lambda entry, days: True
     monkeypatch.setitem(sys.modules, "recheck", rc)
     monkeypatch.setattr(roles, "provider", lambda cwd, harness="claude-code": {
@@ -296,6 +299,7 @@ def test_status_and_resolve_show_due_price_rechecks(capsys, env, monkeypatch):
     import prices
     rc_stub = types.ModuleType("recheck")  # no model-list network
     rc_stub.findings = lambda *a, **k: []
+    rc_stub.entry_for = lambda *a, **k: {}
     monkeypatch.setitem(sys.modules, "recheck", rc_stub)
     assert run(capsys, "set", "provider", "name=openai")[0] == 0
     assert run(capsys, "set", "review", "model=large")[0] == 0
@@ -313,3 +317,23 @@ def test_status_and_resolve_show_due_price_rechecks(capsys, env, monkeypatch):
     assert "PRICE RECHECK: model=gpt-6.3-astra old=1/2" in out
     prices.remember("gpt-6.3-astra", 1.0, 2.0, "user")  # fresh again: silent
     assert "PRICE RECHECK" not in run(capsys, "status")[1]
+
+
+def test_global_agent_edit_is_checked_without_the_project_provider(capsys, env):
+    """P111: a project provider override cannot mask a global model id the global provider refuses."""
+    assert run(capsys, "set", "provider", "name=openai")[0] == 0  # project: openai accepts the id below
+    rc, _, err = run(capsys, "set", "review", "model=gpt-6.2-sol", "--global")
+    assert rc == 2 and "agent_roles: " in err
+    assert not agent_roles.agent_specs.preferences_path().exists()
+
+
+def test_global_provider_edit_is_checked_without_the_project_provider(capsys, env):
+    """P111: unsetting or changing the global provider is refused when the global agents need it, project or not."""
+    assert run(capsys, "set", "provider", "name=openai", "--global")[0] == 0
+    assert run(capsys, "set", "review", "model=gpt-6.2-sol", "--global")[0] == 0
+    assert run(capsys, "set", "provider", "name=openai")[0] == 0  # the project override would mask the check
+    rc, _, err = run(capsys, "unset", "provider", "--global")
+    assert rc == 2 and "unset provider refused" in err
+    rc, _, err = run(capsys, "set", "provider", "name=anthropic", "--global")
+    assert rc == 2 and "agent_roles: " in err
+    assert json.loads(agent_roles.agent_specs.preferences_path().read_text())["provider"] == {"name": "openai"}

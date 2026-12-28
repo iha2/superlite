@@ -189,3 +189,27 @@ def test_key_applies_only_to_the_profiles_own_hosts():
     assert roles.key_applies(prof, "http://localhost:11434/v1", explicit=True)
     assert roles.key_applies({"models_url": "https://api.openai.com/v1/models"}, None) is False
     assert roles.key_applies({"models_url": "https://api.openai.com/v1/models"}, "https://api.openai.com/v1/models")
+
+
+def test_key_applies_needs_the_complete_https_origin():
+    """P110: a plaintext copy of the profile's host, or another port, never receives the key."""
+    prof = {"models_url": "/models", "base_url": "https://openrouter.ai/api/v1"}
+    assert roles.key_applies(prof, "https://OpenRouter.ai:443/api/v1")  # case and the default port are the same origin
+    assert not roles.key_applies(prof, "http://openrouter.ai/api/v1")  # http downgrade
+    assert not roles.key_applies(prof, "https://openrouter.ai:8443/api/v1")  # another port
+    assert not roles.key_applies(prof, "http://openrouter.ai:443/api/v1")
+    assert not roles.key_applies(prof, "ftp://openrouter.ai/api/v1") and not roles.key_applies(prof, "https://[bad/")
+    assert roles.key_applies(prof, "http://openrouter.ai/api/v1", explicit=True)  # the user's own global opt-in
+    plain = {"base_url": "http://localhost:11434/v1"}
+    assert not roles.key_applies(plain, "http://localhost:11434/v1")  # a plaintext profile origin gets no key either
+
+
+def test_codex_and_pi_launch_xhigh_and_max_as_high(cwd):
+    """P118: the launched effort is the mapped one in resolve and in dispatch_suffix; the warning keeps the asked value."""
+    project(cwd, {"agents": {"fix.tier3": {"effort": "max"}, "review": {"effort": "xhigh"}}})
+    for h in ("codex", "pi"):
+        r = roles.resolve("fix.tier3", cwd, h)
+        assert r["effort"] == "high" and any("maps max to high" in w for w in r["warnings"])
+        assert " effort=high" in roles.dispatch_suffix("review", cwd, h)
+    assert roles.resolve("fix.tier3", cwd, "claude-code")["effort"] == "max"  # Claude unchanged
+    assert " effort=xhigh" in roles.dispatch_suffix("review", cwd, "claude-code")

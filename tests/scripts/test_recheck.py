@@ -12,6 +12,7 @@ import recheck  # noqa: E402
 
 OPENAI = {"name": "openai", "models_url": "https://api.openai.com/v1/models", "api_key_env": "OPENAI_API_KEY"}
 SLOTS = {"fix.tier1": "gpt-6.2-sol"}
+KEY = recheck.cache_key("openai", OPENAI)  # the cache key: provider and effective model-list url
 
 
 class Resp(io.BytesIO):
@@ -97,7 +98,7 @@ def test_failure_reasons(monkeypatch):
 def test_missing_model_and_confirm_on_success(monkeypatch, env):
     serve(monkeypatch, {"data": [{"id": "gpt-6.2-sol"}]})
     assert recheck.findings("openai", OPENAI, SLOTS) == []
-    assert checks(env)["openai"]["confirmed"]
+    assert checks(env)[KEY]["confirmed"]
     c = serve(monkeypatch, {"data": [{"id": "x"}]})
     assert recheck.findings("openai", OPENAI, SLOTS, days=0) == [
         "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]
@@ -117,21 +118,21 @@ def test_failure_keeps_last_confirmed(monkeypatch, env):
     assert recheck.findings("openai", OPENAI, SLOTS) == [
         "RECHECK: openai could not check models (HTTP 401), last confirmed never"]
     recheck.confirm("openai")
-    today = checks(env)["openai"]["confirmed"]
+    today = checks(env)[KEY]["confirmed"]
     out = recheck.findings("openai", OPENAI, SLOTS, days=0)
     assert out == [f"RECHECK: openai could not check models (HTTP 401), last confirmed {today}"]
-    assert checks(env)["openai"]["confirmed"] == today
-    assert checks(env)["openai"]["error"] == "HTTP 401"
+    assert checks(env)[KEY]["confirmed"] == today
+    assert checks(env)[KEY]["error"] == "HTTP 401"
 
 
 def test_confirm_records_today(env):
     import datetime
     recheck.confirm("openai", ["a"])
-    e = checks(env)["openai"]
+    e = checks(env)[KEY]
     assert e["confirmed"] == datetime.date.today().isoformat()
     assert e["models"] == ["a"] and e["error"] is None
     recheck.confirm("openai")
-    assert checks(env)["openai"]["models"] == ["a"]
+    assert checks(env)[KEY]["models"] == ["a"]
 
 
 def test_no_models_url_asks(monkeypatch, env):
@@ -141,7 +142,7 @@ def test_no_models_url_asks(monkeypatch, env):
     assert out == ["RECHECK ASK: x publishes no model list: ask the user whether gpt-6.2-sol (fix.tier1) is "
                    "still right, or search the web; then: superlite-cli agent_roles recheck confirm x"]
     assert calls == []
-    recheck.confirm("x")
+    recheck.confirm("x", profile=prof)
     assert recheck.findings("x", prof, SLOTS) == []
 
 
@@ -267,13 +268,13 @@ def test_failed_provider_is_not_retried_within_a_day(monkeypatch, env):
     calls = serve(monkeypatch, error=urllib.error.HTTPError("u", 500, "no", {}, None))
     assert recheck.findings("openai", OPENAI, SLOTS) == [
         "RECHECK: openai could not check models (HTTP 500), last confirmed never"]
-    assert checks(env)["openai"]["tried"]
+    assert checks(env)[KEY]["tried"]
     assert recheck.findings("openai", OPENAI, SLOTS) == []
     assert len(calls) == 1
     recheck.findings("openai", OPENAI, SLOTS, days=0)  # recheck --now forces a retry
     assert len(calls) == 2
     data = checks(env)
-    data["openai"]["tried"] = "2000-01-01"
+    data[KEY]["tried"] = "2000-01-01"
     (env / "home" / "model-checks.json").write_text(json.dumps(data))
     recheck.findings("openai", OPENAI, SLOTS)
     assert len(calls) == 3
@@ -375,7 +376,7 @@ def test_cached_only_findings_never_fetch_or_write(monkeypatch, env):
         "RECHECK: openai could not check models (no cached model list), last confirmed never"]
     assert not path.exists() and not calls
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"openai": {"confirmed": "2020-01-01", "models": ["gpt-x"], "error": None}}))
+    path.write_text(json.dumps({KEY: {"confirmed": "2020-01-01", "models": ["gpt-x"], "error": None}}))
     before = path.read_bytes()
     assert recheck.findings("openai", OPENAI, SLOTS, cached_only=True) == [
         "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]
@@ -388,11 +389,47 @@ def test_missing_model_keeps_the_fetched_list(monkeypatch, env):
     c = serve(monkeypatch, {"data": [{"id": "x"}]})
     want = ["RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]
     assert recheck.findings("openai", OPENAI, SLOTS) == want
-    e = checks(env)["openai"]
+    e = checks(env)[KEY]
     assert e["models"] == ["x"] and e["confirmed"] is None and e["error"] is None
     assert recheck.findings("openai", OPENAI, SLOTS, cached_only=True) == want
     assert recheck.findings("openai", OPENAI, SLOTS) == want
     assert len(c) == 1  # the second resolve used the saved list
     assert len(serve(monkeypatch, {"data": [{"id": "gpt-6.2-sol"}]})) == 0
     assert recheck.findings("openai", OPENAI, SLOTS, days=0) == []  # --now refetches, and a hit confirms
-    assert checks(env)["openai"]["confirmed"]
+    assert checks(env)[KEY]["confirmed"]
+
+
+def test_gateway_base_url_is_checked_at_its_own_models_list(monkeypatch):
+    """P116: an absolute models_url with a user base_url (a gateway) lists the gateway's /models, never the catalogue."""
+    urls = pages(monkeypatch, [{"data": [{"id": "gw-model"}]}])
+    assert recheck.list_models(OPENAI, "https://gw.example/v1/") == (["gw-model"], "")
+    assert urls == ["https://gw.example/v1/models"]
+    urls = pages(monkeypatch, [{"data": []}])
+    recheck.list_models(OPENAI)
+    assert urls == ["https://api.openai.com/v1/models"]  # no base_url: the public catalogue
+
+
+def test_gateway_without_a_list_says_so(monkeypatch, env):
+    serve(monkeypatch, error=urllib.error.HTTPError("u", 404, "no", {}, None))
+    assert recheck.findings("openai", OPENAI, SLOTS, "https://gw.example/v1") == [
+        "RECHECK: openai could not check models (gateway lists no models), last confirmed never"]
+    serve(monkeypatch, {"object": "nothing"})
+    assert recheck.list_models(OPENAI, "https://gw.example/v1") == (None, "gateway lists no models")
+    serve(monkeypatch, error=urllib.error.HTTPError("u", 401, "no", {}, None))
+    assert recheck.list_models(OPENAI, "https://gw.example/v1") == (None, "HTTP 401")  # other failures keep their reason
+
+
+def test_cache_is_keyed_by_the_model_list_url(monkeypatch, env):
+    """P117: a check of one server never stands in for another; a bare provider-name entry is ignored."""
+    serve(monkeypatch, {"data": [{"id": "gpt-6.2-sol"}]})
+    assert recheck.findings("openai", OPENAI, SLOTS) == []
+    data = checks(env)
+    assert list(data) == [KEY] and KEY != "openai"
+    calls = serve(monkeypatch, {"data": []})
+    assert recheck.findings("openai", OPENAI, SLOTS, "https://gw.example/v1") == [
+        "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]  # the gateway was never checked: fetched, not cached
+    assert len(calls) == 1 and recheck.cache_key("openai", OPENAI, "https://gw.example/v1") in checks(env)
+    assert checks(env)[KEY]["models"] == ["gpt-6.2-sol"]  # the first server's entry is untouched
+    (env / "home" / "model-checks.json").write_text(json.dumps({"openai": {"confirmed": recheck._today(), "models": []}}))
+    calls = serve(monkeypatch, {"data": [{"id": "gpt-6.2-sol"}]})
+    assert recheck.findings("openai", OPENAI, SLOTS) == [] and len(calls) == 1  # old entry: treated as never checked

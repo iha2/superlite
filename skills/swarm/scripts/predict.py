@@ -92,7 +92,7 @@ def _apply_price(name: str, m: dict, ctx=None, notes=None) -> None:  # prices co
     write = got.get("cache_write")
     m.update(input=inp, output=got["output"], cache_read=got.get("cache_read") or 0.0,
              cache_write_5m=write if write is not None else inp * 1.25,
-             cache_write_1h=got.get("cache_write_1h", write if write is not None else inp * 2.0))
+             cache_write_1h=got["cache_write_1h"] if got.get("cache_write_1h") is not None else inp * 2.0)
 
 
 def load_models(path=None, plan_path: str = "", recheck: bool = False) -> dict:  # O(S + M)
