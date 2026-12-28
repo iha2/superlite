@@ -15,7 +15,7 @@ if str(HERE) not in sys.path:
 import base  # noqa: E402
 import plan_tools as pt  # noqa: E402
 import proto_lint  # noqa: E402
-from forecast_lines import _price_needed, _run_provider  # noqa: E402,F401
+from forecast_lines import _price_needed, _run_provider, _unpriced_text  # noqa: E402,F401
 from plan_schedule import (CTX_CEILING, DEFAULT_SIZE_BAND, ancestors, block_hash, chain_id, dispatched_tasks, edge_notes,
                            effective_context, effective_times, example_issues, find_cycle, parse_taskgraph,
                            schedule_report, split_notes, stable_partition, task_interface, waited_graph)
@@ -426,10 +426,12 @@ def _tiers(plan: Plan, args, run_dir: Path, stable: list) -> tuple[dict, list, s
     needed: list = []
     try:  # cost from the predictor (history-refit coefficients when enough rows)
         import predict
-        totals = predict.predict_plan(plan, predict.load_models(), predict.load_coef())["totals"]
+        models = predict.load_models(plan_path=str(plan.path or ""), recheck=True)
+        totals = predict.predict_plan(plan, models, predict.load_coef())["totals"]
+        needed = list(models.get("price_notes") or [])  # PRICE CHANGED / PRICE RECHECK of remembered prices
         if totals.get("unpriced"):
-            pred += f", forecast unavailable (no price for: {', '.join(totals['unpriced'])})"
-            needed = _price_needed(totals["unpriced"], str(plan.path or ""))
+            pred += ", " + _unpriced_text(totals["unpriced"])
+            needed += _price_needed(totals["unpriced"], str(plan.path or ""))
         else:
             pred += f", ${totals['cost_usd']['total']:.2f}"
     except base.advisory_errors() as e:  # the cost is advisory: logged, the line goes without it

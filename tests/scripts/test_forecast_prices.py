@@ -1,3 +1,4 @@
+import json
 import sys
 import types
 from pathlib import Path
@@ -78,3 +79,83 @@ def test_price_needed_names_the_runs_real_provider(monkeypatch, tmp_path):
     (tmp_path / ".superlite").mkdir()
     (tmp_path / ".superlite" / "agents.json").write_text('{"provider": {"name": "openai"}}')
     assert "provider=openai" in plan_lint._price_needed(["m"], str(plan))[0]
+
+
+# ---- F-Q-1: lookups use the run's provider profile and the real model id ----
+
+def use_provider(monkeypatch, tmp_path, name, base_url=None):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    (tmp_path / ".superlite").mkdir(exist_ok=True)
+    prov = {"name": name, **({"base_url": base_url} if base_url else {})}
+    (tmp_path / ".superlite" / "agents.json").write_text(json.dumps({"provider": prov}))
+
+
+def recording_prices(monkeypatch, table):
+    calls = []
+
+    def price_for(model, profile=None, base_url=None):
+        calls.append((model, (profile or {}).get("name"), base_url))
+        return table.get(model)
+    fake = types.SimpleNamespace(price_for=price_for, needed_line=lambda m, p: f"PRICE NEEDED: model={m} provider={p}")
+    monkeypatch.setitem(sys.modules, "prices", fake)
+    return calls
+
+
+def test_lookup_passes_profile_base_url_and_the_real_model_id(monkeypatch, tmp_path):
+    use_provider(monkeypatch, tmp_path, "openai-compatible")
+    calls = recording_prices(monkeypatch, {"deepseek/deepseek-v4.1-flash": SONNET})
+    m = predict.load_models(models_file(tmp_path))
+    assert ("deepseek/deepseek-v4.1-flash", "openai-compatible", "https://openrouter.ai/api/v1") in calls
+    assert m["models"]["sonnet"]["input"] == 2.0 and m["models"]["sonnet"]["model_id"] == "deepseek/deepseek-v4.1-flash"
+    assert all(model != "sonnet" for model, _, _ in calls)
+    assert "input" not in m["models"]["haiku"]  # qwen/qwen3.8-27b has no price
+
+
+def test_remembered_claude_price_never_prices_an_openai_compatible_model(monkeypatch, tmp_path):
+    use_provider(monkeypatch, tmp_path, "openai-compatible")
+    recording_prices(monkeypatch, {"sonnet": SONNET, "haiku": SONNET})
+    m = predict.load_models(models_file(tmp_path))
+    c = predict.cost_from({"loc": 100}, 40000, "sonnet", m, predict.load_coef())
+    assert c["usd"] is None and c["unpriced"] == ["deepseek/deepseek-v4.1-flash"]
+
+
+def test_anthropic_keeps_the_size_alias_key(monkeypatch, tmp_path):
+    use_provider(monkeypatch, tmp_path, "anthropic")
+    calls = recording_prices(monkeypatch, {"sonnet": SONNET})
+    m = predict.load_models(models_file(tmp_path))
+    assert m["models"]["sonnet"]["input"] == 2.0 and ("sonnet", "anthropic", None) in calls
+
+
+def test_local_base_url_maps_to_the_local_ids(monkeypatch, tmp_path):
+    use_provider(monkeypatch, tmp_path, "openai-compatible", "http://localhost:11434/v1")
+    calls = recording_prices(monkeypatch, {})
+    predict.load_models(models_file(tmp_path))
+    assert {c[0] for c in calls} == {"deepseek-v4.1-flash:cloud", "qwen3.8:27b"}
+    assert all(c[2] == "http://localhost:11434/v1" for c in calls)
+
+
+def test_price_needed_line_names_the_real_model_id(monkeypatch, tmp_path):
+    import plan_lint
+    use_provider(monkeypatch, tmp_path, "openai-compatible")
+    recording_prices(monkeypatch, {})
+    lines = plan_lint._price_needed(["sonnet"], str(tmp_path / "none.md"))
+    assert lines == ["PRICE NEEDED: model=deepseek/deepseek-v4.1-flash provider=openai-compatible"]
+    assert "sonnet" not in lines[0]
+    use_provider(monkeypatch, tmp_path, "anthropic")
+    assert "model=sonnet " in plan_lint._price_needed(["sonnet"])[0]
+
+
+def test_lint_line_under_openai_compatible_names_the_real_model(monkeypatch, tmp_path):
+    from test_routing import mech_plan
+    import plan_lint
+    import plan_tools as pt
+    use_provider(monkeypatch, tmp_path, "openai-compatible")
+    recording_prices(monkeypatch, {})
+    plan = pt.Plan.load(str(mech_plan(tmp_path, 2)))
+    args = pt.build_parser().parse_args(["schedule", "--plan", "x"])
+    _, _, line = plan_lint._tiers(plan, args, tmp_path / "run", [])
+    first, *needed = line.split("\n")
+    assert "no price for:" in first and "sonnet" not in line and "haiku" not in line
+    assert needed and all(n.startswith("PRICE NEEDED: model=") for n in needed)

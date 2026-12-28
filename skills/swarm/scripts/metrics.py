@@ -12,7 +12,7 @@ the prices module (live lists, remembered or user prices; speeds stay in config/
 `Tn` in its launch description; an agent reused for several tasks is split at the user messages that name a
 `Tn`. Output fields reuse the names of bench/mechanical.py: task, kind, model, tier_planned, agent,
 agent_model_used, dispatches, start_s, end_s, duration_s, tokens {in,out,cache_read,cache_write,...},
-cost_usd, tool_calls, status, complete, rework_dispatches, rework_s, rework_cost, kind_miss_incidents,
+cost_usd (None when a model has no price; `unpriced` names them), tool_calls, status, complete, rework_dispatches, rework_s, rework_cost, kind_miss_incidents,
 fix_notes, first_time_pass, done_s, start_lag_s, slack_s, on_critical_path. Offline, stdlib only; one parse
 of each file, well under a second for a normal run.
 """
@@ -28,6 +28,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base  # noqa: E402
 import state  # noqa: E402
+from rates import price_of, provider_ctx  # noqa: E402,F401
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 FAMILIES = ("haiku", "sonnet", "opus")
@@ -134,8 +135,17 @@ def rate_of(prices: dict, fam):
     return prices.get(fam)
 
 
-def _cost_or_zero(tok: dict, price) -> float:
-    return cost_of(tok, price) if price else 0.0
+def key_of(model) -> str:
+    """What a model is called in a cost breakdown: its family when it has one, else its id, else `unknown`."""
+    return family(model) or str(model or "") or "unknown"
+
+
+def spend(tok: dict, prices: dict, model) -> tuple:
+    """(usd, None), or (None, model name) when tokens were used and the model has no price; no tokens is $0."""
+    price = price_of(prices, model)
+    if price:
+        return cost_of(tok, price), None
+    return (0.0, None) if not any(tok.values()) else (None, key_of(model))
 
 
 def cost_of(tok: dict, price: tuple) -> float:
@@ -356,28 +366,51 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
             for k in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
                 old[k] = max(old[k], rec[k])
             old["model"] = rec["model"] or old["model"]
-    tok, by_model, ctx = _empty(), {}, []
+    tok, by_model, ctx, unpriced = _empty(), {}, [], set()
     for rec in seen.values():
         rec["output"] = max(rec["output"], int(rec["chars"] / CHARS_PER_TOKEN))
-        fam = family(rec["model"]) or "sonnet"
+        fam = key_of(rec["model"])
         t5 = {k: rec[k] for k in tok}
         for k in tok:
             tok[k] += t5[k]
-        by_model[fam] = by_model.get(fam, 0.0) + _cost_or_zero(t5, prices.get(fam))
+        usd, miss = spend(t5, prices, rec["model"])
+        if miss:
+            unpriced.add(miss)
+            by_model[fam] = None
+        elif usd or fam in by_model:  # a message with no tokens (a synthetic one) adds no line
+            by_model[fam] = None if by_model.get(fam, 0.0) is None else by_model.get(fam, 0.0) + usd
         ctx.append(rec["input"] + rec["cache_read"] + rec["cache_write_5m"] + rec["cache_write_1h"])
     ctx.sort()
     return {"turns": len(seen), "tokens": {"in": tok["input"], "out": tok["output"], "cache_read": tok["cache_read"],
                                            "cache_write": tok["cache_write_5m"] + tok["cache_write_1h"]},
-            "cost_usd": round(sum(by_model.values()), 6), "cost_by_model": {k: round(v, 6) for k, v in sorted(by_model.items())},
+            "cost_usd": round(sum(v for v in by_model.values() if v is not None), 6),
+            "cost_by_model": {k: None if v is None else round(v, 6) for k, v in sorted(by_model.items())},
+            "unpriced": sorted(unpriced),
             "context_peak": ctx[-1] if ctx else 0, "context_median": ctx[len(ctx) // 2] if ctx else 0,
             "duration_s": round(last - first, 1) if first is not None and last is not None else None, "transcript": path}
 
 
+def model_of(seg: dict, agent: dict, sl_dir=None) -> str:
+    """The model that priced a segment: its transcript's, else the launch's, else its type's slot model, else ""."""
+    return str(seg["model"] or agent["model"] or type_family(agent["type"], sl_dir) or "")
+
+
+def agents_spend(sl_dir, prices=None) -> tuple:  # O(M + B)
+    """(usd of the priced agent segments in metrics.jsonl, unpriced model names), mapped to a plan task or not."""
+    prices = prices if prices is not None else load_prices()
+    usd, unpriced = 0.0, set()
+    for a in agent_records(Path(sl_dir)):
+        for s in a["segments"]:
+            got, miss = spend(s["tok"], prices, model_of(s, a, sl_dir))
+            usd += got or 0.0
+            if miss:
+                unpriced.add(miss)
+    return usd, sorted(unpriced)
+
+
 def agents_cost(sl_dir, prices=None) -> float:  # O(M + B)
-    """Cost of every agent segment in metrics.jsonl, including ones not mapped to a plan task."""
-    prices = prices or load_prices()
-    return sum(_cost_or_zero(s["tok"], prices.get(family(s["model"]) or type_family(a["type"], sl_dir) or "sonnet"))
-               for a in agent_records(Path(sl_dir)) for s in a["segments"])
+    """The priced part of agents_spend."""
+    return agents_spend(sl_dir, prices)[0]
 
 
 def reconcile(sl_dir, stream_log, prices=None) -> dict:  # O(M + B + log)
@@ -387,11 +420,13 @@ def reconcile(sl_dir, stream_log, prices=None) -> dict:  # O(M + B + log)
         if isinstance(e.get("total_cost_usd"), (int, float)):
             truth = float(e["total_cost_usd"])  # the last (cumulative) value wins
     co = coordinator_record(sl_dir, prices)
-    ag = round(agents_cost(sl_dir, prices), 6)
+    ag_usd, ag_miss = agents_spend(sl_dir, prices)
+    ag = round(ag_usd, 6)
+    unpriced = sorted(set(ag_miss) | set((co or {}).get("unpriced") or []))
     mine = round((co["cost_usd"] if co else 0.0) + ag, 6)
-    diff = None if truth is None else round(mine - truth, 6)
+    diff = None if truth is None or unpriced else round(mine - truth, 6)  # a partial sum has no honest difference
     return {"metrics_usd": mine, "coordinator_usd": co["cost_usd"] if co else None, "agents_usd": ag,
-            "stream_usd": truth, "diff_usd": diff, "diff_pct": None if not truth else round(100.0 * diff / truth, 2),
+            "stream_usd": truth, "unpriced": unpriced, "diff_usd": diff, "diff_pct": None if not truth else round(100.0 * diff / truth, 2),
             "higher": None if diff is None else ("metrics" if diff > 0 else "stream" if diff < 0 else "equal")}
 
 
@@ -423,7 +458,8 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         for i, s in enumerate(segs):
             if not s["tid"]:
                 continue
-            fam = family(s["model"]) or family(a["model"]) or type_family(a["type"], sl_dir) or "sonnet"
+            mid = model_of(s, a, sl_dir)
+            fam = key_of(mid)
             # the transcript's own first and last message times; the hook times (launch can be logged after the
             # agent started, even after its stop) only when the transcript has none
             st = s["first"] if s["first"] is not None else (a["start_ms"] or 0) / 1000.0
@@ -431,7 +467,7 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
             en = max(en, st)  # never a negative duration
             text = s["text"] or (a["last"] if i == len(segs) - 1 else "")
             (rec(s["tid"])["fixes" if fixer else "builds"]).append(
-                {"agent": a["agent"], "type": a["type"], "fam": fam, "tok": s["tok"], "calls": len(s["calls"]),
+                {"agent": a["agent"], "type": a["type"], "fam": fam, "model": mid, "tok": s["tok"], "calls": len(s["calls"]),
                  "start": st, "end": en, "text": text, "complete": a["complete"]})
     starts = [b["start"] for x in recs.values() for b in x["builds"] + x["fixes"]]
     t0 = min(starts) if starts else 0.0  # run time zero = the earliest agent start
@@ -443,16 +479,24 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
         r = recs[tid]
         builds, fixes = r["builds"], r["fixes"]
         tok = _empty()
-        cost = 0.0
+        cost, unpriced, rw_unpriced = 0.0, set(), set()
         for b in builds:
             for k in tok:
                 tok[k] += b["tok"][k]
-            cost += _cost_or_zero(b["tok"], prices.get(b["fam"]))
+            usd, miss = spend(b["tok"], prices, b["model"])
+            cost += usd or 0.0
+            if miss:
+                unpriced.add(miss)
         last = builds[-1] if builds else None
         sm = STATUS.search(last["text"]) if last else None
         status = sm.group(1).upper() if sm else None
         rw_s = sum(f["end"] - f["start"] for f in fixes)
-        rw_c = sum(_cost_or_zero(f["tok"], prices.get(f["fam"])) for f in fixes)
+        rw_c = 0.0
+        for f in fixes:
+            usd, miss = spend(f["tok"], prices, f["model"])
+            rw_c += usd or 0.0
+            if miss:
+                rw_unpriced.add(miss)
         misses = [i for i in incidents if re.search(rf"kind-miss\s+{tid}\b", str(i.get("context", "")))]
         notes = [n for n in fix_notes if re.search(rf"\bF-{tid}-\d+|\b{tid}\b", n)]
         reworked = bool(fixes or misses or notes)
@@ -467,9 +511,10 @@ def task_records(sl_dir, plan_path=None, prices=None) -> list:  # O(M + B + n*(n
                "tokens": {"in": tok["input"], "out": tok["output"], "cache_read": tok["cache_read"],
                           "cache_write": tok["cache_write_5m"] + tok["cache_write_1h"], "cache_write_5m": tok["cache_write_5m"],
                           "cache_write_1h": tok["cache_write_1h"]},
-               "cost_usd": round(cost, 6), "tool_calls": sum(b["calls"] for b in builds), "status": status,
+               "cost_usd": None if unpriced else round(cost, 6), "unpriced": sorted(unpriced | rw_unpriced),
+               "tool_calls": sum(b["calls"] for b in builds), "status": status,
                "complete": bool(last and last["complete"]), "rework_dispatches": len(fixes), "kind_miss_incidents": len(misses),
-               "fix_notes": len(notes), "rework_s": round(rw_s, 1), "rework_cost": round(rw_c, 6)}
+               "fix_notes": len(notes), "rework_s": round(rw_s, 1), "rework_cost": None if rw_unpriced else round(rw_c, 6)}
         if last is None or status is None:
             row["first_time_pass"] = None
         else:
@@ -540,9 +585,11 @@ def main(argv=None):  # O(M + B)
         print(json.dumps({"coordinator": co, "tasks": rows} if a.all else rows, indent=1))
     else:
         if co:
-            print(f"coordinator {co['turns']} turns ${co['cost_usd']:.3f} context median {co['context_median']} peak {co['context_peak']}")
+            usd = f"${co['cost_usd']:.3f}" + (f" (unpriced: {', '.join(co['unpriced'])})" if co["unpriced"] else "")
+            print(f"coordinator {co['turns']} turns {usd} context median {co['context_median']} peak {co['context_peak']}")
         for r in rows:
-            print(f"{r['task']} {r['model'] or '?'} {r['duration_s']}s ${r['cost_usd']:.3f} tools={r['tool_calls']} "
+            usd = f"n/a (no price: {', '.join(r['unpriced'])})" if r["cost_usd"] is None else f"${r['cost_usd']:.3f}"
+            print(f"{r['task']} {r['model'] or '?'} {r['duration_s']}s {usd} tools={r['tool_calls']} "
                   f"status={r['status']} first_time_pass={r['first_time_pass']}")
         if not rows:
             print(f"metrics: no task records (no {state.DIR_NAME}/metrics.jsonl or no agent mapped to a task)")

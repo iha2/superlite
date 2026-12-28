@@ -53,3 +53,21 @@ def test_refs_and_readme_point_to_providers_doc():
         assert re.search(r"docs/providers\.md", t), p.name
     assert re.search(r"\]\(docs/providers\.md\)", _text("README.md"))
     assert re.search(r"providers\.md", _text("docs/agent-roles.md"))
+
+
+def test_swarm_provider_lines_are_a_list_per_line():
+    t = _text("skills/swarm/SKILL.md")
+    sec = t.split("## Provider lines", 1)[1].split("\n## ", 1)[0]
+    bullets = re.findall(r"^- `([A-Z ]+)[:`]", sec, re.M)
+    assert set(bullets) >= {"PRICE NEEDED", "PRICE CHANGED", "RECHECK", "RECHECK ASK", "PROBE NEEDED"}
+    assert "prices skip" in sec
+
+
+def test_profile_notes_and_local_sizes():
+    base = ROOT / "skills/swarm/config/providers"
+    oc = json.loads((base / "openai-compatible.json").read_text(encoding="utf-8"))
+    assert oc["sizes_local"]["small"] == "qwen3.8:27b"
+    assert all("cloud" in v for k, v in oc["sizes_local"].items() if k != "small")
+    assert oc["notes"]
+    g = json.loads((base / "google.json").read_text(encoding="utf-8"))
+    assert g["sizes"]["mid"] == "gemini-helium" and "gemini-4-neon" in g["notes"]

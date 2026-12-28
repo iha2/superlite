@@ -165,3 +165,27 @@ def test_routing_suffix_follows_the_host_harness(cwd, monkeypatch):
     assert "model=gpt-6.2-sol" in routing.tier_suffix("sonnet")
     monkeypatch.setenv("SUPERLITE_HOST", "nonsense")
     assert "model=sonnet" in routing.tier_suffix("sonnet")
+
+
+def test_refused_model_error_ends_with_the_fix_and_names_the_harness_default(cwd):
+    project(cwd, {"agents": {"review": {"model": "gpt-6-luna"}}})
+    with pytest.raises(roles.RolesError) as e:
+        roles.resolve("review", cwd)
+    msg = str(e.value)
+    assert "provider anthropic is the harness default" in msg
+    assert msg.endswith(": superlite-cli agent_roles set review model=<size> or unset review model")
+    with pytest.raises(roles.RolesError, match="provider anthropic is the harness default.*or unset review model$"):
+        roles.validate_agents("t", {"review": {"model": "nope"}})
+    project(cwd, {"provider": {"name": "anthropic"}, "agents": {"review": {"model": "gpt-6-luna"}}})
+    with pytest.raises(roles.RolesError, match=r"provider anthropic \(project config\).*or unset review model$"):
+        roles.layers(cwd)
+
+
+def test_key_applies_only_to_the_profiles_own_hosts():
+    prof = {"models_url": "/models", "base_url": "https://openrouter.ai/api/v1"}
+    assert roles.key_applies(prof, "https://openrouter.ai/api/v1")
+    assert not roles.key_applies(prof, "http://localhost:11434/v1")
+    assert not roles.key_applies(prof, None)
+    assert roles.key_applies(prof, "http://localhost:11434/v1", explicit=True)
+    assert roles.key_applies({"models_url": "https://api.openai.com/v1/models"}, None) is False
+    assert roles.key_applies({"models_url": "https://api.openai.com/v1/models"}, "https://api.openai.com/v1/models")

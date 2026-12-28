@@ -151,3 +151,116 @@ def test_set_model_follows_the_host_harness(capsys, env, monkeypatch):
     monkeypatch.setenv("SUPERLITE_HOST", "codex")
     rc, _, err = run(capsys, "set", "review", "model=gpt-6.2-sol")
     assert rc == 0, err
+
+
+def test_set_provider_validates_before_writing(capsys, env):
+    """F-Q-3: a provider change that would refuse a saved model writes nothing, and the error ends with the fix."""
+    assert run(capsys, "set", "provider", "name=openai")[0] == 0
+    assert run(capsys, "set", "review", "model=gpt-6.2-sol")[0] == 0
+    before = pfile(env).read_text()
+    rc, out, err = run(capsys, "set", "provider", "name=anthropic")
+    assert rc == 2 and out == ""
+    assert err.strip().endswith(": superlite-cli agent_roles set review model=<size> or unset review model")
+    assert pfile(env).read_text() == before
+
+
+def test_unset_provider_refused_while_a_slot_holds_an_exact_id(capsys, env):
+    assert run(capsys, "set", "provider", "name=openai")[0] == 0
+    assert run(capsys, "set", "review", "model=gpt-6.2-sol")[0] == 0
+    assert run(capsys, "set", "fix.tier1", "model=gpt-6-luna")[0] == 0
+    before = pfile(env).read_text()
+    rc, out, err = run(capsys, "unset", "provider")
+    assert rc == 2 and out == "" and "review" in err and "fix.tier1" in err
+    assert "set review model=<size>" in err and pfile(env).read_text() == before
+    assert run(capsys, "set", "review", "model=mid")[0] == 0
+    assert run(capsys, "set", "fix.tier1", "model=small")[0] == 0
+    assert run(capsys, "unset", "provider")[0] == 0
+    assert "provider" not in json.loads(pfile(env).read_text())
+
+
+def test_recheck_days_bound_and_positional_name(capsys, env):
+    for bad in ("0", "366", "-1", "1.5"):
+        rc, _, err = run(capsys, "set", "provider", "name=openai", f"recheck_days={bad}")
+        assert rc == 2 and "1 to 365" in err and not pfile(env).exists(), bad
+    rc, _, err = run(capsys, "set", "provider", "openai-compatible", "base_url=https://example.com/v1", "recheck_days=365")
+    assert rc == 0, err
+    assert json.loads(pfile(env).read_text())["provider"] == {
+        "name": "openai-compatible", "base_url": "https://example.com/v1", "recheck_days": 365}
+    assert run(capsys, "set", "provider", "bogus")[0] == 2
+
+
+def test_model_refusal_from_the_harness_default_says_so(capsys, env):
+    rc, _, err = run(capsys, "set", "review", "model=gpt-6.2-sol")
+    assert rc == 2 and "provider anthropic is the harness default" in err
+    assert err.strip().endswith(": superlite-cli agent_roles set review model=<size> or unset review model")
+
+
+def test_resolve_and_status_show_the_concrete_model_id(capsys, env, monkeypatch):
+    rc_stub = types.ModuleType("recheck")  # no network: nothing is due
+    rc_stub.findings = lambda *a, **k: []
+    monkeypatch.setitem(sys.modules, "recheck", rc_stub)
+    rc, out, _ = run(capsys, "resolve", "review")
+    assert out.splitlines()[0] == "review agent=superlite:package-reviewer model=sonnet effort=medium"
+    assert run(capsys, "set", "provider", "name=openai")[0] == 0
+    assert run(capsys, "set", "review", "model=mid")[0] == 0
+    _rc, out, _ = run(capsys, "resolve", "review")
+    assert "model=gpt-6.2-sol (mid)" in out.splitlines()[0]
+    _rc, out, _ = run(capsys, "status")
+    assert any(l.startswith("review ") and "model=gpt-6.2-sol (mid) (project)" in l for l in out.splitlines())
+
+
+def test_status_hides_a_key_that_would_not_be_sent(capsys, env):
+    assert run(capsys, "set", "provider", "name=openai-compatible", "base_url=http://localhost:11434/v1")[0] == 0
+    _rc, out, _ = run(capsys, "status")
+    line = next(l for l in out.splitlines() if l.startswith("provider: "))
+    assert "api_key_env" not in line
+    assert run(capsys, "set", "provider", "api_key_env=MY_LOCAL_KEY")[0] == 0
+    _rc, out, _ = run(capsys, "status")
+    assert "api_key_env=MY_LOCAL_KEY (project)" in out
+    assert run(capsys, "set", "provider", "base_url=https://openrouter.ai/api/v1")[0] == 0
+    assert run(capsys, "unset", "provider")[0] == 0
+    assert run(capsys, "set", "provider", "name=openai-compatible")[0] == 0
+    _rc, out, _ = run(capsys, "status")
+    assert "api_key_env=OPENROUTER_API_KEY (profile)" in out
+
+
+def test_status_rechecks_only_configured_models(capsys, env, fakes):
+    run(capsys, "set", "provider", "name=openai")
+    run(capsys, "status")
+    assert fakes["findings"][-1][1] == {}
+    run(capsys, "set", "review", "model=large")
+    run(capsys, "status")
+    assert list(fakes["findings"][-1][1]) == ["review"]
+
+
+def test_default_open_models_need_a_probe(capsys, env):
+    run(capsys, "set", "provider", "name=openai-compatible")
+    _rc, out, _ = run(capsys, "status")
+    needed = [l for l in out.splitlines() if l.startswith("PROBE NEEDED: ")]
+    assert any(l.startswith("PROBE NEEDED: fix.tier1 model ") and "tool calling unverified" in l for l in needed)
+    assert not any(l.startswith("PROBE NEEDED: orchestrate") for l in needed)
+
+
+def test_resolve_prints_due_recheck_lines(capsys, env, fakes):
+    run(capsys, "set", "review", "model=large")
+    rc, out, _ = run(capsys, "resolve", "review")
+    assert rc == 0 and out.splitlines()[-1].startswith("RECHECK: openai no longer lists")
+    rc, out, _ = run(capsys, "resolve", "review", "--json")
+    assert json.loads(out)["slot"] == "review"  # json stays parseable
+
+
+def test_status_keeps_showing_a_recorded_recheck_failure_during_backoff(capsys, env, monkeypatch):
+    import datetime
+    rc = types.ModuleType("recheck")
+    today = datetime.date.today().isoformat()
+    rc.findings = lambda *a, **k: []  # backoff: no new fetch
+    rc._load = lambda: {"openai": {"confirmed": "2020-01-01", "models": [], "error": "timed out", "tried": today}}
+    rc._due = lambda entry, days: True
+    monkeypatch.setitem(sys.modules, "recheck", rc)
+    monkeypatch.setattr(roles, "provider", lambda cwd, harness="claude-code": {
+        "name": "openai", "base_url": None, "api_key_env": "OPENAI_API_KEY", "recheck_days": 30,
+        "sources": {"name": "project", "base_url": "profile", "api_key_env": "profile", "recheck_days": "default"}})
+    run(capsys, "set", "provider", "name=openai")
+    run(capsys, "set", "review", "model=large")
+    _rc, out, _ = run(capsys, "status")
+    assert "RECHECK: openai could not check models (timed out), last confirmed 2020-01-01" in out.splitlines()

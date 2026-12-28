@@ -234,3 +234,167 @@ def test_scheme_downgrade_is_another_origin():
     assert prices._origin("https://x.test/a") != prices._origin("http://x.test/a")
     assert prices._origin("https://X.test:443/a") == prices._origin("https://x.test/b")
     assert prices._origin("https://x.test:8443/a") != prices._origin("https://x.test/a")
+
+
+# ---- F-Q-1: cloud tags, key scope, CLI strictness, recheck and skip ----
+
+def test_ollama_cloud_tag_is_billed_on_localhost():
+    local = "http://localhost:11434/v1"
+    for tag in ("deepseek-v4.1-flash:cloud", "deepseek-v4-pro:0813-cloud", "gpt-oss:120b-cloud"):
+        assert prices.is_cloud(tag)
+        assert prices.price_for(tag, dict(OR, price_list_url=None), local) is None
+    assert not prices.is_cloud("qwen3.8:27b") and not prices.is_cloud("cloudy-model")
+    assert prices.price_for("qwen3.8:27b", OR, local)["source"] == "local"
+
+
+def test_local_check_is_the_providers_one():
+    import providers
+    assert not hasattr(prices, "_is_local") and not hasattr(prices, "LOCAL_HOSTS")
+    assert providers.is_local("http://127.0.0.1:1/v1")
+    assert prices.price_for("m", OR, "http://127.0.0.1:1/v1")["input"] == 0.0
+
+
+def _seen_auth(monkeypatch, profile, base_url=None, model="deepseek/deepseek-v4.1-flash"):
+    seen = []
+    monkeypatch.setattr(prices, "fetch_json", lambda req, timeout=5: seen.append(dict(req.header_items())) or LIST)
+    prices.price_for(model, profile, base_url)
+    return seen
+
+
+def test_profile_key_goes_only_to_the_profiles_own_host(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sekret")
+    assert _seen_auth(monkeypatch, OR)[0]["Authorization"] == "Bearer sekret"
+
+
+def test_profile_key_never_goes_to_another_host_or_localhost(monkeypatch, home):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sekret")
+    for url, model in (("https://proxy.example.test/v1", "deepseek/deepseek-v4.1-flash"),
+                       ("http://localhost:4000/v1", "deepseek-v4.1-flash:cloud")):  # a billed cloud tag is looked up
+        seen = _seen_auth(monkeypatch, OR, url, model)
+        assert seen and "Authorization" not in seen[0]
+        (home / "price-cache.json").unlink(missing_ok=True)
+
+
+def test_explicit_api_key_env_goes_to_the_configured_base_url(monkeypatch):
+    monkeypatch.setenv("MY_KEY", "mine")
+    prof = dict(OR, api_key_env="MY_KEY", api_key_explicit=True)
+    assert _seen_auth(monkeypatch, prof, "https://gw.example.test/v1")[0]["Authorization"] == "Bearer mine"
+
+
+def test_cli_rejects_unknown_keys_and_empty_source(capsys, home):
+    assert prices.main(["set", "m", "input=1", "output=1", "source=u", "colour=red"]) == 2
+    assert prices.main(["set", "m", "input=1", "output=1", "source="]) == 2
+    assert prices.main(["set", "m", "input=1", "output=1", "source=  "]) == 2
+    assert prices.main(["set", "m", "input=1", "output=1", "source=u", "stray"]) == 2
+    assert capsys.readouterr().err.count("prices: ") == 4
+    assert not (home / "model-prices.json").exists()
+
+
+def test_cli_set_prints_and_stores_cache_write_keys(capsys):
+    assert prices.main(["set", "m", "input=1", "output=4", "source=user", "cache_read=0.1", "cache_write=1.3",
+                        "cache_write_1h=2"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("prices: set m input=1 output=4 (user, ") and out.strip().endswith(")")
+    row = prices.price_for("m")
+    assert (row["cache_read"], row["cache_write"], row["cache_write_1h"]) == (0.1, 1.3, 2.0)
+    assert "estimated" not in row
+
+
+def test_cache_rates_not_given_are_flagged_estimated(capsys):
+    prices.main(["set", "m", "input=1", "output=4", "source=user"])
+    capsys.readouterr()
+    assert prices.price_for("m")["estimated"] is True
+    prices.main(["show", "m"])
+    assert json.loads(capsys.readouterr().out)["estimated"] is True
+
+
+def test_cli_unset_unknown_model_exits_2(capsys):
+    assert prices.main(["unset", "ghost"]) == 2
+    assert "prices: " in capsys.readouterr().err
+
+
+def test_usage_names_the_cli_and_cache_keys(capsys):
+    assert prices.main([]) == 2
+    err = capsys.readouterr().err
+    for word in ("superlite-cli prices", "cache_read", "cache_write", "cache_write_1h", "skip"):
+        assert word in err
+
+
+def _stale(home, model="m", when="2020-01-01"):
+    data = json.loads((home / "model-prices.json").read_text())
+    data[model]["date"] = when
+    (home / "model-prices.json").write_text(json.dumps(data))
+
+
+def test_stale_price_with_live_list_reports_the_change(monkeypatch, home):
+    prices.remember("deepseek/deepseek-v4.1-flash", 1.0, 2.0, "user")
+    _stale(home, "deepseek/deepseek-v4.1-flash")
+    _fake(monkeypatch, LIST, [])
+    line = prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30)
+    assert line == ("PRICE CHANGED: model=deepseek/deepseek-v4.1-flash old=1/2 new=0.3/1.2 "
+                    "source=https://openrouter.ai/api/v1/models")
+    assert prices.price_for("deepseek/deepseek-v4.1-flash")["input"] == pytest.approx(0.3)
+    assert prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30) is None  # fresh again
+
+
+def test_stale_price_unchanged_on_the_live_list_is_only_refreshed(monkeypatch, home):
+    prices.remember("deepseek/deepseek-v4.1-flash", 0.3, 1.2, "user")
+    _stale(home, "deepseek/deepseek-v4.1-flash")
+    _fake(monkeypatch, LIST, [])
+    assert prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30) is None
+    assert prices.due("deepseek/deepseek-v4.1-flash") is False
+
+
+def test_stale_price_without_live_list_asks_again_as_a_recheck(home):
+    prices.remember("m", 1.0, 2.0, "user")
+    assert prices.recheck_line("m", OR, None, 30) is None  # fresh
+    _stale(home)
+    line = prices.recheck_line("m", dict(OR, price_list_url=None), None, 30)
+    assert line.startswith("PRICE RECHECK: model=m old=1/2") and "confirm or update: superlite-cli prices set m " in line
+    assert prices.recheck_line("m", None, None, 30) == line  # asked again until answered
+
+
+def test_skip_silences_the_recheck_and_shows_in_show(capsys, home):
+    prices.remember("m", 1.0, 2.0, "user")
+    _stale(home)
+    assert prices.main(["skip", "m", "--days", "10"]) == 0
+    assert "prices: skip m for 10 days" in capsys.readouterr().out
+    assert prices.skipped("m") and prices.recheck_line("m", None, None, 30) is None
+    prices.main(["show", "m"])
+    assert "forecast skipped by user" in json.loads(capsys.readouterr().out)["skipped"]
+    data = json.loads((home / "price-skips.json").read_text())
+    data["m"]["date"] = "2020-01-01"  # the skip ran out: asked again
+    (home / "price-skips.json").write_text(json.dumps(data))
+    assert not prices.skipped("m") and prices.recheck_line("m", None, None, 30).startswith("PRICE RECHECK")
+
+
+def test_skip_an_unpriced_model_and_bad_days(capsys):
+    assert prices.main(["skip", "ghost"]) == 0 and prices.skipped("ghost")
+    prices.main(["show", "ghost"])
+    assert "forecast skipped by user" in capsys.readouterr().out
+    assert prices.main(["skip", "ghost", "--days", "0"]) == 2
+    assert prices.main(["skip", "--days", "x"]) == 2
+    assert prices.main(["skip"]) == 2
+    assert prices.main(["unset", "ghost"]) == 0 and not prices.skipped("ghost")
+
+
+def test_failed_live_list_is_fetched_once_and_remembered(monkeypatch, home):
+    calls = []
+
+    def bad(req, timeout=None):
+        calls.append(req.full_url)
+        raise OSError("down")
+    _patch(monkeypatch, bad)
+    monkeypatch.setattr(prices, "_FAILED", set())
+    for _ in range(3):
+        assert prices.price_for("deepseek/deepseek-v4.1-flash", OR) is None
+    assert len(calls) == 1
+    prices._FAILED.clear()  # a new process: the cache's failed_at still holds for 10 minutes
+    assert prices.price_for("deepseek/deepseek-v4.1-flash", OR) is None
+    assert len(calls) == 1
+    cache = json.loads((home / "price-cache.json").read_text())
+    assert "failed_at" in cache["https://openrouter.ai/api/v1/models"]
+    cache["https://openrouter.ai/api/v1/models"]["failed_at"] -= 700
+    (home / "price-cache.json").write_text(json.dumps(cache))
+    _fake(monkeypatch, LIST, [])
+    assert prices.price_for("deepseek/deepseek-v4.1-flash", OR)["input"] == pytest.approx(0.3)

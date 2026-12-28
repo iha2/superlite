@@ -54,57 +54,78 @@ def host_rows(run_dir) -> list[dict]:  # O(L)
     return list(by.values())
 
 
+def _host_of(e: dict) -> str:
+    return str(e.get("host") or "").strip().lower()
+
+
 def _provider_of(e: dict) -> str:
     """The provider of a run: the settings' (agent_roles provider) else the one of the row's host."""
-    import providers
-    host = str(e.get("host") or "").strip().lower()
-    try:
-        import roles
-        return roles.provider(Path.cwd(), host if host in roles.HARNESSES else "claude-code")["name"]
-    except (ImportError, ValueError, OSError):
-        return providers.for_harness(host)
-
-
-def _rate(model, agent_type, prices: dict):
-    """(price tuple | None, model id): the family card first, else the price store on the exact model id."""
     import metrics
-    fam = metrics.family(model) or (None if model else metrics.family(agent_type))
-    if fam and prices.get(fam):
-        return prices[fam], fam
-    mid = str(model or fam or "")
-    if not mid:
-        return None, ""
-    import prices as price_store
-    p = price_store.price_for(mid)
-    if p and p.get("input") is not None and p.get("output") is not None:
-        return metrics._tuple(p, 1_000_000.0, {}), mid
-    return None, mid
+    return metrics.provider_ctx(_host_of(e))[0]
+
+
+def _rate(model, agent_type, prices: dict, host: str = "claude-code"):
+    """(price tuple | None, model name): the model's own price (exact id through the run's provider profile, else its
+    family's card), else, with no model, the agent type's family card. The key is metrics.price_of's, as in budget and report."""
+    import metrics
+    key = str(model or metrics.family(agent_type) or "")
+    return metrics.price_of(prices, key, host), (metrics.key_of(model) if model else key)
+
+
+def _mid_size(host: str) -> str:
+    """The run's mid-size model id on its provider ("" when the profile is unreadable)."""
+    import metrics
+    import providers
+    _, profile, burl = metrics.provider_ctx(host)
+    try:
+        return providers.model_id(profile, "mid", burl) if profile else ""
+    except ValueError:
+        return ""
 
 
 def _row_usd(e: dict, prices: dict) -> tuple:
-    """(usd | None, source, price-needed line | None) for one host_usage row: the host's usd as is, else the
-    live rates on its tokens, else unpriced."""
+    """(usd | None, source, price-needed line | None, model name) for one host_usage row: the host's usd as is, else the
+    live rates on its tokens, else unpriced. A row naming no model and no type is priced at the run's mid-size model when
+    that has a price, else unpriced and reported (as `unknown`); never silently $0."""
     import metrics
+    host = _host_of(e) or "claude-code"
     if isinstance(e.get("usd"), (int, float)):
-        return float(e["usd"]), "host", None
+        return float(e["usd"]), "host", None, ""
     tok = metrics._empty()
     tok["input"] = int(e.get("input") or 0)
     tok["output"] = int(e.get("output") or 0)
     tok["cache_read"] = int(e.get("cache_read") or 0)
     tok["cache_write_5m"] = int(e.get("cache_write") or 0)
-    price, mid = _rate(e.get("model"), e.get("agent_type"), prices)
+    price, mid = _rate(e.get("model"), e.get("agent_type"), prices, host)
+    if price is None and not mid:  # nothing names the model
+        mid = _mid_size(host)
+        price = metrics.price_of(prices, mid, host)
+        if price is not None:
+            return metrics.cost_of(tok, price), f"host+rates (assumed mid-size {mid})", None, mid
+        name = "unknown"
+    else:
+        name = mid
     if price is not None:
-        return metrics.cost_of(tok, price), "host+rates", None
+        return metrics.cost_of(tok, price), "host+rates", None, name
     provider = _provider_of(e)
     need = None
     if mid:
         import prices as price_store
         need = price_store.needed_line(mid, provider)
-    return None, f"not reported by {provider}", need
+    return None, f"not reported by {provider}", need, name
+
+
+def _headline_usd(usd, unpriced: list) -> str:
+    """The dollar text of a headline: `$x`, `n/a (no price: a, b)` when nothing was priced, `partial: $x priced; unpriced: a, b`."""
+    names = ", ".join(unpriced)
+    if usd is None:
+        return f"n/a (no price: {names})"
+    return f"partial: ${usd:.4f} priced; unpriced: {names}" if unpriced else f"${usd:.4f}"
 
 
 def summary(run_dir) -> dict | None:  # O(L + rates)
-    """Aggregated host usage (also written to cost-summary.json), or None when the host has not reported."""
+    """Aggregated host usage (also written to cost-summary.json), or None when the host has not reported. `usd` is the
+    priced part (None when no row was priced); `unpriced_models` names the rest."""
     import metrics
     rows = host_rows(run_dir)
     if not rows:
@@ -114,7 +135,8 @@ def summary(run_dir) -> dict | None:  # O(L + rates)
     hosts: set[str] = set()
     sources: set[str] = set()
     needed: list[str] = []
-    usd_total = 0.0
+    unpriced_models: set[str] = set()
+    usd_total, priced = 0.0, 0
     agents: list[dict] = []
     for e in rows:
         hosts.add(str(e.get("host") or "host"))
@@ -122,25 +144,30 @@ def summary(run_dir) -> dict | None:  # O(L + rates)
         tok["output"] += int(e.get("output") or 0)
         tok["cache_read"] += int(e.get("cache_read") or 0)
         tok["cache_write_5m"] += int(e.get("cache_write") or 0)
-        row_usd, src, need = _row_usd(e, prices)
+        row_usd, src, need, name = _row_usd(e, prices)
         sources.add(src)
         if need and need not in needed:
             needed.append(need)
-        usd_total += row_usd or 0.0
+        if row_usd is None:
+            unpriced_models.add(name)
+        else:
+            usd_total += row_usd
+            priced += 1
         if e.get("agent_id") or e.get("agent_type"):
             atok = int((e.get("input") or 0) + (e.get("output") or 0)
                        + (e.get("cache_read") or 0) + (e.get("cache_write") or 0))
             agents.append({"agent": str(e.get("agent_type") or e.get("agent_id") or "agent"),
                            "agent_id": e.get("agent_id") or "",
                            "usd": None if row_usd is None else round(row_usd, 4), "tokens": atok, "source": src})
-    src = "host" if sources == {"host"} else ("host+rates" if "host+rates" in sources else "host")
+    src = "host" if sources == {"host"} else ("host+rates" if any(x.startswith("host+rates") for x in sources) else "host")
     tokens = int(tok["input"] + tok["output"] + tok["cache_read"] + tok["cache_write_5m"] + tok["cache_write_1h"])
-    out = {"source": src, "usd": round(usd_total, 4), "tokens": tokens, "turns": len(rows),
+    out = {"source": src, "usd": round(usd_total, 4) if priced else None, "tokens": tokens, "turns": len(rows),
            "input": tok["input"], "output": tok["output"], "cache_read": tok["cache_read"],
            "cache_write": tok["cache_write_5m"], "host": ",".join(sorted(hosts)), "agents": agents}
     unpriced = sorted(s for s in sources if s.startswith("not reported"))
     if unpriced:
         out["unpriced"] = unpriced
+        out["unpriced_models"] = sorted(unpriced_models)
         out["price_needed"] = needed
     base.write_json(Path(run_dir) / "cost-summary.json", out)
     return out
@@ -157,7 +184,7 @@ def line(run_dir) -> str | None:  # O(L + rates)
         return None
     turns = f"{s['turns']} turn" + ("" if s["turns"] == 1 else "s")
     lines = [
-        f"superlite cost ({s['source']}, {s['host']}): ${s['usd']:.4f}",
+        f"superlite cost ({s['source']}, {s['host']}): {_headline_usd(s['usd'], s.get('unpriced_models') or [])}",
         f"  tokens {s['tokens']} | {turns}",
         f"  in {s['input']} out {s['output']} cache_r {s['cache_read']}",
     ]
@@ -181,13 +208,15 @@ def _rows_from_metrics(run_dir: Path) -> list:  # O(A + B)
     import metrics
     prices = metrics.load_prices()
     state_provider = _provider_of({})
+    sl = Path(run_dir)
     rows = []
     for a in metrics.agent_records(run_dir):
         tok = metrics._empty()
         for s in a.get("segments") or []:
             for k in tok:
                 tok[k] += (s.get("tok") or {}).get(k) or 0
-        price, fam = _rate(a.get("model"), a.get("type"), prices)
+        model = a.get("model") or next((s["model"] for s in a.get("segments") or [] if s.get("model")), "")
+        price, fam = _rate(model or metrics.type_family(a.get("type"), sl), a.get("type"), prices)
         fam = fam or "unknown"
         start = (a.get("start_ms") or 0) / 1000.0
         stop = (a.get("stop_ms") or a.get("start_ms") or 0) / 1000.0
@@ -205,9 +234,13 @@ def est_summary(run_dir) -> dict:  # O(R) or O(A + B)
     run_dir = Path(run_dir)
     fixture = base.read_json(run_dir / "cost-rows.json", None)
     rows = [_norm_row(r) for r in fixture] if isinstance(fixture, list) else _rows_from_metrics(run_dir)
-    out = {"source": "est", "usd": _round_usd(sum(r["usd"] or 0.0 for r in rows)),
+    unpriced = sorted({r["model"] or "unknown" for r in rows if r["usd"] is None and r["tokens"]})
+    priced = [r["usd"] for r in rows if r["usd"] is not None]
+    out = {"source": "est", "usd": _round_usd(sum(priced)) if priced or not unpriced else None,
            "tokens": sum(r["tokens"] for r in rows), "wall_min": round(sum(r["wall_min"] for r in rows), 4),
            "rows": rows}
+    if unpriced:
+        out["unpriced"] = unpriced
     base.write_json(run_dir / "cost-summary.json", out)
     return out
 
@@ -219,7 +252,8 @@ def table(run_dir) -> str:  # O(R)
              "| --- | --- | --- | --- | --- |"]
     for r in s["rows"]:
         lines.append(f"| {r['agent']} | {r['model']} | {r['wall_min']} | {r['tokens']} | {'n/a' if r['usd'] is None else r['usd']} |")
-    lines.append(f"| totals |  | {s['wall_min']} | {s['tokens']} | {s['usd']} |")
+    lines.append(f"| totals |  | {s['wall_min']} | {s['tokens']} | "
+                 f"{_headline_usd(s['usd'], s.get('unpriced') or []) if s.get('unpriced') else s['usd']} |")
     return "\n".join(lines) + "\n"
 
 

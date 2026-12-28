@@ -5,6 +5,8 @@ import json
 
 import sys
 
+import pytest
+
 from test_plan_tools import SCRIPTS
 
 sys.path.insert(0, str(SCRIPTS))
@@ -28,6 +30,7 @@ def fixture(tmp_path):
     return p
 
 
+@pytest.mark.usefixtures("claude_prices")  # without prices every cost is unknown (None), not $0
 def test_normal_run_with_saved_projection_and_tests(tmp_path):
     p = fixture(tmp_path)
     sl = tmp_path / ".superlite"

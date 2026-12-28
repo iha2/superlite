@@ -19,3 +19,16 @@ def test_price_needed_one_line_per_model(monkeypatch):
     assert len(lines) == 2
     assert all("PRICE NEEDED" in ln for ln in lines)
     assert "m1" in lines[0] and "m2" in lines[1]
+
+
+def test_skipped_models_read_forecast_skipped_by_user(monkeypatch, tmp_path):
+    import prices
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(forecast_lines, "_run_provider", lambda p: "x")
+    monkeypatch.setattr(forecast_lines, "run_context", lambda p="": (_ for _ in ()).throw(ValueError("no settings")))
+    prices.skip("m2", 10)
+    lines = forecast_lines._price_needed(["m1", "m2"])
+    assert lines[0].startswith("PRICE NEEDED: model=m1") and lines[1].startswith("PRICE SKIPPED: model=m2")
+    assert "forecast skipped by user" in lines[1]
+    assert forecast_lines._unpriced_text(["m1", "m2"]) == (
+        "forecast unavailable (no price for: m1), forecast skipped by user (m2)")

@@ -72,4 +72,4 @@ A configured orchestrator is not available here (no nested subagents): the main 
 
 ## Provider
 
-Profile: `anthropic` tier names. For an OpenAI-compatible endpoint set `model.provider: custom` with `model.base_url` in `config.yaml`. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).
+Profile: `anthropic` sizes (haiku/sonnet/opus aliases). For an OpenAI-compatible endpoint set `model.provider: custom` with `model.base_url` in `config.yaml`. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).

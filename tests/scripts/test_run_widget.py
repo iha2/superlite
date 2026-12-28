@@ -52,6 +52,9 @@ def finished_run(tmp_path, monkeypatch, checkpoints=3):
 
 def test_card_shows_time_cost_tests_models_and_rulings(tmp_path, monkeypatch):
     p, sl = finished_run(tmp_path, monkeypatch)
+    import prices  # unpriced cost is n/a, not a $ total: price the models this run used
+    for model, io in (("sonnet", (2.0, 10.0)), ("haiku", (0.1, 0.5))):
+        prices.remember(model, *io, "test")
     rep, _ = report.write_report(p, sl)
     cp = run(WIDGET, "--dir", sl, cwd=tmp_path)
     assert cp.returncode == 0, cp.both

@@ -51,15 +51,44 @@ def test_dispatch_recheck_errors_are_swallowed(monkeypatch, tmp_path):
 
 
 def test_host_job_from_size_or_model_id(monkeypatch, tmp_path):
-    fake(monkeypatch, lambda *a, **k: [])
+    """F-Q-3: an exact id maps through the active (real) profile's sizes and sizes_local, not a faked size_of."""
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("SUPERLITE_AGENT_ROLES", raising=False)
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.chdir(tmp_path)
     assert host_models._model_job("small") == "mechanical"
     assert host_models._model_job("large") == "judge"
     assert host_models._model_job("haiku") == "mechanical"
-    assert host_models._model_job("gpt-6.2-sol") == "build"
     assert host_models._model_job("unknown") is None
+    assert host_models._model_job("gpt-6.2-sol") is None  # anthropic is active: not its id
+    (tmp_path / ".superlite").mkdir()
+    agents = tmp_path / ".superlite" / "agents.json"
+    agents.write_text('{"provider": {"name": "openai"}}')
+    assert host_models._model_job("gpt-6.2-sol") == "build"
+    assert host_models._model_job("gpt-6-luna") == "mechanical"
+    assert host_models._model_job("gpt-6.3-astra") == "judge"
+    agents.write_text('{"provider": {"name": "openai-compatible"}}')
+    assert host_models._model_job("qwen3.8:27b") == "mechanical"
+    assert host_models._model_job("deepseek/deepseek-v4-pro-0813") == "judge"
     res = {"jobs": {"build": "x", "build-hard": "y"}}
-    p = {"model": "gpt-6.2-sol", "effort": "high"}
-    assert host_models._printed_job(p, res) == "build-hard"
+    agents.write_text('{"provider": {"name": "openai"}}')
+    assert host_models._printed_job({"model": "gpt-6.2-sol", "effort": "high"}, res) == "build-hard"
+
+
+def test_dispatch_marks_an_explicit_key_env(monkeypatch, tmp_path):
+    seen = {}
+
+    def findings(p, prof, slots, base_url=None, days=30):
+        seen["prof"] = prof
+        return []
+    fake(monkeypatch, findings)
+    dispatch.recheck_lines(tmp_path)
+    assert "api_key_explicit" not in seen["prof"]
+    sys.modules["roles"].provider = lambda cwd, harness="claude-code": {
+        "name": "openai", "base_url": None, "recheck_days": 30, "api_key_env": "MINE",
+        "sources": {"api_key_env": "project"}}
+    dispatch.recheck_lines(tmp_path)
+    assert seen["prof"]["api_key_env"] == "MINE" and seen["prof"]["api_key_explicit"] is True
 
 
 def test_recheck_uses_model_id_and_plan_host(monkeypatch, tmp_path):

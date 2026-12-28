@@ -41,4 +41,4 @@ A configured orchestrator is not available here (no nested subagents): the main 
 
 ## Provider
 
-Profile: `anthropic` tier names. For an OpenAI-compatible endpoint add a provider with `baseUrl` and `api: openai-completions` to `~/.pi/agent/models.json`. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).
+Profile: `anthropic` sizes (haiku/sonnet/opus aliases). For an OpenAI-compatible endpoint add a provider with `baseUrl` and `api: openai-completions` to `~/.pi/agent/models.json`. Set it with `agent_roles set provider`; see [docs/providers.md](../../../docs/providers.md) (price, recheck and probe lines are asked in the chat).

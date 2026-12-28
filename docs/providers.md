@@ -13,14 +13,14 @@ Profiles live in `skills/swarm/config/providers/<name>.json`. They hold model ID
 | `google` | `gemini-3.5-flash-lite` | `gemini-helium` | `gemini-4-carbon` |
 | `openai-compatible` | `qwen/qwen3.8-27b` | `deepseek/deepseek-v4.1-flash` | `deepseek/deepseek-v4-pro-0813` |
 
-`openai-compatible` defaults to OpenRouter (`https://openrouter.ai/api/v1`). When its `base_url` host is localhost, 127.0.0.1 or ::1 it uses the local Ollama names instead (`qwen3.8:27b`, `deepseek-v4.1-flash:cloud`, `deepseek-v4-pro:0813-cloud`). The open-model picks rest on vendor-reported tool-calling evidence only; run the probe below before trusting one.
+`openai-compatible` defaults to OpenRouter (`https://openrouter.ai/api/v1`). When its `base_url` host is localhost, 127.0.0.1 or ::1 it uses Ollama names instead (`qwen3.8:27b`, `deepseek-v4.1-flash:cloud`, `deepseek-v4-pro:0813-cloud`). Only `qwen3.8:27b` runs on your own machine; the two `:cloud` tags are Ollama Cloud models, billed, not local. The open-model picks rest on vendor-reported tool-calling evidence only; run the probe below before trusting one.
 
 ## Choosing a profile
 
-Each harness has a default: `claude-code` uses `anthropic`, `codex` uses `openai`, `gemini` and `antigravity` use `google`, every other harness uses `anthropic` (today's tier names). Override it with the `provider` setting, in the same files as agent roles:
+Each harness has a default: `claude-code` uses `anthropic`, `codex` uses `openai`, `gemini` and `antigravity` use `google`, every other harness uses `anthropic` (sizes with the haiku/sonnet/opus aliases). The `provider` setting selects a profile; set it in the same files as agent roles, and set it before you give exact model ids, since ids are checked against the provider:
 
 ```
-superlite-cli agent_roles set provider name=openai-compatible base_url=http://localhost:11434/v1 [api_key_env=VAR] [recheck_days=30] [--global]
+superlite-cli agent_roles set provider <name> [base_url=http://localhost:11434/v1] [api_key_env=VAR] [recheck_days=30] [--global]
 superlite-cli agent_roles unset provider [--global]
 ```
 
@@ -44,7 +44,7 @@ The setting only changes which model IDs superlite passes. Pointing the harness 
 
 ## Cost
 
-Cost never comes from a shipped price file. Prices come from, in order: a price you set, then a live provider price list (OpenRouter publishes per-token pricing in `/models`), cached in the home folder. Anthropic, OpenAI and Google model lists carry no prices. When a model has no price, cost and forecasts say so instead of guessing, and print:
+Cost never comes from a shipped price file. Prices come from, in order: a price you set (project `superlite.json` first, then your home folder), then a live provider price list (OpenRouter publishes per-token pricing in `/models`), cached in the home folder. Anthropic, OpenAI and Google model lists carry no prices. When a model has no price, cost and forecasts say so instead of guessing, and print:
 
 `PRICE NEEDED: model=<id> provider=<p>: ask the user in the chat: ...`
 
@@ -52,15 +52,18 @@ Ask the user in the chat: they give the price, ask you to search the web (show t
 
 ```
 superlite-cli prices show
-superlite-cli prices set MODEL input=<usd/Mtok> output=<usd/Mtok> source=<user|url>
+superlite-cli prices set MODEL input=<usd/Mtok> output=<usd/Mtok> [cache_read=<usd/Mtok>] [cache_write=<usd/Mtok>] [cache_write_1h=<usd/Mtok>] [estimated=true] source=<user|url>
 superlite-cli prices unset MODEL
+superlite-cli prices skip MODEL [--days N]
 ```
+
+`cache_read`, `cache_write` and `cache_write_1h` are optional; a price marked estimated is flagged as an estimate in reports. `prices skip` stops the question for that model (for `--days N` days) and the forecast leaves it out. `PRICE CHANGED:` means a listed price moved; `PRICE RECHECK:` asks you to confirm a price again. A budget with `Budget-usd cap cannot be enforced: no price for <models>` cannot be enforced until you price or skip those models; reports show `n/a (no price: X)`. `resolve` and `status` print `model=<id> (<size>)`.
 
 ## Rechecks
 
 Model lists are rechecked on an interval (`recheck_days`, default 30) and only changes are reported; nothing is printed for a model the list confirms. `agent_roles status` prints the findings; `agent_roles recheck --now` forces one.
 
-`RECHECK: <provider> no longer lists <id> (<slot>)` means the model is gone: ask the user in the chat which one to use. `RECHECK: <provider> could not check models (<reason>), last confirmed <date|never>` means the list was unreachable.
+`RECHECK: <provider> no longer lists <id> (<slot>)` means the model is gone: tell the user and propose `agent_roles set <slot> model=<size or id>`. `RECHECK: <provider> could not check models (<reason>), last confirmed <date|never>` means the list was unreachable: report it, no question.
 
 `RECHECK ASK: <provider> publishes no model list: ask the user ...` means ask the user whether the model is still right, or search the web, then run `superlite-cli agent_roles recheck confirm <provider>`.
 
@@ -74,4 +77,4 @@ A non-default model needs a passing tool-use probe for its provider, model and a
 
 ## Handling the lines
 
-All four line types (`PRICE NEEDED`, `RECHECK`, `RECHECK ASK`, `PROBE NEEDED`) are for the coordinator: ask the user in the chat, run the command the line names, never answer for the user.
+The coordinator never answers for the user. `PRICE NEEDED` and `PRICE RECHECK:`: ask (price, web search with source, or `prices skip`). `PRICE SKIPPED`: report only, no question. `PRICE CHANGED:`: tell the user. `RECHECK` gone: tell and propose a role change; could not check: report only. `RECHECK ASK`: ask, then `recheck confirm`. `PROBE NEEDED`: offer `agent_roles probe <slot>`. In AI orchestrator mode never wait: `prices skip`, carry on, and list the skips in the closing report; `RECHECK ASK` and `PROBE NEEDED`: do not wait, note them in the closing report, ask nothing.

@@ -89,7 +89,7 @@ Harness ids: `claude-code codex cursor gemini hermes muse antigravity pi opencod
 
 ## Providers and sizes
 
-`model` also takes the sizes `small`, `mid`, `large` (aliases `haiku`, `sonnet`, `opus`) or an exact model ID. A `provider` setting maps sizes to real model IDs for OpenAI, Google or an OpenAI-compatible endpoint, and `status` shows `RECHECK`, `PRICE NEEDED` and `PROBE NEEDED` lines. See [providers.md](providers.md).
+`model` also takes the sizes `small`, `mid`, `large` (aliases `haiku`, `sonnet`, `opus`) or an exact model ID. A `provider` setting maps sizes to real model IDs for OpenAI, Google or an OpenAI-compatible endpoint, and `status` shows `RECHECK` and `PROBE NEEDED` lines; `PRICE NEEDED` comes from lint, budget, cost and report. See [providers.md](providers.md).
 
 ## Migration
 

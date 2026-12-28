@@ -50,9 +50,12 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
     now = now if now is not None else time.time()
     elapsed = max(0.0, now - min(starts)) if starts else 0.0
     co = metrics.coordinator_record(sl)
-    agents_usd = metrics.agents_cost(sl)
+    agents_usd, agents_miss = metrics.agents_spend(sl)
     co_usd = co["cost_usd"] if co else 0.0
-    spent = agents_usd + co_usd  # coordinator + agents
+    spent = agents_usd + co_usd  # coordinator + agents: the priced part
+    unpriced = sorted(set(agents_miss) | set((co or {}).get("unpriced") or []))
+    for r in rows:
+        unpriced = sorted(set(unpriced) | set(r.get("unpriced") or []))
     args = pt.build_parser().parse_args(["schedule", "--plan", str(plan_path)])
     rep = pt.schedule_report(plan, args)
     graph, pred = rep["graph"], dict(rep["times"])
@@ -87,17 +90,28 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
     crit = max((path(t) for t in rem), default=(0.0, []))
     projected = elapsed / 60.0 + crit[0]
     finished_cost = [r["cost_usd"] for r in rows if r["task"] in done and r["cost_usd"]]
-    per_task = (sum(finished_cost) / len(finished_cost)) if finished_cost else (
-        (stats.get("tiers") or {}).get("sonnet", {}).get("mean_cost"))
+    history_mean = None
+    if finished_cost:
+        per_task = sum(finished_cost) / len(finished_cost)
+    else:
+        per_task = history_mean = (stats.get("tiers") or {}).get("sonnet", {}).get("mean_cost")
     left = [t for t in rem if t not in inflight]
     proj_cost = spent + (per_task or 0.0) * len(left) if per_task is not None or not left else None
+    if unpriced:  # the priced spend is a floor: a projection on top of it would claim a total nobody measured
+        proj_cost = None
+    from_history = history_mean is not None and bool(left) and proj_cost is not None
+    provider = metrics.provider_ctx()[0] if unpriced else ""
+    import prices as price_store
     target, cap = plan.header_target(), header_budget(plan)
     out = {"coordinator_usd": round(co_usd, 3), "agents_usd": round(agents_usd, 3), "coordinator": co,
            "elapsed_min": round(elapsed / 60.0, 1), "cost_usd": round(spent, 3), "projected_min": round(projected, 1),
            "projected_usd": None if proj_cost is None else round(proj_cost, 3), "target_min": target, "cap_usd": cap,
-           "late_path": crit[1], "done": len(done), "remaining": len(rem), "stats": f"n={stats.get('rows', 0)}"}
+           "late_path": crit[1], "done": len(done), "remaining": len(rem), "stats": f"n={stats.get('rows', 0)}",
+           "unpriced": unpriced, "price_needed": [price_store.needed_line(m, provider) for m in unpriced],
+           "projection_basis": "history means" if from_history else None}
     out["pct_cap"] = round(max(spent, proj_cost or 0.0) / cap, 3) if cap else None
-    out["state"] = ("over" if cap and spent > cap else "warn" if cap and (proj_cost or spent) >= WARN_AT * cap else "ok")
+    out["state"] = ("over" if cap and spent > cap else "unenforceable" if unpriced
+                    else "warn" if cap and (proj_cost or spent) >= WARN_AT * cap else "ok")
     out["hint"] = None
     if co and co["turns"] >= 30 and co["context_median"] >= 60_000 and spent and co_usd / spent >= 0.4:
         out["hint"] = (f"HINT: the coordinator is {100 * co_usd / spent:.0f}% of the cost ({co['turns']} turns, median context "
@@ -108,13 +122,21 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
 
 def line(b: dict) -> str:
     cap_txt = " of $%g cap" % b["cap_usd"] if b["cap_usd"] else ""
-    s = (f"budget: coordinator ${b['coordinator_usd']:.2f} | agents ${b['agents_usd']:.2f} | total ${b['cost_usd']:.2f}{cap_txt}, "
+    unp = bool(b.get("unpriced"))
+    if unp:  # an unpriced run has no real total: never print $0.00 or a percentage of the cap
+        part = lambda v: f"partial: ${v:.2f} priced" if v else "n/a"
+        co_t, ag_t, tot_t = part(b["coordinator_usd"]), part(b["agents_usd"]), part(b["cost_usd"])
+    else:
+        co_t, ag_t, tot_t = (f"${b['coordinator_usd']:.2f}", f"${b['agents_usd']:.2f}", f"${b['cost_usd']:.2f}")
+    s = (f"budget: coordinator {co_t} | agents {ag_t} | total {tot_t}{cap_txt}, "
          f"elapsed {b['elapsed_min']} min, projected finish {b['projected_min']} min")
     if b["target_min"] is not None:
         s += f" (target {b['target_min']:g}, {b['projected_min'] - b['target_min']:+.1f})"
-    if b["projected_usd"] is not None:
+    if b["projected_usd"] is not None and not unp:
         s += f", projected cost ${b['projected_usd']:.2f}"
-    if b["cap_usd"]:
+        if b.get("projection_basis"):
+            s += f" (projection uses {b['projection_basis']})"
+    if b["cap_usd"] and not unp and b.get("state") != "unenforceable":
         s += f" ({100 * (b['pct_cap'] or 0):.0f}% of cap)"
     s += f" [stats {b['stats']}]"
     if b.get("hint"):
@@ -126,6 +148,10 @@ def line(b: dict) -> str:
               "finish the tasks in flight, checkpoint them, run finish")
     if b["late"] and b["late_path"]:
         s += f" LATE: critical path {' -> '.join(b['late_path'])}"
+    if b.get("unpriced"):
+        names = ", ".join(b["unpriced"])
+        s += f" Budget-usd cap cannot be enforced: no price for {names}" if b["cap_usd"] else f" cost is a floor: no price for {names}"
+        s += "".join("\n" + x for x in b.get("price_needed") or [])
     return s
 
 

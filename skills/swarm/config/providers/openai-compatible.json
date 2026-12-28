@@ -31,5 +31,5 @@
   "api_key_env": "OPENROUTER_API_KEY",
   "base_url": "https://openrouter.ai/api/v1",
   "local": false,
-  "notes": "Picked for tool calling, vendor-reported evidence only. Price list is OpenRouter pricing per token."
+  "notes": "In sizes_local only qwen3.8:27b runs on your own machine; the mid and large tags (:cloud) are Ollama Cloud models, billed and not local. Picked for tool calling, vendor-reported evidence only. Price list is OpenRouter pricing per token."
 }

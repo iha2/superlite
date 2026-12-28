@@ -55,7 +55,8 @@ def test_unpriced_row_reports_tokens(tmp_path, monkeypatch):
     s = cost.summary(run)
     assert s["agents"][0]["usd"] is None and s["agents"][0]["tokens"] == 505
     assert s["agents"][0]["source"] == "not reported by openai"
-    assert s["usd"] == 0.0
+    assert s["usd"] is None and s["unpriced_models"] == ["gpt-6.2-sol"]  # unpriced is not $0
+    assert "no price: gpt-6.2-sol" in cost.line(run).splitlines()[0]
     assert s["price_needed"][0].startswith("PRICE NEEDED: model=gpt-6.2-sol provider=openai")
     assert "n/a (not reported by openai)" in cost.line(run)
 

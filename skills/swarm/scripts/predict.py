@@ -49,35 +49,65 @@ def _load_json(path: Path, what: str) -> dict:  # O(S) read+parse
 PRICE_KEYS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h", "cache_write")
 
 
-def _price_for(name: str):  # the live or remembered price, or None (also when prices.py is absent)
+def _context(plan_path: str = ""):  # the run's provider profile and base_url, or None when the settings are unusable
+    try:
+        import forecast_lines
+        return forecast_lines.run_context(plan_path)
+    except (OSError, ValueError, KeyError, ImportError):
+        return None
+
+
+def _price_for(name: str, ctx=None):  # the live or remembered price of the real model id, or None
     try:
         import prices
     except ImportError:
         return None
-    return prices.price_for(name)
+    if not ctx:
+        return prices.price_for(name)
+    import forecast_lines
+    return prices.price_for(forecast_lines.model_id(ctx, name), ctx["profile"], ctx["base_url"])
 
 
-def _apply_price(name: str, m: dict) -> None:  # prices come only from price_for; speeds stay in the file
-    for k in PRICE_KEYS:
+def _apply_price(name: str, m: dict, ctx=None, notes=None) -> None:  # prices come only from price_for; speeds stay in the file
+    for k in PRICE_KEYS + ("model_id",):
         m.pop(k, None)
-    got = _price_for(name)
+    real = name
+    if ctx:
+        import forecast_lines
+        real = forecast_lines.model_id(ctx, name)
+    m["model_id"] = real  # the price is looked up (and PRICE NEEDED named) by this, not by the size alias
+    if notes is not None and ctx:
+        try:
+            import prices
+            line = prices.recheck_line(real, ctx["profile"], ctx["base_url"], ctx["days"])
+        except (AttributeError, OSError, ValueError):  # a recheck never breaks a forecast
+            line = None
+        if line:
+            notes.append(line)
+    got = _price_for(name, ctx)
     if not got or got.get("input") is None or got.get("output") is None:
         return
     inp = got["input"]
     write = got.get("cache_write")
     m.update(input=inp, output=got["output"], cache_read=got.get("cache_read") or 0.0,
              cache_write_5m=write if write is not None else inp * 1.25,
-             cache_write_1h=write if write is not None else inp * 2.0)
+             cache_write_1h=got.get("cache_write_1h", write if write is not None else inp * 2.0))
 
 
-def load_models(path=None) -> dict:  # O(S + M)
+def load_models(path=None, plan_path: str = "", recheck: bool = False) -> dict:  # O(S + M)
+    """The speeds file with prices from price_for under the run's provider (plan_path names the plan's host).
+    With recheck=True, `price_notes` lists PRICE CHANGED / PRICE RECHECK lines of remembered prices past their recheck
+    interval (the lint asks for it; a plain load never rewrites a stored price)."""
     data = _load_json(Path(path) if path else CONFIG_DIR / "models.json", "models file")
     if path is None:  # an explicit file wins over superlite.json
         import project_config
         data = project_config.apply_project_prices(data, Path(".").resolve())
+    ctx = _context(plan_path)
+    notes: list | None = [] if recheck else None
     for name, m in data.get("models", {}).items():
-        _apply_price(name, m)
+        _apply_price(name, m, ctx, notes)
         m.setdefault("output_tps", 60)
+    data["price_notes"] = notes or []
     return data
 
 
@@ -176,7 +206,7 @@ def cost_from(feats: dict, peak: int, model: str, models: dict, coef: dict) -> d
         "cache_read": calls * avg_ctx,
     }
     if "input" not in price:  # no price known: tokens only, cost unavailable
-        return {"usd": None, "tokens": {k: int(round(v)) for k, v in tokens.items()}, "unpriced": [model]}
+        return {"usd": None, "tokens": {k: int(round(v)) for k, v in tokens.items()}, "unpriced": [price.get("model_id", model)]}
     write_price = price["cache_write_1h" if c.get("cache_ttl") == "1h" else "cache_write_5m"]
     per_m = {"input": price["input"], "output": price["output"], "cache_write": write_price,
              "cache_read": price["cache_read"]}

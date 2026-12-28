@@ -535,6 +535,8 @@ def recheck_lines(cwd, harness="claude-code"):  # O(slots)
         if not slots:
             return []
         profile = providers.load(prov["name"])
+        if prov.get("api_key_env") and (prov.get("sources") or {}).get("api_key_env", "profile") not in ("profile", "default"):
+            profile = dict(profile, api_key_env=prov["api_key_env"], api_key_explicit=True)  # named by the user
         return list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"),
                                      prov.get("recheck_days", 30)))
     except (ImportError, ValueError, OSError, KeyError, TypeError, AttributeError):

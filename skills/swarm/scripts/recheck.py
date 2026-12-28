@@ -46,10 +46,16 @@ def _url(profile: dict, base_url: str | None) -> tuple[str | None, str]:
     return url, ""
 
 
+def _key_ok(profile: dict, url: str) -> bool:
+    """The api key goes only to the profile's own host, or anywhere when the user named api_key_env."""
+    import roles  # lazy
+    return roles.key_applies(profile, url, bool(profile.get("api_key_explicit")))
+
+
 def _request(profile: dict, url: str, page: str = "") -> urllib.request.Request:
     name = profile.get("name")
     env = profile.get("api_key_env")
-    key = os.environ.get(env, "") if env else ""
+    key = os.environ.get(env, "") if env and _key_ok(profile, url) else ""
     headers = {}
     if name == "anthropic":
         url += ("&" if "?" in url else "?") + "limit=1000" + (f"&after_id={urllib.parse.quote(page)}" if page else "")
@@ -151,7 +157,8 @@ def confirm(provider: str, models: list | None = None) -> None:
 def _record_error(provider: str, reason: str) -> None:
     data = _load()
     old = data.get(provider) if isinstance(data.get(provider), dict) else {}
-    data[provider] = {"confirmed": old.get("confirmed"), "models": old.get("models", []), "error": reason}
+    data[provider] = {"confirmed": old.get("confirmed"), "models": old.get("models", []), "error": reason,
+                      "tried": _today()}
     base.write_json(_path(), data)
 
 
@@ -161,6 +168,8 @@ def findings(provider: str, profile: dict, slots: dict, base_url: str | None = N
     entry = entry if isinstance(entry, dict) else {}
     if not used or not _due(entry, days):
         return []
+    if days > 0 and entry.get("error") and entry.get("tried") == _today():
+        return []  # it failed today: not retried more than once a day (recheck --now forces it)
     if not profile.get("models_url"):
         return [f"RECHECK ASK: {provider} publishes no model list: ask the user whether {m} ({s}) is still right, "
                 f"or search the web; then: superlite-cli agent_roles recheck confirm {provider}"

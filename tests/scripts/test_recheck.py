@@ -162,6 +162,7 @@ def test_http_exception_and_key_scrubbed(monkeypatch):
     assert "sekret" not in recheck.list_models(OPENAI)[1]
 
 
+@pytest.mark.network_ok  # local loopback server
 def test_cross_host_redirect_is_could_not_check_and_sends_no_key(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sekret")
     for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
@@ -245,3 +246,34 @@ def test_later_page_failure_is_could_not_check(monkeypatch):
     monkeypatch.setattr("urllib.request.OpenerDirector.open",
                         lambda self, req, data=None, timeout=None: fake(req, timeout=timeout))
     assert recheck.list_models(ANTHROPIC) == (None, "HTTP 500")
+
+
+def test_key_goes_only_to_the_profiles_own_host(monkeypatch):
+    """F-Q-3: no key to localhost or another host, unless api_key_env was named explicitly."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k-or")
+    calls = serve(monkeypatch, {"data": []})
+    prof = {"name": "openai-compatible", "models_url": "/models", "base_url": "https://openrouter.ai/api/v1",
+            "api_key_env": "OPENROUTER_API_KEY"}
+    recheck.list_models(prof)
+    assert calls[0].get_header("Authorization") == "Bearer k-or"
+    recheck.list_models(prof, "http://localhost:11434/v1")
+    recheck.list_models(prof, "https://elsewhere.example/v1")
+    assert calls[1].get_header("Authorization") is None and calls[2].get_header("Authorization") is None
+    recheck.list_models(dict(prof, api_key_explicit=True), "http://localhost:11434/v1")
+    assert calls[3].get_header("Authorization") == "Bearer k-or"
+
+
+def test_failed_provider_is_not_retried_within_a_day(monkeypatch, env):
+    calls = serve(monkeypatch, error=urllib.error.HTTPError("u", 500, "no", {}, None))
+    assert recheck.findings("openai", OPENAI, SLOTS) == [
+        "RECHECK: openai could not check models (HTTP 500), last confirmed never"]
+    assert checks(env)["openai"]["tried"]
+    assert recheck.findings("openai", OPENAI, SLOTS) == []
+    assert len(calls) == 1
+    recheck.findings("openai", OPENAI, SLOTS, days=0)  # recheck --now forces a retry
+    assert len(calls) == 2
+    data = checks(env)
+    data["openai"]["tried"] = "2000-01-01"
+    (env / "home" / "model-checks.json").write_text(json.dumps(data))
+    recheck.findings("openai", OPENAI, SLOTS)
+    assert len(calls) == 3

@@ -243,6 +243,17 @@ App type: docs. Categories: none.
 **Steps:** failing tests, run FAIL, implement, run PASS
 **Notes:** follow-up fix task (F-T7-1): runtime cost never reads a shipped price file; the benchmark harness replays past runs and needs fixed, dated reference prices for comparable results, so it reads its own bench/reference_prices.json (the 340edca table, labelled with its date). Do not touch bench/results.
 
+### T14 deep-review fixes (follow-up) · Complexity 3 · Est. context 40k
+**Owns:** skills/swarm/scripts/budget.py, skills/swarm/scripts/history.py, skills/swarm/scripts/rates.py, tests/scripts/test_prices_flow.py, tests/scripts/test_unpriced_flow.py, tests/scripts/test_report.py
+**Components:** 2
+**LOC owned:** 120
+**Tests:** fast
+**Kind:** design
+**Model:** sonnet
+**Review Focus:** `test_budget_unenforceable_when_unpriced`; `test_history_means_skip_unpriced`; `test_unmocked_openrouter_price_flow`.
+**Steps:** failing tests, run FAIL, implement, run PASS
+**Notes:** follow-up fix task for the deep reviews (fix notes F-Q-1..4): unknown cost is never $0, live prices and local $0 actually apply, budgets say when a cap cannot be enforced.
+
 ## Review Focus
 
 Per package above.

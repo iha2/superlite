@@ -107,7 +107,17 @@ Stop and ask only for: an irreversible or destructive operation; a security-sens
 
 ## Provider lines
 
-- `PRICE NEEDED`, `RECHECK`, `RECHECK ASK` or `PROBE NEEDED` in any output: ask the user in the chat, run the command the line names, never answer for them (docs/providers.md).
+Never answer for the user. Per line, the next step (docs/providers.md):
+
+- `PRICE NEEDED` or `PRICE RECHECK:` — ask the user in the chat: they give the price, or you web-search and show the source and they confirm, or they skip (`superlite-cli prices skip MODEL`).
+- `PRICE SKIPPED` — report only; no question.
+- `PRICE CHANGED:` — tell the user; no action needed.
+- `RECHECK` (`RECHECK: ... no longer lists <id>`) — tell the user and propose `superlite-cli agent_roles set <slot> model=<size or id>`.
+- `RECHECK` (`... could not check models`) — report only (network); no question.
+- `RECHECK ASK` — ask the user in the chat, then run `superlite-cli agent_roles recheck confirm <provider>`.
+- `PROBE NEEDED` — offer `superlite-cli agent_roles probe <slot>`.
+
+AI orchestrator mode: never wait for an answer. Skip the forecast (`superlite-cli prices skip MODEL`), carry on, and list what was skipped in the closing report. `RECHECK ASK` and `PROBE NEEDED`: do not wait, note them in the closing report, ask nothing.
 
 ## Red flags
 

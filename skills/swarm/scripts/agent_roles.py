@@ -38,10 +38,19 @@ def _fields(r: dict, with_sources: bool) -> str:
     parts = []
     for f in ("agent", "model", "effort"):
         if r[f]:
-            parts.append(f"{f}={r[f]}" + (f" ({r['sources'][f]})" if with_sources else ""))
+            parts.append(f"{f}={_shown(r, f)}" + (f" ({r['sources'][f]})" if with_sources else ""))
     if r["instructions"] and with_sources:
         parts.append(f"instructions=set ({r['sources']['instructions']})")
     return " ".join(parts)
+
+
+def _shown(r: dict, f: str) -> str:
+    """The field's value; a model whose concrete id differs from the size or alias reads `model=gpt-6.2-sol (mid)`."""
+    mid = r.get("model_id") if f == "model" else ""
+    if not mid or mid == r[f]:
+        return r[f]
+    import providers
+    return f"{mid} ({providers.size_of(r[f]) or r[f]})"
 
 
 def _status(cwd: Path, harness: str) -> int:
@@ -72,32 +81,55 @@ def _status(cwd: Path, harness: str) -> int:
     return 0
 
 
+def _profile(prov: dict) -> dict:
+    """The provider's profile; an api_key_env a settings file names is marked explicit (it goes to any host)."""
+    import providers
+    prof = providers.load(prov["name"])
+    if prov.get("api_key_env") and prov["sources"].get("api_key_env") not in ("profile", "default"):
+        prof = dict(prof, api_key_env=prov["api_key_env"], api_key_explicit=True)
+    return prof
+
+
 def _provider_line(prov: dict) -> str:
-    parts = [f"{k}={prov[k]} ({prov['sources'][k]})" for k in ("name", "base_url", "api_key_env", "recheck_days")
-             if prov.get(k) is not None]
-    return "provider: " + " ".join(parts)
+    prof = _profile(prov)
+    sent = roles.key_applies(prof, prov.get("base_url") or prof.get("models_url"), bool(prof.get("api_key_explicit")))
+    keys = [k for k in ("name", "base_url", "api_key_env", "recheck_days")
+            if prov.get(k) is not None and (sent or k != "api_key_env")]  # a key not sent to this host is not shown
+    return "provider: " + " ".join(f"{k}={prov[k]} ({prov['sources'][k]})" for k in keys)
 
 
 def _model_ids(all_: dict) -> dict:
-    return {s: (r.get("model_id") or r["model"]) for s, r in all_.items() if r["model"]}
+    """{slot: model id} of the models somebody configured; a default model is not rechecked (like dispatch)."""
+    return {s: (r.get("model_id") or r["model"]) for s, r in all_.items()
+            if r["model"] and r["sources"]["model"] != "default"}
 
 
 def _recheck_lines(prov: dict, all_: dict, days: int) -> list:
-    import providers
     import recheck
-    return recheck.findings(prov["name"], providers.load(prov["name"]), _model_ids(all_), prov["base_url"], days)
+    out = recheck.findings(prov["name"], _profile(prov), _model_ids(all_), prov["base_url"], days)
+    load = getattr(recheck, "_load", None)
+    entry = load().get(prov["name"]) if load else None
+    if out or not isinstance(entry, dict) or not entry.get("error") or not _model_ids(all_):
+        return out
+    if not recheck._due(entry, days):
+        return out
+    # backoff after a failed check: keep showing the recorded failure, no new fetch
+    return [f"RECHECK: {prov['name']} could not check models ({entry['error']}), "
+            f"last confirmed {entry.get('confirmed') or 'never'}"]
 
 
 def _probe_lines(prov: dict, all_: dict) -> list:
     out = []
     for s, r in all_.items():
-        if r["sources"]["model"] == "default" or not r["model"]:
-            continue  # only a model somebody chose needs a passing probe
+        default = r["sources"]["model"] == "default"
+        if not r["model"] or (default and prov["name"] != "openai-compatible"):
+            continue  # a model somebody chose needs a passing probe; so does a default open model
         import probe
         mid = r.get("model_id") or r["model"]
         done = probe.status(prov["name"], mid, r["agent"])
         if not (done and done.get("result") == "pass"):
-            out.append(f"PROBE NEEDED: {s} model {mid} has no passing probe: superlite-cli agent_roles probe {s}")
+            why = " (default open model, tool calling unverified)" if default else ""
+            out.append(f"PROBE NEEDED: {s} model {mid} has no passing probe{why}: superlite-cli agent_roles probe {s}")
     return out
 
 
@@ -146,7 +178,7 @@ def _write_validated(cwd: Path, is_global: bool, agents: dict) -> None:
     harness = _env_harness()
     import providers
     prov = roles.provider(cwd, harness)  # the provider this project resolves to (env > project > global > harness)
-    new = roles.validate_agents(origin, agents, providers.load(prov["name"]), prov["base_url"])
+    new = roles.validate_agents(origin, agents, providers.load(prov["name"]), prov["base_url"], prov["sources"]["name"])
     import agent_tools
     for slot, fields in new.items():  # checked even when a higher layer overrides it here
         agent = fields.get("agent")
@@ -180,16 +212,42 @@ def _provider_values(pairs: list) -> dict:
     out: dict = {}
     for kv in pairs:
         k, _, v = kv.partition("=")
-        if k not in PROVIDER_KEYS or "=" not in kv:
+        if "=" not in kv and kv in providers.names() and "name" not in out:
+            k, v = "name", kv  # the documented form: set provider <name> base_url=...
+        elif k not in PROVIDER_KEYS or "=" not in kv:
             raise RolesError(f'agent_roles: "{kv}" is not key=value; provider keys: {", ".join(PROVIDER_KEYS)}')
         out[k] = v
     if "name" in out and out["name"] not in providers.names():
         raise RolesError(f'agent_roles: unknown provider "{out["name"]}". Providers: {", ".join(providers.names())}')
     if "recheck_days" in out:
-        if not out["recheck_days"].isdigit() or int(out["recheck_days"]) < 1:
-            raise RolesError("agent_roles: recheck_days must be a whole number of days, 1 or more")
+        d = out["recheck_days"]
+        if not (d.isascii() and d.isdigit()) or not 1 <= int(d) <= 365:
+            raise RolesError("agent_roles: recheck_days must be a whole number of days from 1 to 365")
         out["recheck_days"] = int(out["recheck_days"])
     return {k: v for k, v in out.items() if v != ""}
+
+
+def _check_provider_change(cwd: Path, kind: str, path: Path, new: dict, unsetting: bool) -> None:
+    """Resolve every slot under the would-be provider (`new` replaces the target file's) before anything is written."""
+    label = f"global {path}" if kind == "global" else f"project {state.DIR_NAME}/agents.json"
+    obj = roles.check_provider(label, new)
+    harness = _env_harness()
+    prov = roles.provider_replacing(cwd, harness, (kind, obj))
+    lays = roles.layers(cwd, _models=False)
+    bad = []
+    for s in roles.SLOTS:
+        try:
+            roles.resolve(s, cwd, harness, _lays=lays, _prov=prov)
+        except RolesError as e:
+            bad.append((s, e))
+    if bad and unsetting:
+        slots = [s for s, _e in bad]
+        fixes = "; ".join(f"superlite-cli agent_roles set {s} model=<size>" for s in slots)
+        raise RolesError(f"agent_roles: unset provider refused: {', '.join(slots)} hold a model id the fallback "
+                         f"provider {prov['name']} refuses. First run: {fixes}; then unset the provider")
+    if bad:
+        raise bad[0][1]
+    roles.resolve_all_with(lays, cwd, harness, prov)  # across slots: one agent shared by different roles
 
 
 def _write_provider(cwd: Path, is_global: bool, change: dict | None) -> None:
@@ -199,6 +257,7 @@ def _write_provider(cwd: Path, is_global: bool, change: dict | None) -> None:
     doc = dict(doc)
     cur = doc.get("provider") if isinstance(doc.get("provider"), dict) else {}
     new = {**cur, **change} if change is not None else {}
+    _check_provider_change(cwd, kind, path, new, change is None)
     if new:
         doc["provider"] = new
     else:
@@ -313,6 +372,9 @@ def _resolve(cwd: Path, args) -> int:
         print(f"instructions: {roles.instructions_path(r['slot'], cwd)}")
     for w in r["warnings"]:
         print(f"warn: {w}")
+    prov = roles.provider(cwd, harness)
+    for line in _recheck_lines(prov, roles.resolve_all(cwd, harness), prov["recheck_days"]):
+        print(line)
     return 0
 
 

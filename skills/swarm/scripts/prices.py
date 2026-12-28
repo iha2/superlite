@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Model prices (USD per million tokens): remembered, project, live from the provider, or local zero.
 
-    prices.py show [MODEL]
-    prices.py set MODEL input=N output=N source=S [cache_read=N]
-    prices.py unset MODEL
+    superlite-cli prices show [MODEL]
+    superlite-cli prices set MODEL input=N output=N source=S [cache_read=N cache_write=N cache_write_1h=N]
+    superlite-cli prices unset MODEL
+    superlite-cli prices skip MODEL [--days N]
 
-Library: price_for, needed_line, remember, due, main. No price list is shipped. Stdlib only.
+Library: price_for, needed_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
 """
 from __future__ import annotations
 
@@ -23,10 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import history  # noqa: E402
 import project_config  # noqa: E402
+import providers  # noqa: E402
 
 TIMEOUT = 5
 CACHE_SECONDS = 86400
-LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+RECHECK_DAYS = 30
+SET_KEYS = ("input", "output", "source", "cache_read", "cache_write", "cache_write_1h")
 
 
 class PricesError(Exception):
@@ -82,21 +85,33 @@ def _write(name: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def _entry(input_, output, source, cache_read=None, cache_write=None, when=None) -> dict:
+def _entry(input_, output, source, cache_read=None, cache_write=None, when=None, cache_write_1h=None) -> dict:
     input_, output = float(input_), float(output)
-    for number in (input_, output, cache_read, cache_write):
+    for number in (input_, output, cache_read, cache_write, cache_write_1h):
         if number is not None and not (math.isfinite(float(number)) and float(number) >= 0):
             raise ValueError("prices must be finite and not negative")
-    return {"input": input_, "output": output,
-            "cache_read": round(input_ * 0.1 if cache_read is None else float(cache_read), 6),
-            "cache_write": round(input_ * 1.25 if cache_write is None else float(cache_write), 6),
-            "source": source, "date": when or date.today().isoformat()}
+    entry = {"input": input_, "output": output,
+             "cache_read": round(input_ * 0.1 if cache_read is None else float(cache_read), 6),
+             "cache_write": round(input_ * 1.25 if cache_write is None else float(cache_write), 6),
+             "source": source, "date": when or date.today().isoformat()}
+    if cache_write_1h is not None:
+        entry["cache_write_1h"] = round(float(cache_write_1h), 6)
+    if cache_read is None or cache_write is None:  # the cache rates were derived from input, not given
+        entry["estimated"] = True
+    return entry
 
 
-def _is_local(base_url) -> bool:
-    if not base_url:
-        return False
-    return (urllib.parse.urlparse(base_url).hostname or "") in LOCAL_HOSTS
+def is_cloud(model: str) -> bool:
+    """An Ollama Cloud tag (`name:cloud` or `name:<tag>-cloud`): billed, even when served through a local base_url."""
+    tag = str(model).partition(":")[2].lower() if ":" in str(model) else ""
+    return tag == "cloud" or "-cloud" in tag
+
+
+def _host(url) -> str:
+    try:
+        return (urllib.parse.urlparse(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def _get(url: str, key_env):
@@ -137,12 +152,21 @@ def _parse_list(body) -> dict:
     return out
 
 
+FAIL_SECONDS = 600
+_FAILED: set = set()  # urls whose live list failed in this process
+
+
 def _live(model: str, profile: dict, base_url):
     rel = profile.get("price_list_url")
     if not rel:
         return None
     base = base_url or profile.get("base_url") or ""
     url = rel if "://" in rel else base.rstrip("/") + rel
+    host = _host(url)
+    # the profile's key goes only to the profile's own host, or to the configured base_url when the key was set explicitly
+    send = bool(host) and (host == _host(profile.get("base_url"))
+                           or (bool(profile.get("api_key_explicit")) and host == _host(base)))
+    key_env = profile.get("api_key_env") if send else None
     try:
         cache = _read("price-cache.json")
     except PricesError:
@@ -150,12 +174,23 @@ def _live(model: str, profile: dict, base_url):
     hit = cache.get(url)
     fetched = hit.get("fetched") if isinstance(hit, dict) else None
     fresh = isinstance(fetched, (int, float)) and 0 <= time.time() - fetched < CACHE_SECONDS
+    failed = hit.get("failed_at") if isinstance(hit, dict) else None
+    recently_failed = isinstance(failed, (int, float)) and 0 <= time.time() - failed < FAIL_SECONDS
     if fresh and isinstance(hit.get("prices"), dict):
         table = hit["prices"]
     else:
-        body, _ = _get(url, profile.get("api_key_env"))
-        if body is None:
+        if url in _FAILED or recently_failed:
             return None
+        body, _ = _get(url, key_env)
+        if body is None:
+            _FAILED.add(url)
+            cache[url] = dict(hit if isinstance(hit, dict) else {}, failed_at=time.time())
+            try:
+                _write("price-cache.json", cache)
+            except OSError:
+                pass
+            return None
+        _FAILED.discard(url)
         table = _parse_list(body)
         cache[url] = {"fetched": time.time(), "prices": table}
         try:
@@ -193,8 +228,8 @@ def price_for(model: str, profile: dict | None = None, base_url: str | None = No
     if isinstance(known, dict):
         return known
     url = base_url or (profile or {}).get("base_url")
-    if _is_local(url):
-        return _entry(0, 0, "local")
+    if providers.is_local(url) and not is_cloud(model):  # Ollama Cloud tags are billed even through localhost
+        return _entry(0, 0, "local", 0, 0)
     return _live(model, profile, base_url) if profile else None
 
 
@@ -204,13 +239,14 @@ def needed_line(model: str, provider: str) -> str:
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
 
 
-def remember(model: str, input: float, output: float, source: str, cache_read: float | None = None) -> None:
+def remember(model: str, input: float, output: float, source: str, cache_read: float | None = None,
+             cache_write: float | None = None, cache_write_1h: float | None = None) -> None:
     data = _read("model-prices.json")
-    data[model] = _entry(input, output, source, cache_read)
+    data[model] = _entry(input, output, source, cache_read, cache_write, cache_write_1h=cache_write_1h)
     _write("model-prices.json", data)
 
 
-def due(model: str, days: int = 30) -> bool:
+def due(model: str, days: int = RECHECK_DAYS) -> bool:
     row = _read("model-prices.json").get(model)
     try:
         age = (date.today() - datetime.strptime(row["date"], "%Y-%m-%d").date()).days
@@ -219,17 +255,120 @@ def due(model: str, days: int = 30) -> bool:
     return age >= days
 
 
+def _skip_row(model: str):
+    """(date, days) of an active skip, else None. A skip lasts until the recheck interval it was given."""
+    try:
+        row = _read("price-skips.json").get(model)
+        when = datetime.strptime(row["date"], "%Y-%m-%d").date()
+        days = int(row["days"])
+    except (PricesError, TypeError, KeyError, ValueError):
+        return None
+    return (when, days) if 0 <= (date.today() - when).days < days else None
+
+
+def skipped(model: str) -> bool:
+    return _skip_row(model) is not None
+
+
+def skip(model: str, days: int = RECHECK_DAYS) -> None:
+    data = _read("price-skips.json")
+    data[model] = {"date": date.today().isoformat(), "days": int(days)}
+    _write("price-skips.json", data)
+
+
+def _pair(row: dict) -> str:
+    return f"{row['input']:g}/{row['output']:g}"
+
+
+def recheck_line(model: str, profile: dict | None = None, base_url: str | None = None,
+                 days: int = RECHECK_DAYS) -> str | None:
+    """A remembered price older than `days` is checked on its next use. Where the provider has a live list the
+    list is re-read: an unchanged price only gets a fresh date, a changed one is stored and reported as
+    `PRICE CHANGED`. Without a list (or without the model in it) the user is asked again: `PRICE RECHECK`.
+    None when nothing is remembered, the price is fresh or skipped, or a project price wins."""
+    try:
+        row = _read("model-prices.json").get(model)
+    except PricesError:
+        return None
+    if not isinstance(row, dict) or _project(model) or not due(model, days) or skipped(model):
+        return None
+    live = _live(model, profile, base_url) if profile else None
+    if live:
+        old, new = _pair(row), _pair(live)
+        remember(model, live["input"], live["output"], live["source"], live["cache_read"])
+        if old == new:
+            return None
+        return f"PRICE CHANGED: model={model} old={old} new={new} source={live['source']}"
+    try:
+        old = _pair(row)
+    except (KeyError, TypeError, ValueError):
+        old = "?"
+    return (f"PRICE RECHECK: model={model} old={old} (set {row.get('date', '?')}, older than {days} days): "
+            "ask the user in the chat: confirm or update: "
+            f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>"
+            f" (or superlite-cli prices skip {model})")
+
+
+USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N source=S "
+         "[cache_read=N cache_write=N cache_write_1h=N] | unset MODEL | skip MODEL [--days N]")
+
+
 def _set(args: list) -> None:
-    if not args:
+    if not args or "=" in args[0]:
         raise PricesError("set needs a model")
-    fields = dict(a.split("=", 1) for a in args[1:] if "=" in a)
+    fields = {}
+    for a in args[1:]:
+        key, eq, value = a.partition("=")
+        if not eq or key not in SET_KEYS:
+            raise PricesError(f"unknown key {key!r} (use {', '.join(SET_KEYS)})")
+        fields[key] = value
     if not {"input", "output", "source"} <= set(fields):
         raise PricesError("set needs input=, output= and source=")
+    if not fields["source"].strip():
+        raise PricesError("source= must not be empty (say where the price comes from: user or a url)")
     try:
-        nums = {k: float(fields[k]) for k in ("input", "output", "cache_read") if k in fields}
-        remember(args[0], nums["input"], nums["output"], fields["source"], nums.get("cache_read"))
+        nums = {k: float(v) for k, v in fields.items() if k != "source"}
+        remember(args[0], nums["input"], nums["output"], fields["source"].strip(), nums.get("cache_read"),
+                 nums.get("cache_write"), nums.get("cache_write_1h"))
     except ValueError as exc:
         raise PricesError("prices must be numbers (USD per million tokens), not negative") from exc
+    row = _read("model-prices.json")[args[0]]
+    print(f"prices: set {args[0]} input={fields['input']} output={fields['output']} ({row['source']}, {row['date']})")
+
+
+def _skip_text(model: str) -> str:
+    when, days = _skip_row(model)
+    return f"forecast skipped by user (since {when.isoformat()}, for {days} days)"
+
+
+def _skip_cmd(args: list) -> None:
+    days = RECHECK_DAYS
+    if "--days" in args:
+        i = args.index("--days")
+        try:
+            days = int(args[i + 1])
+        except (IndexError, ValueError):
+            days = 0
+        if days < 1:
+            raise PricesError("--days needs a whole number of days, 1 or more")
+        args = args[:i] + args[i + 2:]
+    if len(args) != 1 or args[0].startswith("-"):
+        raise PricesError("skip needs one model: skip MODEL [--days N]")
+    skip(args[0], days)
+    print(f"prices: skip {args[0]} for {days} days; {_skip_text(args[0])}")
+
+
+def _show(rest: list) -> None:
+    data = _read("model-prices.json")
+    models = rest[:1] or sorted(set(data) | set(_read("price-skips.json")))
+    view = {}
+    for m in models:
+        row = dict(data[m]) if isinstance(data.get(m), dict) else None
+        if skipped(m):
+            row = dict(row or {}, skipped=_skip_text(m))
+        if row is not None:
+            view[m] = row
+    print(json.dumps(view.get(rest[0]) if rest else view, indent=2, sort_keys=True))
 
 
 def _run(argv: list) -> None:
@@ -237,14 +376,19 @@ def _run(argv: list) -> None:
     if verb == "set":
         _set(rest)
     elif verb == "unset" and rest:
-        data = _read("model-prices.json")
+        data, skips = _read("model-prices.json"), _read("price-skips.json")
+        if rest[0] not in data and rest[0] not in skips:
+            raise PricesError(f"unset: no remembered price or skip for {rest[0]}")
         data.pop(rest[0], None)
+        skips.pop(rest[0], None)
         _write("model-prices.json", data)
+        _write("price-skips.json", skips)
+    elif verb == "skip":
+        _skip_cmd(rest)
     elif verb == "show":
-        data = _read("model-prices.json")
-        print(json.dumps(data.get(rest[0]) if rest else data, indent=2, sort_keys=True))
+        _show(rest)
     else:
-        raise PricesError("usage: prices.py show [MODEL] | set MODEL input= output= source= | unset MODEL")
+        raise PricesError(USAGE)
 
 
 def main(argv: list | None = None) -> int:

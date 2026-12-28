@@ -150,11 +150,27 @@ _SIZE_JOB = {"small": "mechanical", "mid": "build", "large": "judge"}
 _MODEL_JOB = {**_SIZE_JOB, "haiku": "mechanical", "sonnet": "build", "opus": "judge"}
 
 
+def _active_sizes() -> list:
+    """The size tables (`sizes`, `sizes_local`) of the active provider profile; [] when it cannot be read."""
+    try:
+        import providers
+        import roles
+        host = os.environ.get("SUPERLITE_HOST", "").strip().lower()
+        prof = providers.load(roles.provider(Path.cwd(), host if host in roles.HARNESSES else "claude-code")["name"])
+    except (ImportError, ValueError, OSError, KeyError, AttributeError):
+        return []
+    return [prof.get("sizes") or {}, prof.get("sizes_local") or {}]
+
+
 def _model_job(model: str) -> str | None:
-    """The job of a size, an alias or an exact model id (through providers.size_of)."""
+    """The job of a size, an alias or an exact model id (reverse lookup in the active profile's sizes)."""
     job = _MODEL_JOB.get(model)
     if job or not model:
         return job
+    for table in _active_sizes():
+        for size, model_id in table.items():
+            if model_id == model and size in _SIZE_JOB:
+                return _SIZE_JOB[size]
     try:
         import providers
         return _SIZE_JOB.get(providers.size_of(model) or "")

@@ -23,5 +23,5 @@
   "api_key_env": "GEMINI_API_KEY",
   "base_url": null,
   "local": false,
-  "notes": "Gemini CLI was replaced by Antigravity CLI (2026-06-18)."
+  "notes": "Mid is gemini-helium because the models page aims it at parallel subagents; gemini-4-neon is the alternative. Neither has published tool-calling evidence, so run the probe. Gemini CLI was replaced by Antigravity CLI (2026-06-18)."
 }
