@@ -55,7 +55,8 @@ def build_projection(plan_path) -> dict:  # O(n*(n + e) + n*M)
     pred = predict.predict_plan(plan, predict.load_models(plan_path=str(plan_path)), predict.load_coef())
     times = rep["times"]
     tasks = {t: {"pred_min": round(times[t], 3), "model": (pred["tasks"].get(t) or {}).get("model"),
-                 "cost_usd": ((pred["tasks"].get(t) or {}).get("cost") or {}).get("total")} for t in times}
+                 "cost_usd": ((pred["tasks"].get(t) or {}).get("cost") or {}).get("total"),
+                 "unpriced": list((pred["tasks"].get(t) or {}).get("unpriced") or [])} for t in times}
     return {"v": 1, "saved": datetime.now().isoformat(timespec="seconds"), "plan_sha": _sha(plan_path),
             "wall_min": round(rep["build_min"], 3), "critical_path": list(rep["critical_path"]),
             "critical_path_min": round(rep["critical_path_min"], 3), "peak_width": rep["peak_width"],

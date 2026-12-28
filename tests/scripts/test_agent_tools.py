@@ -222,3 +222,15 @@ def test_pi_missing_tool_message_shows_written_and_canonical(tmp_path):
 def test_unknown_tool_stays_outside_read_only(tmp_path):
     with pytest.raises(FakeErr, match="mystery"):
         agent_tools.check("final_review", str(mk(tmp_path / "r.md", fm("read, mystery"))), tmp_path)
+
+
+def test_gemini_kimi_native_names_map_to_canonical(tmp_path):
+    for native, canon in {"read_file": "Read", "write_file": "Write", "replace": "Edit", "run_shell_command": "Bash",
+                          "FetchURL": "WebFetch", "grep_search": "Grep", "list_directory": "Glob"}.items():
+        assert agent_tools.canonical(native) == canon, native
+    agent_tools.check("implement.standard",
+                      str(mk(tmp_path / "g.md", fm("read_file, write_file, replace, run_shell_command"))), tmp_path)
+    agent_tools.check("research", str(mk(tmp_path / "k.md", fm("Read, Bash, WebSearch, FetchURL"))), tmp_path)
+    agent_tools.check("final_review", str(mk(tmp_path / "r.md", fm("read_file, grep_search, list_directory"))), tmp_path)
+    with pytest.raises(FakeErr, match="not read-only"):
+        agent_tools.check("final_review", str(mk(tmp_path / "w.md", fm("read_file, replace"))), tmp_path)

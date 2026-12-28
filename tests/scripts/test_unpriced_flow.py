@@ -485,3 +485,21 @@ def test_cumulative_claude_totals_keep_the_latest_not_the_sum(tmp_path):
     p, sl = bare_run(tmp_path / "c", {"agent_id": "", "conversation_id": "s1", "usd": 1.0},
                      {"agent_id": "", "conversation_id": "s1", "usd": 2.0})
     assert budget.host_spend(sl)["total"] == pytest.approx(2.0)
+
+
+def test_p150_exact_claude_id_keeps_its_own_remembered_price(tmp_path, claude_prices):
+    """P150: a slot's exact Claude id with a price of its own is priced by it, not by its family's card; with none the
+    family's card prices it; the breakdown still names the family."""
+    import prices as price_store
+    types = {"superlite:fixer-sonnet": "fix.tier1"}
+    run = _snapshot(tmp_path, {"fix.tier1": {"model": "large", "model_id": "claude-opus-4-8"}}, types)
+    assert metrics.type_family("superlite:fixer-sonnet", run) == "opus"
+    assert metrics.type_family("superlite:fixer-sonnet", run, exact=True) == "claude-opus-4-8"
+    seg, agent = {"model": ""}, {"model": "", "type": "superlite:fixer-sonnet"}
+    assert metrics.model_of(seg, agent, run) == "claude-opus-4-8"
+    fam = metrics.price_of(metrics.load_prices(), "opus", sl_dir=run)
+    assert metrics.price_of(metrics.load_prices(), "claude-opus-4-8", sl_dir=run) == fam
+    price_store.remember("claude-opus-4-8", input=1.0, output=2.0, source="user")
+    own = metrics.price_of(metrics.load_prices(), metrics.model_of(seg, agent, run), sl_dir=run)
+    assert own is not None and own != fam and own[0] == pytest.approx(1.0 / 1e6)
+    assert metrics.key_of("claude-opus-4-8") == "opus"

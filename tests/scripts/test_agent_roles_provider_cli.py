@@ -41,10 +41,10 @@ def fakes(monkeypatch):
     rc.entry_for = lambda p, profile=None, base_url=None: {}
     monkeypatch.setitem(sys.modules, "recheck", rc)
     pr = types.ModuleType("probe")
-    pr.prepare = lambda slot, r, cwd: (calls["prepare"].append(slot) or
+    pr.prepare = lambda slot, r, cwd, *a: (calls["prepare"].append(slot) or
                                        {"folder": ".superlite/probes/roles/review-1", "nonce": "a1", "line": 'Agent(model="x")'})
     pr.check = lambda folder: (calls["check"].append(str(folder)) or {"result": "fail", "step": "edit: probe.txt"})
-    pr.status = lambda p, m, a: calls["probe_status"].get((p, m, a))
+    pr.status = lambda p, m, a, *rest: calls["probe_status"].get((p, m, a))
     monkeypatch.setitem(sys.modules, "probe", pr)
     monkeypatch.setattr(roles, "provider", lambda cwd, harness="claude-code": {
         "name": "openai", "base_url": None, "api_key_env": "OPENAI_API_KEY", "recheck_days": 30,
@@ -115,7 +115,7 @@ def test_probe_prepare_and_check(capsys, env, fakes):
 
 def test_probe_read_only_slot_tells_the_coordinator_to_save_the_reply(capsys, env, fakes, monkeypatch):
     """P103: a read-only probe's instruction line says where to save the agent's reply before --check."""
-    sys.modules["probe"].prepare = lambda slot, resolved, cwd: {
+    sys.modules["probe"].prepare = lambda slot, resolved, cwd, *a: {
         "folder": ".superlite/probes/roles/final_review-1", "nonce": "a1", "line": 'Agent(model="x")',
         "reply": ".superlite/probes/roles/final_review-1/reply.txt"}
     rc, out, _ = run(capsys, "probe", "final_review")

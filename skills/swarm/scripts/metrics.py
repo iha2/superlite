@@ -83,13 +83,13 @@ def is_fixer_type(agent_type, sl_dir=None) -> bool:
     return _run_slot(agent_type, sl_dir)[0].startswith("fix.")
 
 
-def type_family(agent_type, sl_dir=None) -> str | None:
+def type_family(agent_type, sl_dir=None, exact: bool = False) -> str | None:
     """The model an agent type runs on when the transcript names none: its slot's resolved id in the run's snapshot
-    (a Claude id as its family), else the slot's alias family (never a size like "large"), else the name's family."""
+    (a Claude id as its family; exact=True keeps the id for its own price), else the slot's alias family (never a size
+    like "large"), else the name's family."""
     slot = _run_slot(agent_type, sl_dir)[1]
-    mid = str(slot.get("model_id") or "")
-    if mid:
-        return family(mid) or mid
+    if slot.get("model_id"):
+        return str(slot["model_id"]) if exact else family(slot["model_id"]) or str(slot["model_id"])
     return family(slot["model"]) if slot.get("model") else family(agent_type)
 
 
@@ -387,7 +387,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
 
 def model_of(seg: dict, agent: dict, sl_dir=None) -> str:
     """The model that priced a segment: its transcript's, else the launch's, else its type's slot model, else ""."""
-    return str(seg["model"] or agent["model"] or type_family(agent["type"], sl_dir) or "")
+    return str(seg["model"] or agent["model"] or type_family(agent["type"], sl_dir, exact=True) or "")
 
 
 def agents_spend(sl_dir, prices=None) -> tuple:  # O(M + B)

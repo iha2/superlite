@@ -121,3 +121,16 @@ def test_size_model_slot_is_compared_by_its_resolved_id_not_the_size(tmp_path, f
     del slot["model_id"]  # an older snapshot with the size only: still the profile's family, never "large"
     (run / "agent-roles.resolved.json").write_text(json.dumps({"slots": {"fix.tier1": slot}, "types": {}}), encoding="utf-8")
     assert ls.agent_tiers(agents_dir(tmp_path), run)["fixer-sonnet"] == "opus"
+
+
+def test_provider_default_model_overlays_file_tier_and_is_no_mismatch(tmp_path, fake):
+    """P149: a default slot the provider resolved to another model (Codex gpt-6.2-sol) is what ran, not the file's sonnet."""
+    run = _snap(tmp_path, {"implement.standard": ("superlite:fixer-sonnet", "gpt-6.2-sol", "default", "default")})
+    tiers = ls.agent_tiers(agents_dir(tmp_path), run)
+    assert tiers["fixer-sonnet"] == "gpt-6.2-sol"
+    assert ls.model_mismatches([{"ev": "launch", "type": "superlite:fixer-sonnet", "model": "gpt-6.2-sol"}], tiers) == []
+
+
+def test_claude_default_alias_keeps_file_tier(tmp_path, fake):
+    run = _snap(tmp_path, {"fix.tier1": ("superlite:fixer-sonnet", "sonnet", "default", "default")})
+    assert ls.agent_tiers(agents_dir(tmp_path), run) == {"fixer-sonnet": "sonnet", "fixer-opus": "opus"}

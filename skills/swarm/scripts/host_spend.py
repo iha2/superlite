@@ -21,6 +21,10 @@ Rules (criteria: actual cost is what the host reports; unknown cost is never sho
   coordinator too (unless a session-level host row stands for it): priced part only, the models with no price in `unpriced`.
 - A session with agent rows but no session total, no session-level row and no coordinator transcript has an unknown
   coordinator share: `coordinator (<host> session)` is listed in `unpriced` (never $0).
+- Agents with a transcript, no host row and no session total of their own session (the transcript path names the session;
+  a resumed run) are estimated from it even when another session has a total, and that session's coordinator share is
+  listed as a `coordinator (<host> session)` gap; one whose path names no session counts the same once several sessions
+  report (a lone session total covers it).
 - When a session total covers agents that ran but the host gave no agent row, the split is unknown: `agents` and
   `coordinator` are None and only `total` is kept. Nothing is counted twice. Stdlib only.
 """
@@ -79,7 +83,7 @@ def kept_rows(run_dir) -> list[tuple]:  # O(L)
             if key not in by or e["usd"] >= by[key][1]["usd"]:
                 by[key] = (i, e)
             continue
-        by[f"{agent}|{gen or e.get('conversation_id') or f'row-{i}'}"] = (i, e)  # later line wins
+        by[f"{session_key(e)}|{agent}|{gen or e.get('conversation_id') or f'row-{i}'}"] = (i, e)  # later line wins, per session
     return sorted(by.values(), key=lambda x: x[0])
 
 
@@ -186,6 +190,45 @@ def _attach(x: dict, sess: dict) -> str | None:
     return (after[0] if after else max(cands))[1] if cands else None
 
 
+def _agent_sessions(sl: Path) -> dict:  # O(M)
+    """agent id -> the session its transcript belongs to (`<dir>/<session>/subagents/agent-X.jsonl`), when the path says."""
+    out: dict[str, str] = {}
+    for e in read_events(sl, "stop"):
+        parts = str(e.get("transcript") or "").replace("\\", "/").split("/")
+        if e.get("agent_id") and len(parts) >= 3 and parts[-2] == "subagents" and parts[-3]:
+            out.setdefault(str(e["agent_id"]), parts[-3])
+    return out
+
+
+def _reporting(infos: list[dict]) -> int:  # O(B)
+    """How many sessions the host reports on (a row naming no session is one of its host's named sessions, if any)."""
+    keys = {session_key(x["e"]) for x in infos if x["live"]}
+    named = {k.split("|", 1)[0] for k in keys if not k.endswith("|")}
+    return len({k for k in keys if not (k.endswith("|") and k.split("|", 1)[0] in named)})
+
+
+def _outside_sessions(sl: Path, recs: list, have_rows: set, sess: dict, n_sessions: int) -> tuple:  # O(M + B)
+    """(agents, session ids): the agents with a transcript, no host row, and no session total covering them, and the
+    sessions their transcripts name that no total belongs to (a resumed run; each has an unknown coordinator share). A
+    transcript naming no session is counted once several sessions report (it cannot be tied to one: counted, never
+    dropped); with a lone session its total covers it."""
+    ids = {k.split("|", 1)[1] for k in sess}
+    anon = "" in ids  # a session total with no id covers any agent of its host
+    of = _agent_sessions(sl)
+    out, named = [], set()
+    for a in recs:
+        aid = str(a["agent"])
+        if aid in have_rows or not a["segments"]:
+            continue
+        sid = of.get(aid)
+        if (sid in ids or anon) if sid else n_sessions <= 1:
+            continue
+        out.append(a)
+        if sid:
+            named.add(sid)
+    return out, named
+
+
 def _estimate_agents(sl: Path, recs: list, have_rows: set, prices: dict) -> tuple:  # O(B)
     """(usd, models with no price) of the transcripts of the agents the host has no row for."""
     import metrics
@@ -262,10 +305,18 @@ def compute(run_dir, co=None, estimate: bool = True) -> dict | None:  # O(L + ra
     co_unpriced: list = []
     coordinator_priced = bool(sess) or session_priced
     split_known = True
+    resumed: set = set()
     if estimate:
         recs = metrics.agent_records(sl)
-        if sess:  # a session total covers everything: nothing is left to estimate
+        if sess:  # a session total covers its own agents: only the agents of a session no total covers are estimated
             split_known = any(x["live"] and x["usd"] is not None and x["e"].get("agent_id") for x in infos) or not recs
+            loose, resumed = _outside_sessions(sl, recs, agent_ids, sess, _reporting(infos))
+            est_agents, miss = _estimate_agents(sl, loose, agent_ids, prices)
+            estimated = bool(loose)
+            for m in miss:
+                unpriced.setdefault(m, "")
+            unpriced_agent = unpriced_agent or bool(miss)
+            agents += est_agents
         else:
             est_agents, miss = _estimate_agents(sl, recs, agent_ids, prices)
             estimated = bool(recs) and any(str(a["agent"]) not in agent_ids for a in recs)
@@ -281,6 +332,8 @@ def compute(run_dir, co=None, estimate: bool = True) -> dict | None:  # O(L + ra
             agents += est_agents
             coordinator += est_co
     gaps = _coordinator_gaps(sl, co, sess, agent_groups, session_groups)
+    if resumed:  # a session only its agents' transcripts name: its coordinator share is unknown too
+        gaps = sorted(set(gaps) | {f"coordinator ({h or 'host'} session)" for h in {s['host'] for s in sess.values()}})
     for g in gaps:
         unpriced.setdefault(g, "")
     coordinator_priced = coordinator_priced and not (gaps and not (sess or session_priced))

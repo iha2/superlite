@@ -644,3 +644,15 @@ def test_refused_write_on_windows_is_still_retried(home, monkeypatch):
     monkeypatch.setattr(prices.base, "write_json", flaky)
     prices.remember("m", 1, 2, "user")
     assert len(calls) == 3 and prices.price_for("m")["input"] == 1.0
+
+
+def test_set_and_skip_refuse_a_coordinator_gap_name(home, capsys):
+    """F3: `coordinator (<host> session)` is a gap in the host's report, not a model: no price or skip is stored for it."""
+    gap = "coordinator (claude-code session)"
+    assert prices.main(["set", gap, "input=1", "output=2", "source=user"]) == 2
+    assert prices.main(["set", gap, "local=true"]) == 2
+    assert prices.main(["skip", gap]) == 2
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 3 and all(x.startswith("prices: ") and "gap" in x and "not a model" in x for x in err)
+    assert prices.main(["show"]) == 0 and gap not in capsys.readouterr().out
+    assert prices.main(["set", "some-model", "input=1", "output=2", "source=user"]) == 0

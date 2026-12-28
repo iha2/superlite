@@ -283,6 +283,13 @@ CANONICAL_TOOLS = {
     "find": "Glob", "ls": "Glob", "websearch": "WebSearch", "web_search": "WebSearch",
     "webfetch": "WebFetch", "web_fetch": "WebFetch", "task": "Agent", "agent": "Agent",
     "sendmessage": "SendMessage", "send_message": "SendMessage", "skill": "Skill",
+    # Gemini CLI (gemini-tools.md)
+    "read_file": "Read", "read_many_files": "Read", "write_file": "Write", "replace": "Edit",
+    "run_shell_command": "Bash", "grep_search": "Grep", "list_directory": "Glob",
+    "google_web_search": "WebSearch", "activate_skill": "Skill", "invoke_agent": "Agent",
+    # Kimi Code (.kimi-plugin/plugin.json): FetchURL; Hermes and Muse (hermes-tools.md, muse-tools.md)
+    "fetchurl": "WebFetch", "edit_file": "Edit", "patch": "Edit", "terminal": "Bash",
+    "search_files": "Grep", "web_extract": "WebFetch", "skill_view": "Skill",
 }
 
 

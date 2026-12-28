@@ -71,3 +71,11 @@ def test_profile_notes_and_local_sizes():
     assert oc["notes"]
     g = json.loads((base / "google.json").read_text(encoding="utf-8"))
     assert g["sizes"]["mid"] == "gemini-helium" and "gemini-4-neon" in g["notes"]
+
+
+def test_coordinator_usage_unknown_is_documented_as_report_only():
+    sec = _text("skills/swarm/SKILL.md").split("## Provider lines", 1)[1].split("\n## ", 1)[0]
+    assert re.search(r"^- `COORDINATOR USAGE UNKNOWN`.*report only.*closing report", sec, re.M)
+    assert re.search(r"closing report", sec.split("AI orchestrator mode", 1)[1].split("\n", 1)[0])
+    handling = _text("docs/providers.md").split("## Handling the lines", 1)[1]
+    assert "`COORDINATOR USAGE UNKNOWN`" in handling and "report only" in handling

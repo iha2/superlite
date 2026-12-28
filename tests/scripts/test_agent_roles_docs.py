@@ -84,3 +84,19 @@ def test_skills_dispatch_fixers_through_agent_roles():
         for ln in p.read_text(encoding="utf-8").splitlines():
             if re.search(r"give the fix to", ln) or re.search(r"\bdispatch\w* (?:a|the) `superlite:fixer-", ln):
                 assert re.search(r"agent_roles resolve fix\.tier", ln), f"{p.relative_to(ROOT)}: {ln[:120]}"
+
+
+def test_tool_name_table_lists_every_mapped_native_name():
+    sys.path.insert(0, str(ROOT / "skills/swarm/scripts"))
+    import agent_tools
+    t = (ROOT / "docs/agent-roles.md").read_text(encoding="utf-8")
+    for name in ("read_file", "write_file", "replace", "run_shell_command", "FetchURL"):
+        assert f"`{name}`" in t, name
+        assert agent_tools.canonical(name) != name, name
+
+
+def test_codex_dispatch_suffix_prints_model_and_effort_for_defaults(tmp_path):
+    sys.path.insert(0, str(ROOT / "skills/swarm/scripts"))
+    import roles
+    out = roles.dispatch_suffix("implement.standard", tmp_path, "codex")
+    assert " model=" in out and " effort=" in out

@@ -7,6 +7,7 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import dispatch  # noqa: E402
 import host_models  # noqa: E402
+import prices  # noqa: E402,F401  (bind the real providers module before fake() swaps it in)
 import roles as real_roles  # noqa: E402
 
 LINE = "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"

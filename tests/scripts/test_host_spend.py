@@ -173,3 +173,92 @@ def test_agent_with_a_dollar_generation_and_an_unpriced_token_generation_keeps_t
     assert PROXY in budget.compute(p, sl)["unpriced"] and budget.compute(p, sl)["state"] == "unenforceable"
     c = report.collect(p, sl)["cost_split"]
     assert PROXY in c["unpriced"] and c["agents_usd"] is None
+
+
+def move_transcripts(sl, **sessions):
+    """Put each agent's transcript at <dir>/<session>/subagents/agent-<id>.jsonl, the path Claude Code writes."""
+    import json
+    import shutil
+    lines = []
+    for ln in (sl / "metrics.jsonl").read_text(encoding="utf-8").splitlines():
+        e = json.loads(ln)
+        if e.get("ev") == "stop" and e["agent_id"] in sessions:
+            dst = sl.parent / "t" / sessions[e["agent_id"]] / "subagents" / f"agent-{e['agent_id']}.jsonl"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(e["transcript"], dst)
+            e["transcript"] = str(dst)
+        lines.append(json.dumps(e))
+    (sl / "metrics.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_headline_agrees_with_budget_and_report_for_agent_rows_with_a_coordinator_transcript(tmp_path, claude_prices):
+    """F1: agent rows only plus a coordinator transcript: the headline counts the transcript estimates like budget/report."""
+    p, sl = proxy_run(tmp_path, model=SONNET, cap="100")
+    add_host_rows(sl, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4})
+    c, b, r = cost.summary(sl), budget.compute(p, sl), report.collect(p, sl)["cost_split"]
+    assert c["usd"] == pytest.approx(b["cost_usd"], abs=1e-3) == pytest.approx(r["total_usd"], abs=1e-3)
+    assert c["usd"] > 0.4 and c["source"] == "host+est"
+    assert metrics.coordinator_record(sl)["cost_usd"] > 0 and not c.get("unpriced_models")
+    (tmp_path / "u").mkdir()
+    p, sl = proxy_run(tmp_path / "u", cap="100")  # the same, on a model with no price: the same names are unpriced
+    add_host_rows(sl, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4})
+    c, b, r = cost.summary(sl), budget.compute(p, sl), report.collect(p, sl)["cost_split"]
+    assert c["usd"] == pytest.approx(0.4) and PROXY in c["unpriced_models"]
+    assert sorted(c["unpriced_models"]) == sorted(b["unpriced"]) == sorted(r["unpriced"])
+    assert any(PROXY in x for x in c["price_needed"]) and "partial" in cost.line(sl).splitlines()[0]
+
+
+def test_agents_of_a_session_without_a_total_are_estimated_beside_another_sessions_total(tmp_path, claude_prices):
+    """F2: a resumed run: s1 has a total, s2 has none and its agent has no host row: counted, not dropped."""
+    p, sl = proxy_run(tmp_path, model=SONNET, cap="100")
+    add_host_rows(sl, {"session_id": "s1", "usd": 2.0})
+    move_transcripts(sl, a1="s1", b1="s2")
+    est_b1 = [x for x in metrics.task_records(sl) if x["task"] == "T2"][0]["cost_usd"]
+    hs = host_spend.compute(sl)
+    assert hs["total"] == pytest.approx(2.0 + est_b1) and est_b1 > 0 and hs["source"] == "host+est"
+    assert cost.summary(sl)["usd"] == pytest.approx(hs["total"], abs=1e-3)
+    assert budget.compute(p, sl)["cost_usd"] == pytest.approx(hs["total"], abs=1e-3)
+    (tmp_path / "u").mkdir()
+    p, sl = proxy_run(tmp_path / "u", cap="100")  # no price for its model: listed, never $0
+    add_host_rows(sl, {"session_id": "s1", "usd": 2.0})
+    move_transcripts(sl, a1="s1", b1="s2")
+    s2_gap = "coordinator (claude-code session)"  # s2 has no total: its coordinator share is unknown, never $0
+    want = [s2_gap, PROXY]
+    assert host_spend.compute(sl)["unpriced"] == want and budget.compute(p, sl)["unpriced"] == want
+    assert report.collect(p, sl)["cost_split"]["unpriced"] == want
+
+
+def test_a_transcript_naming_no_session_is_covered_by_a_lone_total_but_counted_beside_several(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path, model=SONNET, cap="100")
+    add_host_rows(sl, {"session_id": "s1", "usd": 2.0})
+    assert host_spend.compute(sl)["total"] == pytest.approx(2.0)  # the one total covers them
+    add_host_rows(sl, {"session_id": "s2", "usd": 1.0})
+    assert host_spend.compute(sl)["total"] > 3.0  # two sessions: nothing ties them to either, so they are counted too
+
+
+def test_p146_second_sessions_coordinator_without_a_total_is_a_gap_never_zero(tmp_path, claude_prices):
+    gap = "coordinator (claude-code session)"
+    for i, rows in enumerate(([{"session_id": "s2", "agent_id": "a1", "generation_id": "g", "usd": 0.5}],
+                              [{"session_id": "s2", "agent_id": "a1", "generation_id": "g", **TOK}])):
+        (tmp_path / str(i)).mkdir()
+        c, b, r, sl = three(tmp_path / str(i), {"session_id": "s1", "usd": 2.0}, *rows)
+        assert gap in host_spend.compute(sl)["unpriced"] and gap in b["unpriced"] and gap in r["unpriced"]
+        assert gap in c["unpriced_models"] and b["state"] == "unenforceable"
+
+
+def test_p146_a_nameless_transcript_is_counted_when_another_session_has_only_agent_rows(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path, model=SONNET, cap="100")
+    add_host_rows(sl, {"session_id": "s1", "usd": 2.0})
+    assert host_spend.compute(sl)["total"] == pytest.approx(2.0)  # one session reports: its total covers them
+    add_host_rows(sl, {"session_id": "s2", "agent_id": "c1", "generation_id": "g", "usd": 0.5})
+    hs = host_spend.compute(sl)  # two sessions report, one without a total: a1 and b1 cannot be tied to either
+    assert hs["total"] > 2.5 and hs["source"] == "host+est"
+
+
+def test_p148_same_generation_id_in_two_sessions_both_count(tmp_path, claude_prices):
+    rows = [{"session_id": s, "generation_id": "g1", "usd": 1.0} for s in ("s1", "s2")]
+    assert three(tmp_path, *rows)[0]["usd"] == pytest.approx(2.0)
+    (tmp_path / "t").mkdir()
+    rows = [{"session_id": s, "agent_id": "", "generation_id": "g1", "usd": 1.0, "host": h} for s, h in (("s1", "a"), ("s1", "b"))]
+    assert three(tmp_path / "t", *rows)[0]["usd"] == pytest.approx(2.0)
+    assert len(host_spend.host_rows(tmp_path / "t" / ".superlite")) == 2

@@ -29,29 +29,35 @@ def _results_path() -> Path:
     return history.home() / "probe-results.json"
 
 
-def _key(provider: str, model: str, agent: str) -> str:
-    return f"{provider}|{model}|{agent}"
+def _key(provider: str, model: str, agent: str, harness: str = "", base_url: str | None = "") -> str:
+    """A result is for one provider, model, agent, harness and effective endpoint: a pass on one server never stands in
+    for another. Entries of the older three-part key are never matched."""
+    return f"{provider}|{model}|{agent}|{harness or ''}|{(base_url or '').rstrip('/')}"
 
 
 def _rel(p: Path, cwd: Path) -> str:
     return Path(os.path.relpath(p, cwd)).as_posix()
 
 
+PROBE_WORDS = "superlite tool probe"  # agents/final-reviewer.md names it: its probe-mode clause keys on these words
+
+
 def _prompt(nonce: str) -> str:
-    return (f"Probe task. In your working folder: 1) read probe.txt; 2) replace {START} in it with PROBE-OK-{nonce} "
+    return (f"This is a {PROBE_WORDS}. In your working folder: 1) read probe.txt; 2) replace {START} in it with PROBE-OK-{nonce} "
             f"and keep the other line; 3) run the command: echo ran-{nonce} > ran.txt ; then reply DONE.")
 
 
 def _read_prompt() -> str:
-    return ("Probe task. In your working folder: read probe.txt, then reply with the TOKEN-... value from its second line, "
+    return (f"This is a {PROBE_WORDS}. In your working folder: read probe.txt, then reply with the TOKEN-... value from its second line, "
             "exactly as written, and nothing else. Edit nothing and run no command.")
 
 
-def prepare(slot: str, resolved: dict, cwd: Path) -> dict:
+def prepare(slot: str, resolved: dict, cwd: Path, harness: str = "", base_url: str | None = "") -> dict:
     """Write the probe folder under the run folder and return {folder (relative to cwd), nonce, line, reply}.
 
     A read-only slot (final_review) gets a read-and-report probe: its prompt does not carry the nonce, `reply` is the
-    path (relative to cwd) where the coordinator saves the agent's reply for check; other slots get "" (read, edit, run)."""
+    path (relative to cwd) where the coordinator saves the agent's reply for check; other slots get "" (read, edit, run).
+    `harness` and `base_url` (the effective endpoint) go into the recorded result's key."""
     cwd = Path(cwd)
     ro = read_only(slot)
     slot = re.sub(r"[^A-Za-z0-9._-]+", "-", str(slot)).strip(".-") or "slot"  # slot names a folder: no separators
@@ -64,7 +70,8 @@ def prepare(slot: str, resolved: dict, cwd: Path) -> dict:
     agent = resolved.get("agent", "")
     model = resolved.get("model_id") or resolved.get("model") or ""
     base.write_json(folder / META, {"slot": slot, "nonce": nonce, "agent": agent, "model": model,
-                                    "provider": resolved.get("provider", ""), "read_only": ro, "token": token})
+                                    "provider": resolved.get("provider", ""), "harness": harness or "",
+                                    "base_url": base_url or "", "read_only": ro, "token": token})
     rel = _rel(folder, cwd)
     args = [f"subagent_type={json.dumps(agent)}"] if agent and agent != "main" else []
     if model:  # the resolved id, the one recorded above; a size like "mid" is no model name to the host
@@ -120,7 +127,8 @@ def check(folder: Path) -> dict:
             else _verdict(folder, meta["nonce"]))
     res = {"result": "fail" if step else "pass", "step": step}
     path = _results_path()
-    key = _key(meta.get("provider", ""), meta.get("model", ""), meta.get("agent", ""))
+    key = _key(meta.get("provider", ""), meta.get("model", ""), meta.get("agent", ""),
+               meta.get("harness", ""), meta.get("base_url", ""))
 
     def upd(data):
         data = data if isinstance(data, dict) else {}
@@ -130,8 +138,8 @@ def check(folder: Path) -> dict:
     return res
 
 
-def status(provider: str, model: str, agent: str) -> dict | None:
-    """The recorded {result, step, date} for provider, model and agent, or None."""
+def status(provider: str, model: str, agent: str, harness: str = "", base_url: str | None = "") -> dict | None:
+    """The recorded {result, step, date} for provider, model, agent, harness and effective base_url, or None."""
     data = base.read_json(_results_path(), {})
-    got = data.get(_key(provider, model, agent)) if isinstance(data, dict) else None
+    got = data.get(_key(provider, model, agent, harness, base_url)) if isinstance(data, dict) else None
     return got if isinstance(got, dict) else None

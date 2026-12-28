@@ -203,6 +203,17 @@ def test_kind_miss_names_the_configured_fixer(tmp_path, capsys):
     assert "kind-miss -> myplug:fix note=" in capsys.readouterr().out
 
 
+def test_kind_miss_shortens_any_built_in_default_agent_name(tmp_path, capsys):
+    """F5: fix.tier1 set to another built-in superlite agent prints its short name; a plugin's name is kept whole."""
+    import routing
+    _project(tmp_path, {"fix.tier1": {"agent": "superlite:fixer-opus"}})
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# p\n", encoding="utf-8")
+    assert routing.miss(["--task", "T3", "--plan", str(plan)]) == 0
+    assert "kind-miss -> fixer-opus note=" in capsys.readouterr().out
+
+
 def test_custom_implementer_pool_agent_gets_its_tier(tmp_path):
     import routing
     _agent(tmp_path / "cfg" / "plugins" / "cache" / "myplug" / "agents", "mech", "Read, Edit, Write, Bash")

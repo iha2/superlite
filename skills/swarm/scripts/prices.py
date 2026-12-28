@@ -459,6 +459,13 @@ USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N 
          "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N]")
 
 
+def _refuse_gap(model: str) -> None:
+    """`coordinator (<host> session)` is a gap in the host's usage, not a model: no price (or skip) mends it."""
+    if model.startswith("coordinator ("):
+        raise PricesError(f"{model!r} is a gap in the host's usage report, not a model, so it has no price to set or skip: "
+                          "it closes when the host reports the session total (or the coordinator transcript exists)")
+
+
 def _set_local(model: str, fields: dict) -> None:
     """`prices set MODEL local=true`: the user says this model runs on their machine, so it costs 0 (source user)."""
     if set(fields) != {"local"} or fields["local"].strip().lower() != "true":
@@ -470,6 +477,7 @@ def _set_local(model: str, fields: dict) -> None:
 def _set(args: list) -> None:
     if not args or "=" in args[0]:
         raise PricesError("set needs a model")
+    _refuse_gap(args[0])
     fields = {}
     for a in args[1:]:
         key, eq, value = a.partition("=")
@@ -510,6 +518,7 @@ def _skip_cmd(args: list) -> None:
         args = args[:i] + args[i + 2:]
     if len(args) != 1 or args[0].startswith("-"):
         raise PricesError("skip needs one model: skip MODEL [--days N]")
+    _refuse_gap(args[0])
     skip(args[0], days)
     print(f"prices: skip {args[0]} for {days} days; {_skip_text(args[0])}")
 

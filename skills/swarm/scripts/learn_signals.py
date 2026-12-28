@@ -150,7 +150,7 @@ def _run_slots(sl_dir=None) -> dict:
 
 def _overlay_roles(tiers: dict, sl_dir=None) -> dict:  # O(slots)
     """Overlay the run's configured slots (from its snapshot, not the current settings) on the file tiers, keyed
-    by the agent's short name. Only a name some configured slot uses changes; every slot using that name counts,
+    by the agent's short name. Only a name some configured slot uses (or whose resolved model differs from its file tier) changes; every slot using that name counts,
     an unconfigured one with its file model. A name that slots ask different models for maps to "" (ambiguous:
     never a mismatch, never inferred from the spelling). No snapshot: the file tiers."""
     fams: dict = {}
@@ -162,8 +162,10 @@ def _overlay_roles(tiers: dict, sl_dir=None) -> dict:  # O(slots)
         if agent in ("", "main") or not r.get("model"):
             continue
         name = _short(agent)
-        is_set = any(src.get(f) != "default" for f in ("agent", "model"))
         ran_as = _family(r.get("model_id") or r["model"])  # the resolved id, not a size like "large"
+        # Set by a slot, or resolved by the provider profile to something other than the file's tier (a Codex
+        # default implementer on gpt-6.2-sol): the snapshot's model is what ran. Under Claude Code it equals the alias.
+        is_set = any(src.get(f) != "default" for f in ("agent", "model")) or ran_as != tiers.get(name, ran_as)
         fams.setdefault(name, set()).add(ran_as if is_set else tiers.get(name, ran_as))
         configured |= {name} if is_set else set()
     out = dict(tiers)

@@ -99,7 +99,7 @@ def line(*parts) -> str:  # O(k)
 
 
 def bar(name, usd, scale, tasks, fill) -> str:
-    pct = round(100 * usd / scale) if scale else 0
+    pct = round(100 * usd / scale) if scale and is_num(usd) else 0
     count = plural(tasks, "task") if tasks is not None else ""
     return (f'<div data-bar="{esc(name)}" style="display: grid; grid-template-columns: minmax(0, 7rem) minmax(0, 1fr) 4rem 4rem; '
             'gap: 8px; align-items: center; margin: 4px 0;">'
@@ -114,7 +114,7 @@ def bars(rows) -> list[str]:  # O(m)
     """rows: (name, usd, tasks or None, fill), drawn on one shared scale."""
     if not rows:
         return [f"<div>{NA}</div>"]
-    scale = max(r[1] for r in rows)
+    scale = max([r[1] for r in rows if is_num(r[1])] or [0])
     return [bar(n, usd, scale, t, fill) for n, usd, t, fill in rows]
 
 
@@ -204,15 +204,16 @@ def cap_sub(cost, cap) -> str:
 
 
 def projected_model_rows(proj) -> list[str]:  # O(n + m log m)
-    """Projected cost per model, summed from the per-task forecast; an "other" bar for the part of the headline cost
-    no task owns, so the bars add up to the headline."""
+    """Projected cost per model, summed from the per-task forecast (a model with an unpriced task is n/a, never a bare
+    sum or $0.00); an "other" bar for the part of the headline cost no task owns, so the bars add up to the headline."""
     mix: dict[str, dict] = {}
     for t in obj(proj.get("tasks")).values():
         t = obj(t)
         m = mix.setdefault(str(t.get("model") or "unknown"), {"tasks": 0, "cost_usd": 0.0})
         m["tasks"] += 1
-        m["cost_usd"] += t.get("cost_usd") if is_num(t.get("cost_usd")) else 0.0
+        m["cost_usd"] = m["cost_usd"] + t["cost_usd"] if is_num(m["cost_usd"]) and is_num(t.get("cost_usd")) and not t.get("unpriced") else None
     rows = [(m, v["cost_usd"], v["tasks"], MODEL_FILL) for m, v in by_cost(mix)]
+    rows += [(str(m), None, v["tasks"], MODEL_FILL) for m, v in sorted(mix.items()) if v["cost_usd"] is None]
     total = proj.get("cost_usd")
     gap = total - sum(r[1] for r in rows) if is_num(total) else 0.0
     if gap >= CENT:

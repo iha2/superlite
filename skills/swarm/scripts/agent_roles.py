@@ -80,7 +80,7 @@ def _status(cwd: Path, harness: str) -> int:
     if note:
         print(note)
     for line in (_recheck_lines(prov, all_, prov["recheck_days"]) + _price_lines(prov, all_)
-                 + _probe_lines(prov, all_)):
+                 + _probe_lines(prov, all_, harness)):
         print(line)
     return 0
 
@@ -126,7 +126,7 @@ def _recheck_lines(prov: dict, all_: dict, days: int) -> list:
             f"last confirmed {entry.get('confirmed') or 'never'}"]
 
 
-def _probe_lines(prov: dict, all_: dict) -> list:
+def _probe_lines(prov: dict, all_: dict, harness: str = "claude-code") -> list:
     out = []
     for s, r in all_.items():
         default = r["sources"]["model"] == "default"
@@ -134,7 +134,7 @@ def _probe_lines(prov: dict, all_: dict) -> list:
             continue  # a model somebody chose needs a passing probe; so does a default open model
         import probe
         mid = r.get("model_id") or r["model"]
-        done = probe.status(prov["name"], mid, r["agent"])
+        done = probe.status(prov["name"], mid, r["agent"], harness, prov["base_url"])
         if not (done and done.get("result") == "pass"):
             why = " (default open model, tool calling unverified)" if default else ""
             out.append(f"PROBE NEEDED: {s} model {mid} has no passing probe{why}: superlite-cli agent_roles probe {s}")
@@ -300,7 +300,8 @@ def _probe(cwd: Path, args) -> int:
         res = probe.check(Path(args.check))
         print(f"probe {slot}: {res['result']}" + (f" ({res['step']})" if res.get("step") else ""))
         return 0 if res["result"] == "pass" else 1
-    out = probe.prepare(slot, roles.resolve(slot, cwd, _harness(args)), cwd)
+    harness = _harness(args)
+    out = probe.prepare(slot, roles.resolve(slot, cwd, harness), cwd, harness, roles.provider(cwd, harness)["base_url"])
     print(out["line"])
     if out.get("reply"):  # a read-only agent cannot write: the coordinator saves its reply for --check
         print(f"then: save the agent's reply to {out['reply']}, then: superlite-cli agent_roles probe {slot} --check {out['folder']}")

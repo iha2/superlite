@@ -145,3 +145,27 @@ def test_concurrent_checks_do_not_lose_a_result(cwd, monkeypatch):
     [t.join() for t in ts]
     data = base.read_json(probe._results_path(), {})
     assert len(data) == 4 and all(v["result"] == "pass" for v in data.values())
+
+
+def test_status_is_per_harness_and_base_url(cwd):
+    """P151: a pass on one server or harness does not count on another; old three-part entries never count."""
+    f = do_task(cwd, probe.prepare("review", R, cwd, "codex", "http://a:1/v1"))
+    assert probe.check(f)["result"] == "pass"
+    args = ("openai", "gpt-6.2-sol", "superlite:package-reviewer")
+    assert probe.status(*args, "codex", "http://a:1/v1")["result"] == "pass"
+    assert probe.status(*args, "codex", "http://a:1/v1/")["result"] == "pass"
+    assert probe.status(*args, "codex", "http://b:2/v1") is None
+    assert probe.status(*args, "claude-code", "http://a:1/v1") is None
+    assert probe.status(*args) is None
+    import json
+    path = probe._results_path()
+    path.write_text(json.dumps({"|".join(args): {"result": "pass"}}))
+    assert probe.status(*args) is None and probe.status(*args, "codex", "http://a:1/v1") is None
+
+
+def test_probe_brief_and_final_reviewer_clause_use_the_same_words(cwd):
+    reviewer = (Path(__file__).resolve().parents[2] / "agents" / "final-reviewer.md").read_text(encoding="utf-8")
+    clause = next(ln for ln in reviewer.splitlines() if ln.startswith("Probe mode:"))
+    assert probe.PROBE_WORDS in clause
+    for slot in ("final_review", "review"):
+        assert probe.PROBE_WORDS in probe.prepare(slot, R, cwd)["line"]

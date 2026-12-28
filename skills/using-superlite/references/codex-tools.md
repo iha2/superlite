@@ -69,7 +69,7 @@ When the sandbox blocks branch or push operations (detached HEAD in an externall
 
 ## Agent roles: overrides
 
-The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness codex`; use its agent, pass model and effort when you set them or replaced the agent (then both printed values: the tier's model applies to a swapped-in agent); with the default agent and no override pass neither, and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
+The default agents above stay the defaults; each slot can be overridden globally or per project. Before dispatching a role, run `superlite-cli agent_roles resolve <slot> --harness codex`; use its agent, and on every `spawn_agent` pass its resolved model and its mapped effort (xhigh and max become high) as `reasoning_effort`, for default and swapped-in agents alike (the tier's model applies to a swapped-in agent; Codex's profile always prints both), and paste its instructions file at the end of the brief; heed `warn:` lines (a warning never blocks). See `docs/agent-roles.md`.
 
 | Field | Applies on Codex? |
 |---|---|

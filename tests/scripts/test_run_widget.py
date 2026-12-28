@@ -286,3 +286,20 @@ def test_malformed_json_reads_na_instead_of_failing(tmp_path):
     assert "critical path n/a" in run_widget.build_before(sl, tmp_path / "missing.md")
     (sl / "report.json").write_text(json.dumps(rep), encoding="utf-8")
     assert "no checkpoint state recorded" in run_widget.build(sl)
+
+
+def test_p153_unpriced_task_costs_are_n_a_bars_not_zero(tmp_path):
+    proj = {"wall_min": 5.0, "cost_usd": None, "agents": 3, "critical_path": ["T1"],
+            "tasks": {"T1": {"model": "sonnet", "cost_usd": 1.5}, "T2": {"model": "gpt-x", "cost_usd": None, "unpriced": ["gpt-x"]},
+                      "T3": {"model": "sonnet", "cost_usd": None, "unpriced": ["sonnet"]}, "T4": {"model": "old", "cost_usd": None}}}
+    card = run_widget.render_before(proj)
+    shown = re.findall(r'data-bar="([^"]+)".*?text-align: right; color: var\(--text-primary\);">([^<]+)<', card)
+    assert dict(shown) == {"gpt-x": "n/a", "sonnet": "n/a", "old": "n/a"} and "$0.00" not in card
+    proj["tasks"] = {"T1": {"model": "sonnet", "cost_usd": 1.5}, "T2": {"model": "gpt-x", "cost_usd": None, "unpriced": ["gpt-x"]}}
+    assert dict(re.findall(r'data-bar="([^"]+)".*?text-align: right; color: var\(--text-primary\);">([^<]+)<',
+                           run_widget.render_before(proj))) == {"sonnet": "$1.50", "gpt-x": "n/a"}
+
+
+def test_p153_projection_carries_the_unpriced_flag(tmp_path, monkeypatch):
+    p, sl, proj, _ = linted(tmp_path, monkeypatch)
+    assert all(isinstance(t["unpriced"], list) for t in proj["tasks"].values())

@@ -52,9 +52,9 @@ def _headline_usd(usd, unpriced: list) -> str:
 
 def summary(run_dir) -> dict | None:  # O(L + rates)
     """Aggregated host usage (also written to cost-summary.json), or None when the host has not reported. The dollars are
-    host_spend.compute's (the same accounting as budget and report, host rows only): `usd` is the priced part (None when
-    nothing was priced); `unpriced_models` names the rest (rows no session total covers)."""
-    r = host_spend.compute(run_dir, estimate=False)
+    host_spend.compute's (the same accounting as budget and report, transcript estimates included for what the host did
+    not report, source host+est): `usd` is the priced part (None when nothing was priced); `unpriced_models` names the rest."""
+    r = host_spend.compute(run_dir)
     if r is None:
         return None
     tok = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
@@ -68,16 +68,18 @@ def summary(run_dir) -> dict | None:  # O(L + rates)
             agents.append({"agent": str(e.get("agent_type") or e.get("agent_id") or "agent"), "agent_id": e.get("agent_id") or "",
                            "usd": None if x["usd"] is None else round(x["usd"], 4), "tokens": atok, "source": x["src"]})
     open_ = [x for x in r["rows"] if x["live"] and x["usd"] is None and x["covered"] is None]
-    sources = {x["src"] for x in r["rows"]}
-    src = "host" if sources == {"host"} else ("host+rates" if any(x.startswith("host+rates") for x in sources) else "host")
+    src = r["source"]
     out = {"source": src, "usd": round(r["total"], 4) if r["priced"] else None, "tokens": sum(tok.values()),
            "turns": len(r["rows"]), "input": tok["input"], "output": tok["output"], "cache_read": tok["cache_read"],
            "cache_write": tok["cache_write"], "host": ",".join(sorted({str(x["e"].get("host") or "host") for x in r["rows"]})),
            "agents": agents}
-    if open_ or r["gaps"]:
-        out["unpriced"] = sorted({x["src"] for x in open_} | ({"not reported by the host"} if r["gaps"] else set()))
-        out["unpriced_models"] = sorted({x["name"] for x in open_} | set(r["gaps"]))
-        out["price_needed"] = list(dict.fromkeys([x["need"] for x in open_ if x["need"]] + host_spend.needed_lines(r["gaps"], "")))
+    if open_ or r["unpriced"]:
+        rest = [m for m in r["unpriced"] if m not in {x["name"] for x in open_}]  # gaps, transcript models with no price
+        provider = host_spend.provider_of(r["rows"][0]["e"], run_dir) if any(not host_spend.is_gap(m) for m in rest) else ""
+        out["unpriced"] = sorted({x["src"] for x in open_} | ({"not reported by the host"} if r["gaps"] else set())
+                                 | ({"no price"} if any(not host_spend.is_gap(m) for m in rest) else set()))
+        out["unpriced_models"] = sorted(r["unpriced"])
+        out["price_needed"] = list(dict.fromkeys([x["need"] for x in open_ if x["need"]] + host_spend.needed_lines(rest, provider)))
     base.write_json(Path(run_dir) / "cost-summary.json", out)
     return out
 
@@ -126,7 +128,7 @@ def _rows_from_metrics(run_dir: Path) -> list:  # O(A + B)
                 tok[k] += (s.get("tok") or {}).get(k) or 0
         model = a.get("model") or next((s["model"] for s in a.get("segments") or [] if s.get("model")), "")
         slotted = bool(metrics._run_slot(a.get("type"), sl)[0])  # the run's snapshot names this type's slot: no legacy name fallback
-        price, fam = _rate(model or metrics.type_family(a.get("type"), sl), None if slotted else a.get("type"), prices, run_dir=sl)
+        price, fam = _rate(model or metrics.type_family(a.get("type"), sl, exact=True), None if slotted else a.get("type"), prices, run_dir=sl)
         fam = fam or "unknown"
         start = (a.get("start_ms") or 0) / 1000.0
         stop = (a.get("stop_ms") or a.get("start_ms") or 0) / 1000.0
