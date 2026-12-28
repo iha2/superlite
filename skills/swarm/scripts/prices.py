@@ -94,11 +94,19 @@ def _until(deadline: float, fn, errors=OSError):
             time.sleep(0.02)
 
 
+def _windows() -> bool:
+    return os.name == "nt"
+
+
 def _write(name: str, data: dict) -> None:
     # a unique temp file per writer, then an atomic replace; a refused replace (Windows: the target is open in a
     # reader) is retried for a bounded time with a fresh temp file
-    _until(time.monotonic() + WAIT_SECONDS, lambda: base.write_json(history.home() / name, data),
-           PermissionError)
+    path = history.home() / name
+    try:  # POSIX: a refused write (read-only home) is final, never waited on; Windows: another process has it open
+        _until(time.monotonic() + WAIT_SECONDS, lambda: base.write_json(path, data),
+               PermissionError if _windows() else ())
+    except PermissionError as exc:
+        raise PricesError(f"cannot write {path}: {exc.strerror or exc}") from exc
 
 
 @contextmanager
@@ -396,17 +404,18 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
     if not isinstance(row, dict) or row.get("local") or _project(model) or not due(model, days) or skipped(model):
         return None
     live = _live_row(model, profile, base_url, cached_only) if profile else None
-    if live and cached_only:
-        if _pair(row) == _pair(live):
-            return None
-        live = None
     if live:
         old, new = _pair(row), _pair(live)
         keep = _explicit(row)
         keep_read = keep.get("cache_read") if live["cache_read"] is None else live["cache_read"]
         args = (live["input"], live["output"], live["source"], keep_read, keep.get("cache_write"))
-        remember(model, *args, cache_write_1h=keep.get("cache_write_1h"))
         changed = _changed(row, _entry(*args, cache_write_1h=keep.get("cache_write_1h")))
+        if cached_only:  # nothing is stored: every component the list gives must match, else the user is asked
+            if not changed:
+                return None
+            live = None
+    if live:
+        remember(model, *args, cache_write_1h=keep.get("cache_write_1h"))
         if not changed:
             return None
         return (f"PRICE CHANGED: model={model} old={old} new={new} source={live['source']} "

@@ -2,6 +2,7 @@
 import io
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -520,6 +521,7 @@ def test_p100_lock_wait_ends_with_a_prices_error(home, monkeypatch):
 
 def test_p100_refused_replace_is_retried_with_a_fresh_temp_file(home, monkeypatch):
     """Windows refuses os.replace onto a file a reader has open (PermissionError): the update still lands, no temp is left."""
+    monkeypatch.setattr(prices, "_windows", lambda: True)
     real, refused = prices.base.os.replace, []
 
     def replace(src, dst):
@@ -599,3 +601,46 @@ def test_recheck_with_nothing_moved_stays_silent_and_keeps_the_rates(monkeypatch
     assert prices.recheck_line(m, OR, None, 30) is None
     row = _row_of(home, m)
     assert (row["cache_write"], row["cache_write_1h"]) == (0.9, 1.5) and row["date"] != "2020-01-01"
+
+
+def test_cached_only_recheck_compares_every_component_not_just_input_output(monkeypatch, home):
+    """F5: a cache-rate change the cached list shows is a PRICE RECHECK ask, not 'unchanged'; nothing is stored."""
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 0.3, 1.2, "user", cache_read=0.1, cache_write=0.5)  # the list says cache_read 0.03
+    _fake(monkeypatch, LIST, [])
+    assert prices._live(m, OR, None)["input"] == pytest.approx(0.3)  # fills the cache
+    _patch(monkeypatch, _boom)
+    _stale(home, m)
+    before = (home / "model-prices.json").read_bytes()
+    line = prices.recheck_line(m, OR, None, 30, cached_only=True)
+    assert line.startswith(f"PRICE RECHECK: model={m} old=0.3/1.2")
+    assert (home / "model-prices.json").read_bytes() == before
+
+
+def test_refused_write_on_posix_is_final_and_a_prices_error(home, monkeypatch):
+    """F3: a read-only home is not Windows' sharing violation: no 60 s wait, a `prices:` error at once."""
+    monkeypatch.setattr(prices, "_windows", lambda: False)
+    calls = []
+
+    def refused(path, data):
+        calls.append(1)
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(prices.base, "write_json", refused)
+    started = time.monotonic()
+    with pytest.raises(prices.PricesError, match="cannot write"):
+        prices.remember("m", 1, 2, "user")
+    assert calls == [1] and time.monotonic() - started < 5
+
+
+def test_refused_write_on_windows_is_still_retried(home, monkeypatch):
+    monkeypatch.setattr(prices, "_windows", lambda: True)
+    real, calls = prices.base.write_json, []
+
+    def flaky(path, data):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError(13, "in use")
+        return real(path, data)
+    monkeypatch.setattr(prices.base, "write_json", flaky)
+    prices.remember("m", 1, 2, "user")
+    assert len(calls) == 3 and prices.price_for("m")["input"] == 1.0

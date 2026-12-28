@@ -349,7 +349,7 @@ def test_p135_host_usd_over_the_cap_is_over_though_the_model_has_no_price(tmp_pa
     assert "OVER CAP" in run(BUDGET, "--plan", p, "--dir", sl, cwd=tmp_path).out
     c = report.collect(p, sl)  # the session row covers every agent: nothing is estimated, nothing is unpriced
     assert c["cost_split"]["total_usd"] == pytest.approx(2.5) and c["cost_split"]["unpriced"] == [] and c["price_needed"] == []
-    assert c["headline"]["cost_usd_agents"]["actual"] == pytest.approx(0.0) and c["cost_split"]["coordinator_usd"] == pytest.approx(2.5)
+    assert c["headline"]["cost_usd_agents"]["actual"] is None and c["cost_split"]["coordinator_usd"] is None  # agents ran: split unknown
 
 
 def test_p135_agent_rows_cover_their_agents_and_the_rest_is_estimated(tmp_path, claude_prices):
@@ -377,3 +377,110 @@ def test_p135_mixed_estimates_only_the_agents_the_host_did_not_report(tmp_path, 
     assert budget.host_spend(tmp_path / "none") is None
     add_host_rows(sl, {"agent_id": "", "generation_id": "g9", "usd": 3.0, "model": "claude-sonnet-5-5"})  # a session total: no double count
     assert budget.host_spend(sl)["total"] == pytest.approx(7.0)
+
+
+def test_session_total_with_agents_but_no_agent_rows_has_no_split(tmp_path, claude_prices):
+    """The host gave only a session total though agents ran: agents and coordinator are n/a, the total is kept."""
+    p, sl = proxy_run(tmp_path, model="claude-sonnet-5-5", cap="100")
+    add_host_rows(sl, {"agent_id": "", "usd": 2.5})
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
+    assert j["cost_usd"] == pytest.approx(2.5) and j["agents_usd"] is None and j["coordinator_usd"] is None
+    out = run(BUDGET, "--plan", p, "--dir", sl, cwd=tmp_path).out
+    assert "agents n/a: split unknown" in out and "total $2.50" in out and "agents $0.00" not in out
+    c = report.collect(p, sl)["cost_split"]
+    assert c["total_usd"] == pytest.approx(2.5) and c["agents_usd"] is None and c["coordinator_usd"] is None
+    assert "agents n/a" in report.render(report.collect(p, sl)) and "total $2.50" in report.render(report.collect(p, sl))
+    (tmp_path / "solo").mkdir()
+    (tmp_path / "solo" / "metrics.jsonl").write_text(json.dumps({"ev": "host_usage", "host": "claude", "usd": 1.0}) + "\n", encoding="utf-8")
+    solo = budget.host_spend(tmp_path / "solo")  # no agents at all: the session is the coordinator
+    assert solo["coordinator"] == pytest.approx(1.0) and solo["agents"] == pytest.approx(0.0)
+
+
+def test_host_agent_dollars_and_rework_add_up_to_the_total(tmp_path, claude_prices):
+    """F2: the estimate of an agent holds its rework; the split shows it once, so the parts sum to the total."""
+    p, sl = proxy_run(tmp_path, model="claude-sonnet-5-5", cap="100")
+    tf = tmp_path / "f1.jsonl"
+    transcript(tf, [("Fix F-T1-1 rework", [("Bash", "")], "Status: DONE. fixed")], model="claude-sonnet-5-5")
+    with (sl / "metrics.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"ev": "launch", "t": 1_700_000_100_000, "agent_id": "f1", "type": "fixer", "model": "claude-sonnet-5-5",
+                            "desc": "Fix T1 F-T1-1 rework"}) + "\n"
+                + json.dumps({"ev": "stop", "t": 1_700_000_150_000, "agent_id": "f1", "type": "fixer", "transcript": str(tf),
+                              "last": "Status: DONE"}) + "\n")
+    add_host_rows(sl, {"agent_id": "a1", "generation_id": "g1", "usd": 7.0, "model": "claude-sonnet-5-5"})
+    c = report.collect(p, sl)["cost_split"]
+    assert c["rework_usd"] is not None
+    parts = c["agents_usd"] + c["rework_usd"] + (c["coordinator_usd"] or 0.0)
+    assert parts == pytest.approx(c["total_usd"])
+    assert c["rework_usd"] > 0
+    assert report.collect(p, sl)["headline"]["cost_usd_agents"]["actual"] == pytest.approx(c["agents_usd"] + c["rework_usd"])
+
+
+def test_repeated_running_totals_count_once(tmp_path, claude_prices):
+    """F4: every Stop appends the running total_cost_usd; the session is the largest, not the sum."""
+    p, sl = proxy_run(tmp_path, cap="100")
+    add_host_rows(sl, {"agent_id": "", "usd": 1.0}, {"agent_id": "", "usd": 2.0}, {"agent_id": "", "usd": 3.5})
+    assert budget.host_spend(sl)["total"] == pytest.approx(3.5)
+    assert report.collect(p, sl)["cost_split"]["total_usd"] == pytest.approx(3.5)
+    assert cost.summary(sl)["usd"] == pytest.approx(3.5)
+    add_host_rows(sl, {"agent_id": "", "usd": 2.0})  # a late, smaller repeat does not lower it
+    assert budget.host_spend(sl)["total"] == pytest.approx(3.5)
+    add_host_rows(sl, {"agent_id": "a1", "usd": 1.0})  # agent rows are parts of the session total, never added to it
+    assert budget.host_spend(sl)["total"] == pytest.approx(3.5) and cost.summary(sl)["usd"] == pytest.approx(3.5)
+
+
+def bare_run(tmp_path, *items, cap="100"):
+    """A plan and a run folder holding only host rows: no launch or stop, so no transcript estimates."""
+    p = mech_plan(tmp_path, 2)
+    p.write_text(p.read_text(encoding="utf-8").replace("**Goal:** x.", "**Goal:** x.\n**Budget-usd:** " + cap), encoding="utf-8")
+    sl = tmp_path / ".superlite"
+    sl.mkdir(exist_ok=True)
+    (sl / "metrics.jsonl").write_text("", encoding="utf-8")
+    add_host_rows(sl, *items)
+    return p, sl
+
+
+def test_token_only_agent_row_is_priced_from_its_tokens_beside_a_usd_row(tmp_path, claude_prices):
+    """P138: one agent reports dollars, another only tokens: the second is priced by its model, not dropped."""
+    tok = {"agent_id": "b1", "generation_id": "g2", "model": "claude-sonnet-5-5", "input": 1_000_000, "output": 100_000}
+    p, sl = bare_run(tmp_path, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4}, tok)
+    row_usd = cost._row_usd({**tok, "host": "claude-code"}, metrics.load_prices(), sl)[0]
+    assert row_usd and row_usd > 0
+    hs = budget.host_spend(sl)
+    assert hs["total"] == pytest.approx(0.4 + row_usd) and hs["unpriced"] == [] and not hs["agents_unpriced"]
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
+    assert j["cost_usd"] == pytest.approx(0.4 + row_usd) and j["state"] == "ok"
+    assert report.collect(p, sl)["cost_split"]["total_usd"] == pytest.approx(0.4 + row_usd)
+
+
+def test_unpriced_token_only_agent_row_makes_the_spend_a_floor(tmp_path, claude_prices):
+    p, sl = bare_run(tmp_path, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4},
+                     {"agent_id": "b1", "generation_id": "g2", "model": PROXY, "input": 1000, "output": 100}, cap="1")
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
+    assert j["unpriced"] == [PROXY] and j["state"] == "unenforceable" and j["cost_usd"] == pytest.approx(0.4)
+    assert any("PRICE NEEDED" in x for x in j["price_needed"])
+    c = report.collect(p, sl)
+    assert c["cost_split"]["unpriced"] == [PROXY] and c["cost_split"]["agents_usd"] is None and c["price_needed"]
+    prices.remember(PROXY, 1.0, 2.0, "user")  # one `prices set` prices it
+    assert budget.host_spend(sl)["unpriced"] == [] and budget.host_spend(sl)["total"] > 0.4
+
+
+def test_token_only_agent_row_replaces_its_transcript_estimate(tmp_path, claude_prices):
+    """P138: the agent's host tokens and its transcript are the same usage: counted once."""
+    p, sl = proxy_run(tmp_path, model="claude-sonnet-5-5", cap="100")
+    tok = {"agent_id": "b1", "generation_id": "g2", "model": "claude-sonnet-5-5", "input": 2_000_000}
+    add_host_rows(sl, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4}, tok)
+    row_usd = cost._row_usd({**tok, "host": "claude-code"}, metrics.load_prices(), sl)[0]
+    co = metrics.coordinator_record(sl)["cost_usd"]
+    assert budget.host_spend(sl)["total"] == pytest.approx(0.4 + row_usd + co)
+    add_host_rows(sl, {"agent_id": "", "generation_id": "g9", "usd": 50.0})  # a session total covers token-only rows too
+    assert budget.host_spend(sl)["total"] == pytest.approx(50.0)
+
+
+def test_cumulative_claude_totals_keep_the_latest_not_the_sum(tmp_path):
+    """P139: $1 then $2 is $2; with a conversation id too."""
+    p, sl = bare_run(tmp_path, {"agent_id": "", "usd": 1.0}, {"agent_id": "", "usd": 2.0})
+    assert budget.host_spend(sl)["total"] == pytest.approx(2.0)
+    (tmp_path / "c").mkdir()
+    p, sl = bare_run(tmp_path / "c", {"agent_id": "", "conversation_id": "s1", "usd": 1.0},
+                     {"agent_id": "", "conversation_id": "s1", "usd": 2.0})
+    assert budget.host_spend(sl)["total"] == pytest.approx(2.0)

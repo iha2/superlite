@@ -44,12 +44,25 @@ def _rows_of_event(run_dir: Path, ev: str) -> list[dict]:  # O(L)
     return out
 
 
+def _has_usd(e: dict) -> bool:
+    return isinstance(e.get("usd"), (int, float)) and not isinstance(e["usd"], bool)
+
+
 def host_rows(run_dir) -> list[dict]:  # O(L)
-    """Latest host_usage per agent+generation (coordinator rows have empty agent_id)."""
+    """Latest host_usage per agent+generation. A row with an empty agent_id is a SESSION row: it covers the whole
+    session, its agents included (budget and report: the total is the larger of the session rows and the agent rows).
+    A session row with a dollar total and no generation or conversation id is the host's running total (every Stop
+    appends one): only the largest per host is kept, never the sum of the repeats."""
     by: dict[str, dict] = {}
     for i, e in enumerate(_rows_of_event(Path(run_dir), "host_usage")):
         agent = str(e.get("agent_id") or "")
-        gen = str(e.get("generation_id") or e.get("conversation_id") or f"row-{i}")
+        gen = str(e.get("generation_id") or e.get("conversation_id") or "")
+        if not agent and not gen and _has_usd(e):
+            key = f"|running|{_host_of(e)}"
+            if key not in by or e["usd"] >= by[key]["usd"]:
+                by[key] = e
+            continue
+        gen = gen or f"row-{i}"
         by[f"{agent}|{gen}"] = e  # later line wins
     return list(by.values())
 
@@ -125,6 +138,7 @@ def summary(run_dir) -> dict | None:  # O(L + rates)
     needed: list[str] = []
     unpriced_models: set[str] = set()
     usd_total, priced = 0.0, 0
+    host_session = host_agents = 0.0  # host dollars: session rows cover their agents' rows, so the larger counts
     agents: list[dict] = []
     for e in rows:
         hosts.add(str(e.get("host") or "host"))
@@ -139,14 +153,20 @@ def summary(run_dir) -> dict | None:  # O(L + rates)
         if row_usd is None:
             unpriced_models.add(name)
         else:
-            usd_total += row_usd
             priced += 1
+            if src == "host" and e.get("agent_id"):
+                host_agents += max(0.0, row_usd)
+            elif src == "host":
+                host_session += max(0.0, row_usd)
+            else:
+                usd_total += row_usd
         if e.get("agent_id") or e.get("agent_type"):
             atok = int((e.get("input") or 0) + (e.get("output") or 0)
                        + (e.get("cache_read") or 0) + (e.get("cache_write") or 0))
             agents.append({"agent": str(e.get("agent_type") or e.get("agent_id") or "agent"),
                            "agent_id": e.get("agent_id") or "",
                            "usd": None if row_usd is None else round(row_usd, 4), "tokens": atok, "source": src})
+    usd_total += max(host_session, host_agents)
     src = "host" if sources == {"host"} else ("host+rates" if any(x.startswith("host+rates") for x in sources) else "host")
     tokens = int(tok["input"] + tok["output"] + tok["cache_read"] + tok["cache_write_5m"] + tok["cache_write_1h"])
     out = {"source": src, "usd": round(usd_total, 4) if priced else None, "tokens": tokens, "turns": len(rows),

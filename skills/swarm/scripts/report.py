@@ -208,9 +208,15 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     hs = budget.host_spend(sl, co)
     if hs:  # host-reported dollars are the actual for the usage they cover; only the rest is estimated, never twice
         unpriced = hs["unpriced"]
-        agents_usd = None if hs["agents_unpriced"] else round(hs["agents"], 6)
-        actual_agents = agents_usd
-        coord_usd = round(hs["coordinator"], 6) if hs["session"] or coord_usd is not None else None  # nothing priced: n/a
+        agents_usd = None if hs["agents_unpriced"] or hs["agents"] is None else round(hs["agents"], 6)  # None: split unknown
+        actual_agents = agents_usd  # includes the rework, as the headline says
+        if hs["coordinator"] is None:
+            coord_usd = None
+        else:
+            coord_usd = round(hs["coordinator"], 6) if hs["session"] or coord_usd is not None else None  # nothing priced: n/a
+        if agents_usd is not None and rework_usd is not None:  # the host's and the estimates' agent dollars hold the rework: split it out
+            rework_usd = min(rework_usd, agents_usd)
+            agents_usd = round(agents_usd - rework_usd, 6)
         total_usd = round(hs["total"], 6)
     mix: dict[str, dict] = {}
     for r in rows:

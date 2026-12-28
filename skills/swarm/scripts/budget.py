@@ -42,12 +42,16 @@ def host_spend(sl: Path, co=None) -> dict | None:  # O(M + B + host rows)
     """The spend when the host reported dollars (host_usage rows with a numeric `usd`), else None. Host dollars are the
     actual spend of the usage they cover and are never re-estimated: a row with an agent_id covers that agent, a row with
     none is a session total and covers the whole session (so the total is the larger of the session rows and the agent
-    rows: agent rows are parts of it). With no session row the coordinator and the agents without a host row are
-    estimated from the transcripts (priced part only; `unpriced` names the models with no price). A session row's
-    remainder over the agent rows is shown as the coordinator."""
+    rows: agent rows are parts of it; cost.host_rows keeps one running total per host, not each repeat). With no session row an
+    agent's row without dollars is priced from its tokens and model (the live price lookup) and stands in for that agent's
+    transcript estimate; one with no price is `unpriced` unless the transcript can estimate that agent. The coordinator and the agents
+    without a host row are estimated from the transcripts (priced part only; `unpriced` names the models with no price). A session row's
+    remainder over the agent rows is shown as the coordinator. When agents ran (agent records) but the host reported no
+    agent row, the split is unknown: `coordinator` and `agents` are None and only the total is kept."""
     import cost
     import metrics
-    rows = [e for e in cost.host_rows(sl) if isinstance(e.get("usd"), (int, float)) and not isinstance(e["usd"], bool)]
+    every = cost.host_rows(sl)
+    rows = [e for e in every if cost._has_usd(e)]
     if not rows:
         return None
     session = sum(max(0.0, e["usd"]) for e in rows if not e.get("agent_id"))
@@ -56,13 +60,27 @@ def host_spend(sl: Path, co=None) -> dict | None:  # O(M + B + host rows)
         if e.get("agent_id"):
             by_agent[str(e["agent_id"])] = by_agent.get(str(e["agent_id"]), 0.0) + max(0.0, e["usd"])
     reported = sum(by_agent.values())
-    if any(not e.get("agent_id") for e in rows):  # a session total covers everything: nothing is left to estimate
+    if any(not e.get("agent_id") for e in rows):  # a session total covers everything (token-only rows too): nothing is left to estimate
         total = max(session, reported)
-        return {"total": total, "coordinator": total - reported, "agents": reported, "unpriced": [], "agents_unpriced": False, "session": True}
+        split = bool(by_agent) or not metrics.agent_records(Path(sl))  # no agent row for agents that ran: nobody can say who spent it
+        return {"total": total, "coordinator": total - reported if split else None, "agents": reported if split else None,
+                "unpriced": [], "agents_unpriced": False, "session": True}
     prices = metrics.load_prices()
     est, agent_miss = 0.0, set()
-    for a in metrics.agent_records(Path(sl)):
-        if a["agent"] in by_agent:
+    recs = {str(a["agent"]): a for a in metrics.agent_records(Path(sl))}
+    for e in every:  # an agent's host row without dollars: its tokens at the model's price, once, in place of its transcript
+        aid = str(e.get("agent_id") or "")
+        if not aid or cost._has_usd(e) or not any(isinstance(e.get(k), (int, float)) and e[k] > 0
+                                                  for k in ("input", "output", "cache_read", "cache_write")):
+            continue
+        usd, _src, _need, name = cost._row_usd(e, prices, sl)
+        if usd is not None:
+            by_agent[aid] = by_agent.get(aid, 0.0) + usd
+        elif aid not in recs:  # no transcript to fall back on: the row's own model is the one with no price
+            agent_miss.add(name)
+    reported = sum(by_agent.values())
+    for a in recs.values():
+        if str(a["agent"]) in by_agent:
             continue
         for sg in a["segments"]:
             got, miss = metrics.spend(sg["tok"], prices, metrics.model_of(sg, a, sl), sl)
@@ -95,7 +113,7 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
         unpriced = sorted(set(unpriced) | set(r.get("unpriced") or []))
     hs = host_spend(sl, co)
     if hs:  # host-reported dollars are the actual for the usage they cover: estimate only the rest
-        agents_usd, co_usd, spent, unpriced = hs["agents"], hs["coordinator"], hs["total"], hs["unpriced"]
+        agents_usd, co_usd, spent, unpriced = hs["agents"], hs["coordinator"], hs["total"], hs["unpriced"]  # the split may be None
     args = pt.build_parser().parse_args(["schedule", "--plan", str(plan_path)])
     rep = pt.schedule_report(plan, args)
     graph, pred = rep["graph"], dict(rep["times"])
@@ -143,7 +161,8 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
     provider = metrics.provider_ctx(sl_dir=sl)[0] if unpriced else ""
     import prices as price_store
     target, cap = plan.header_target(), header_budget(plan)
-    out = {"coordinator_usd": round(co_usd, 3), "agents_usd": round(agents_usd, 3), "coordinator": co,
+    rnd = lambda v: None if v is None else round(v, 3)  # noqa: E731
+    out = {"coordinator_usd": rnd(co_usd), "agents_usd": rnd(agents_usd), "coordinator": co,
            "elapsed_min": round(elapsed / 60.0, 1), "cost_usd": round(spent, 3), "projected_min": round(projected, 1),
            "projected_usd": None if proj_cost is None else round(proj_cost, 3), "target_min": target, "cap_usd": cap,
            "late_path": crit[1], "done": len(done), "remaining": len(rem), "stats": f"n={stats.get('rows', 0)}",
@@ -153,7 +172,7 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
     out["state"] = ("over" if cap and spent > cap else "unenforceable" if unpriced
                     else "warn" if cap and (proj_cost or spent) >= WARN_AT * cap else "ok")
     out["hint"] = None
-    if co and co["turns"] >= 30 and co["context_median"] >= 60_000 and spent and co_usd / spent >= 0.4:
+    if co and co["turns"] >= 30 and co["context_median"] >= 60_000 and spent and co_usd is not None and co_usd / spent >= 0.4:
         out["hint"] = (f"HINT: the coordinator is {100 * co_usd / spent:.0f}% of the cost ({co['turns']} turns, median context "
                        f"{co['context_median'] // 1000}k): fewer, larger turns (batch dispatches, no polling) cut it")
     out["late"] = bool(target and projected > target + 1e-9)
@@ -166,6 +185,9 @@ def line(b: dict) -> str:
     if unp:  # an unpriced run has no real total: never print $0.00 or a percentage of the cap
         part = lambda v: f"partial: ${v:.2f} priced" if v else "n/a"
         co_t, ag_t, tot_t = part(b["coordinator_usd"]), part(b["agents_usd"]), part(b["cost_usd"])
+    elif b["coordinator_usd"] is None or b["agents_usd"] is None:  # the host gave one session total: who spent it is unknown
+        co_t = ag_t = "n/a: split unknown"
+        tot_t = f"${b['cost_usd']:.2f}"
     else:
         co_t, ag_t, tot_t = (f"${b['coordinator_usd']:.2f}", f"${b['agents_usd']:.2f}", f"${b['cost_usd']:.2f}")
     s = (f"budget: coordinator {co_t} | agents {ag_t} | total {tot_t}{cap_txt}, "
