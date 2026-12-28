@@ -14,6 +14,7 @@ def _host(url) -> str:
         return ""
 
 
+LOOPBACK = ("127.0.0.1", "localhost", "::1")  # plaintext http is fine here: nothing leaves the machine
 _PORTS = {"http": 80, "https": 443}
 
 
@@ -32,11 +33,12 @@ def _origin(url) -> tuple | None:
 
 def key_applies(profile: dict, url: str | None, explicit: bool = False) -> bool:
     """Whether the profile's api key may be sent to `url`: only over https to the complete origin (scheme, host and
-    port) of the profile's own models_url, base_url or price_list_url, or to any origin when `explicit` (see
+    port) of the profile's own models_url, base_url or price_list_url, or to any https origin (or loopback over http) when `explicit` (see
     `key_explicit`: base_url and api_key_env both came from the user's own global or env settings, never from a
     project file). Never a plaintext downgrade, another port, localhost or other hosts."""
     if explicit:
-        return True
+        o = _origin(url)
+        return o is not None and (o[0] == "https" or o[1] in LOOPBACK)
     own = {_origin(profile.get(k)) for k in ("models_url", "base_url", "price_list_url")} - {None}
     o = _origin(url)
     return o is not None and o[0] == "https" and o in own
@@ -62,5 +64,7 @@ def key_note(prov: dict) -> str:
     url = prov.get("base_url") or prof.get("models_url")
     if not _host(url) or key_applies(prof, url, bool(prof.get("api_key_explicit"))):
         return ""
+    if key_explicit(prov):
+        return f"api_key_env ignored for {_host(url)}: keys are only sent over https"
     return (f"api_key_env ignored for {_host(url)}: set base_url and api_key_env in your global settings "
             "to send a key there")

@@ -24,7 +24,7 @@ superlite-cli agent_roles set provider <name> [base_url=http://localhost:11434/v
 superlite-cli agent_roles unset provider [--global]
 ```
 
-Each field resolves env, then project, then global, then the harness default. The API key is read from the environment variable named by `api_key_env` and is never printed or stored.
+Each field resolves env, then project, then global, then the harness default. The API key is read from the environment variable named by `api_key_env` and is never printed or stored. It is only sent over https (plain http only to localhost, 127.0.0.1 or ::1), and only to the provider's own host unless `base_url` and `api_key_env` both come from your global settings or the environment.
 
 ## Connecting each harness
 

@@ -345,6 +345,18 @@ def test_global_and_env_settings_may_send_a_key_to_their_host(monkeypatch, env):
     assert _auth(monkeypatch, prov) == "Bearer s3cret"  # the env layer outranks the project file
 
 
+def test_explicit_key_is_never_sent_over_remote_plaintext_http(monkeypatch, env):
+    import roles
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    http = dict(EVIL, base_url="http://gateway.example/v1")
+    prov = _setting(env, monkeypatch, glob=http)
+    assert _auth(monkeypatch, prov) is None
+    assert roles.key_note(prov) == "api_key_env ignored for gateway.example: keys are only sent over https"
+    (env / "home" / "preferences.json").unlink()
+    prov = _setting(env, monkeypatch, glob=dict(EVIL, base_url="http://localhost:11434/v1"))
+    assert _auth(monkeypatch, prov) == "Bearer s3cret" and roles.key_note(prov) == ""
+
+
 def test_a_project_key_name_still_goes_to_the_profiles_own_host(monkeypatch, env):
     import roles
     monkeypatch.setenv("SECRET_TOKEN", "s3cret")

@@ -366,7 +366,7 @@ def recheck_lines(profile: dict, base_url: str | None, resolved: dict, days: int
     out, seen = [], set()
     for r in resolved.values():
         mid = r.get("model_id") or r.get("model")
-        if not mid or mid in NOT_IDS or mid in seen:
+        if not mid or mid in seen:
             continue
         seen.add(mid)
         try:

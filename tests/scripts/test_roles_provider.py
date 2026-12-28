@@ -199,7 +199,7 @@ def test_key_applies_needs_the_complete_https_origin():
     assert not roles.key_applies(prof, "https://openrouter.ai:8443/api/v1")  # another port
     assert not roles.key_applies(prof, "http://openrouter.ai:443/api/v1")
     assert not roles.key_applies(prof, "ftp://openrouter.ai/api/v1") and not roles.key_applies(prof, "https://[bad/")
-    assert roles.key_applies(prof, "http://openrouter.ai/api/v1", explicit=True)  # the user's own global opt-in
+    assert roles.key_applies(prof, "https://gateway.example/v1", explicit=True)  # the user's own global opt-in
     plain = {"base_url": "http://localhost:11434/v1"}
     assert not roles.key_applies(plain, "http://localhost:11434/v1")  # a plaintext profile origin gets no key either
 
@@ -219,3 +219,16 @@ def test_codex_and_pi_launch_xhigh_and_max_as_high(cwd):
 def test_p123_model_id_refuses_quotes_backslashes_and_spaces(bad):
     with pytest.raises(roles.RolesError, match=r"implement\.mechanical\.model"):
         roles._check_value("project", "implement.mechanical", "model", bad)
+
+
+def test_explicit_key_needs_https_or_loopback_http():
+    """P131: explicit trust never sends a key over plaintext http to a remote host."""
+    prof = {"base_url": "http://gateway.example/v1"}
+    assert not roles.key_applies(prof, "http://gateway.example/v1", explicit=True)
+    assert not roles.key_applies(prof, "http://gateway.example/v1/models", explicit=True)
+    for u in ("http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://[::1]:11434/v1"):
+        assert roles.key_applies(prof, u, explicit=True)
+    assert roles.key_applies(prof, "https://gateway.example/v1", explicit=True)
+    note = roles.key_note({"name": "openai-compatible", "base_url": "http://gateway.example/v1",
+                           "api_key_env": "K", "sources": {"api_key_env": "global", "base_url": "global"}})
+    assert note == "api_key_env ignored for gateway.example: keys are only sent over https"

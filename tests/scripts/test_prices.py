@@ -485,3 +485,12 @@ def test_p100_writers_use_unique_temp_files_and_serialise_updates(home, monkeypa
     for t in threads:
         t.join()
     assert set(json.loads((home / "model-prices.json").read_text())) == set(models) | {"a"}  # no lost update
+
+
+def test_stale_remembered_alias_price_yields_a_recheck(monkeypatch, home):
+    """P132: a remembered price under an alias key (sonnet) is rechecked like any other."""
+    res = {"a": {"model": "mid", "model_id": "sonnet"}}
+    prices.remember("sonnet", 3.0, 15.0, "user")
+    _stale(home, "sonnet")
+    lines = prices.recheck_lines(dict(OR, price_list_url=None), None, res, 30)
+    assert len(lines) == 1 and lines[0].startswith("PRICE RECHECK: model=sonnet old=3/15")
