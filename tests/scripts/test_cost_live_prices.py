@@ -29,7 +29,9 @@ def test_host_usd_used_as_is(tmp_path, monkeypatch):
     fake_prices(monkeypatch, {})
     run = rows(tmp_path, {"agent_id": "a", "agent_type": "x", "model": "gpt-6.2-sol", "usd": 1.5, "host": "codex"})
     s = cost.summary(run)
-    assert s["usd"] == 1.5 and s["source"] == "host" and "price_needed" not in s
+    assert s["usd"] == 1.5 and s["source"] == "host"
+    assert s["unpriced_models"] == ["coordinator (codex session)"]  # agent rows only: the coordinator share is unknown, not $0
+    assert not any(x.startswith("PRICE NEEDED") for x in s["price_needed"])  # no price fixes it
 
 
 def test_rates_from_price_for_not_file(tmp_path, monkeypatch):
@@ -55,8 +57,8 @@ def test_unpriced_row_reports_tokens(tmp_path, monkeypatch):
     s = cost.summary(run)
     assert s["agents"][0]["usd"] is None and s["agents"][0]["tokens"] == 505
     assert s["agents"][0]["source"] == "not reported by openai"
-    assert s["usd"] is None and s["unpriced_models"] == ["gpt-6.2-sol"]  # unpriced is not $0
-    assert "no price: gpt-6.2-sol" in cost.line(run).splitlines()[0]
+    assert s["usd"] is None and s["unpriced_models"] == ["coordinator (codex session)", "gpt-6.2-sol"]  # unpriced is not $0
+    assert "no price: coordinator (codex session), gpt-6.2-sol" in cost.line(run).splitlines()[0]
     assert s["price_needed"][0].startswith("PRICE NEEDED: model=gpt-6.2-sol provider=openai")
     assert "n/a (not reported by openai)" in cost.line(run)
 

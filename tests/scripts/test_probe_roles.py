@@ -118,3 +118,30 @@ def test_read_only_probe_does_not_pass_on_edit_and_run_steps(cwd):
     assert "PROBE-START" in (f / "probe.txt").read_text()  # nobody edits it
     (f / "reply.txt").write_text("The token is " + (f / "probe.txt").read_text().split("\n")[1], encoding="utf-8")
     assert probe.check(f)["result"] == "pass"
+
+
+def test_concurrent_checks_do_not_lose_a_result(cwd, monkeypatch):
+    import threading
+    import time
+    base = probe.base
+    real = base.write_json
+
+    def slow(path, data):
+        time.sleep(0.05)
+        real(path, data)
+
+    monkeypatch.setattr(base, "write_json", slow)
+    folders = []
+    for i in range(4):
+        sub = cwd / f"c{i}"
+        sub.mkdir()
+        f = do_task(sub, probe.prepare("review", R, sub))
+        meta = base.read_json(f / probe.META, {})
+        meta["agent"] = f"agent{i}"
+        base.write_json(f / probe.META, meta)
+        folders.append(f)
+    ts = [threading.Thread(target=probe.check, args=(f,)) for f in folders]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    data = base.read_json(probe._results_path(), {})
+    assert len(data) == 4 and all(v["result"] == "pass" for v in data.values())

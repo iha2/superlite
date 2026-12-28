@@ -20,6 +20,7 @@ import prices  # noqa: E402
 import report  # noqa: E402
 
 PROXY = "deepseek/foo-1"
+GAP = "coordinator (claude-code session)"  # agent rows only: the coordinator share is unknown, never $0
 BUDGET = SCRIPTS / "budget.py"
 REPORT = SCRIPTS / "report.py"
 
@@ -112,12 +113,12 @@ def host_rows(tmp_path, *items):
 def test_cost_headline_all_unpriced_and_partial(tmp_path, claude_prices):
     run_dir = host_rows(tmp_path, {"agent_id": "a", "agent_type": "x", "model": PROXY, "input": 5, "output": 5, "host": "claude-code"})
     head = cost.line(run_dir).splitlines()[0]
-    assert head == f"superlite cost (host, claude-code): n/a (no price: {PROXY})" and "$0.0000" not in head
+    assert head == f"superlite cost (host, claude-code): n/a (no price: {GAP}, {PROXY})" and "$0.0000" not in head
     run_dir = host_rows(tmp_path, {"agent_id": "a", "model": PROXY, "input": 5, "output": 5, "host": "claude-code"},
                         {"agent_id": "b", "model": "claude-sonnet-5-5", "input": 1_000_000, "host": "claude-code", "generation_id": "g2"})
     s = cost.summary(run_dir)
-    assert s["usd"] == pytest.approx(2.0) and s["unpriced_models"] == [PROXY]
-    assert cost.line(run_dir).splitlines()[0].endswith(f"partial: $2.0000 priced; unpriced: {PROXY}")
+    assert s["usd"] == pytest.approx(2.0) and s["unpriced_models"] == [GAP, PROXY]
+    assert cost.line(run_dir).splitlines()[0].endswith(f"partial: $2.0000 priced; unpriced: {GAP}, {PROXY}")
 
 
 def test_host_row_naming_no_model_is_unpriced_even_when_the_mid_size_model_has_a_price(tmp_path, claude_prices):
@@ -125,17 +126,17 @@ def test_host_row_naming_no_model_is_unpriced_even_when_the_mid_size_model_has_a
     `unknown` with a PRICE NEEDED line, so the user decides."""
     run_dir = host_rows(tmp_path, {"agent_id": "a", "input": 1_000_000, "host": "claude-code"})
     s = cost.summary(run_dir)
-    assert s["usd"] is None and s["unpriced_models"] == ["unknown"]
+    assert s["usd"] is None and s["unpriced_models"] == [GAP, "unknown"]
     assert s["agents"][0]["source"] != "host+rates (assumed mid-size sonnet)" and "assumed" not in s["agents"][0]["source"]
     assert any(x.startswith("PRICE NEEDED: model=unknown provider=anthropic") for x in s["price_needed"])
-    assert cost.line(run_dir).splitlines()[0] == "superlite cost (host, claude-code): n/a (no price: unknown)"
+    assert cost.line(run_dir).splitlines()[0] == f"superlite cost (host, claude-code): n/a (no price: {GAP}, unknown)"
 
 
 def test_host_row_naming_no_model_and_nothing_to_price_it_is_unpriced_and_reported(tmp_path):
     s = cost.summary(host_rows(tmp_path, {"agent_id": "a", "input": 1_000_000, "host": "claude-code"}))
-    assert s["usd"] is None and s["unpriced_models"] == ["unknown"]
+    assert s["usd"] is None and s["unpriced_models"] == [GAP, "unknown"]
     assert any(x.startswith("PRICE NEEDED: model=unknown provider=anthropic") for x in s["price_needed"])
-    assert cost.line(tmp_path).splitlines()[0] == "superlite cost (host, claude-code): n/a (no price: unknown)"
+    assert cost.line(tmp_path).splitlines()[0] == f"superlite cost (host, claude-code): n/a (no price: {GAP}, unknown)"
 
 
 def _snapshot(tmp_path, slots, types):
@@ -446,9 +447,9 @@ def test_token_only_agent_row_is_priced_from_its_tokens_beside_a_usd_row(tmp_pat
     row_usd = cost._row_usd({**tok, "host": "claude-code"}, metrics.load_prices(), sl)[0]
     assert row_usd and row_usd > 0
     hs = budget.host_spend(sl)
-    assert hs["total"] == pytest.approx(0.4 + row_usd) and hs["unpriced"] == [] and not hs["agents_unpriced"]
+    assert hs["total"] == pytest.approx(0.4 + row_usd) and hs["unpriced"] == [GAP] and not hs["agents_unpriced"]
     j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
-    assert j["cost_usd"] == pytest.approx(0.4 + row_usd) and j["state"] == "ok"
+    assert j["cost_usd"] == pytest.approx(0.4 + row_usd) and j["state"] == "unenforceable"  # the coordinator share is unknown
     assert report.collect(p, sl)["cost_split"]["total_usd"] == pytest.approx(0.4 + row_usd)
 
 
@@ -456,12 +457,12 @@ def test_unpriced_token_only_agent_row_makes_the_spend_a_floor(tmp_path, claude_
     p, sl = bare_run(tmp_path, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4},
                      {"agent_id": "b1", "generation_id": "g2", "model": PROXY, "input": 1000, "output": 100}, cap="1")
     j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
-    assert j["unpriced"] == [PROXY] and j["state"] == "unenforceable" and j["cost_usd"] == pytest.approx(0.4)
-    assert any("PRICE NEEDED" in x for x in j["price_needed"])
+    assert j["unpriced"] == [GAP, PROXY] and j["state"] == "unenforceable" and j["cost_usd"] == pytest.approx(0.4)
+    assert any("PRICE NEEDED" in x for x in j["price_needed"]) and any("COORDINATOR USAGE UNKNOWN" in x for x in j["price_needed"])
     c = report.collect(p, sl)
-    assert c["cost_split"]["unpriced"] == [PROXY] and c["cost_split"]["agents_usd"] is None and c["price_needed"]
+    assert c["cost_split"]["unpriced"] == [GAP, PROXY] and c["cost_split"]["agents_usd"] is None and c["price_needed"]
     prices.remember(PROXY, 1.0, 2.0, "user")  # one `prices set` prices it
-    assert budget.host_spend(sl)["unpriced"] == [] and budget.host_spend(sl)["total"] > 0.4
+    assert budget.host_spend(sl)["unpriced"] == [GAP] and budget.host_spend(sl)["total"] > 0.4
 
 
 def test_token_only_agent_row_replaces_its_transcript_estimate(tmp_path, claude_prices):

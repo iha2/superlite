@@ -200,7 +200,7 @@ def test_kind_miss_names_the_configured_fixer(tmp_path, capsys):
     plan.parent.mkdir(parents=True)
     plan.write_text("# p\n", encoding="utf-8")
     assert routing.miss(["--task", "T3", "--plan", str(plan)]) == 0
-    assert "kind-miss -> fix note=" in capsys.readouterr().out
+    assert "kind-miss -> myplug:fix note=" in capsys.readouterr().out
 
 
 def test_custom_implementer_pool_agent_gets_its_tier(tmp_path):

@@ -173,11 +173,13 @@ def confirm(provider: str, models: list | None = None, profile: dict | None = No
         import providers  # lazy
         profile = providers.load(provider)
     provider = cache_key(provider, profile, base_url)
-    data = _load()
-    old = data.get(provider) if isinstance(data.get(provider), dict) else {}
-    data[provider] = {"confirmed": _today(), "models": models if models is not None else old.get("models", []),
-                      "error": None}
-    base.write_json(_path(), data)
+    def upd(data):
+        data = data if isinstance(data, dict) else {}
+        old = data.get(provider) if isinstance(data.get(provider), dict) else {}
+        data[provider] = {"confirmed": _today(), "models": models if models is not None else old.get("models", []),
+                          "error": None}
+        return data
+    base.locked_update(_path(), upd)
 
 
 def entry_for(provider: str, profile: dict | None = None, base_url: str | None = None) -> dict:
@@ -187,19 +189,23 @@ def entry_for(provider: str, profile: dict | None = None, base_url: str | None =
 
 
 def _record_error(provider: str, reason: str) -> None:
-    data = _load()
-    old = data.get(provider) if isinstance(data.get(provider), dict) else {}
-    data[provider] = {"confirmed": old.get("confirmed"), "models": old.get("models", []), "error": reason,
-                      "tried": _today()}
-    base.write_json(_path(), data)
+    def upd(data):
+        data = data if isinstance(data, dict) else {}
+        old = data.get(provider) if isinstance(data.get(provider), dict) else {}
+        data[provider] = {"confirmed": old.get("confirmed"), "models": old.get("models", []), "error": reason,
+                          "tried": _today()}
+        return data
+    base.locked_update(_path(), upd)
 
 
 def _record_listed(provider: str, ids: list) -> None:
     """A fetched list with a model missing: keep the list (cached readers and today's resolves use it) but do not confirm."""
-    data = _load()
-    old = data.get(provider) if isinstance(data.get(provider), dict) else {}
-    data[provider] = {"confirmed": old.get("confirmed"), "models": ids, "error": None, "tried": _today()}
-    base.write_json(_path(), data)
+    def upd(data):
+        data = data if isinstance(data, dict) else {}
+        old = data.get(provider) if isinstance(data.get(provider), dict) else {}
+        data[provider] = {"confirmed": old.get("confirmed"), "models": ids, "error": None, "tried": _today()}
+        return data
+    base.locked_update(_path(), upd)
 
 
 def findings(provider: str, profile: dict, slots: dict, base_url: str | None = None, days: int = 30,

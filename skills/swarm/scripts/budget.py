@@ -39,62 +39,16 @@ def checkpointed(sl: Path) -> set:  # O(ledger)
 
 
 def host_spend(sl: Path, co=None) -> dict | None:  # O(M + B + host rows)
-    """The spend when the host reported dollars (host_usage rows with a numeric `usd`), else None. Host dollars are the
-    actual spend of the usage they cover and are never re-estimated: a row with an agent_id covers that agent, a row with
-    none is a session total and covers the whole session (so the total is the larger of the session rows and the agent
-    rows: agent rows are parts of it; cost.host_rows keeps one running total per host, not each repeat). With no session row an
-    agent's row without dollars is priced from its tokens and model (the live price lookup) and stands in for that agent's
-    transcript estimate; one with no price is `unpriced` unless the transcript can estimate that agent. The coordinator and the agents
-    without a host row are estimated from the transcripts (priced part only; `unpriced` names the models with no price). A session row's
-    remainder over the agent rows is shown as the coordinator. When agents ran (agent records) but the host reported no
-    agent row, the split is unknown: `coordinator` and `agents` are None and only the total is kept."""
-    import cost
-    import metrics
-    every = cost.host_rows(sl)
-    rows = [e for e in every if cost._has_usd(e)]
-    if not rows:
-        return None
-    session = sum(max(0.0, e["usd"]) for e in rows if not e.get("agent_id"))
-    by_agent: dict[str, float] = {}
-    for e in rows:
-        if e.get("agent_id"):
-            by_agent[str(e["agent_id"])] = by_agent.get(str(e["agent_id"]), 0.0) + max(0.0, e["usd"])
-    reported = sum(by_agent.values())
-    if any(not e.get("agent_id") for e in rows):  # a session total covers everything (token-only rows too): nothing is left to estimate
-        total = max(session, reported)
-        split = bool(by_agent) or not metrics.agent_records(Path(sl))  # no agent row for agents that ran: nobody can say who spent it
-        return {"total": total, "coordinator": total - reported if split else None, "agents": reported if split else None,
-                "unpriced": [], "agents_unpriced": False, "session": True}
-    prices = metrics.load_prices()
-    est, agent_miss = 0.0, set()
-    recs = {str(a["agent"]): a for a in metrics.agent_records(Path(sl))}
-    for e in every:  # an agent's host row without dollars: its tokens at the model's price, once, in place of its transcript
-        aid = str(e.get("agent_id") or "")
-        if not aid or cost._has_usd(e) or not any(isinstance(e.get(k), (int, float)) and e[k] > 0
-                                                  for k in ("input", "output", "cache_read", "cache_write")):
-            continue
-        usd, _src, _need, name = cost._row_usd(e, prices, sl)
-        if usd is not None:
-            by_agent[aid] = by_agent.get(aid, 0.0) + usd
-        elif aid not in recs:  # no transcript to fall back on: the row's own model is the one with no price
-            agent_miss.add(name)
-    reported = sum(by_agent.values())
-    for a in recs.values():
-        if str(a["agent"]) in by_agent:
-            continue
-        for sg in a["segments"]:
-            got, miss = metrics.spend(sg["tok"], prices, metrics.model_of(sg, a, sl), sl)
-            est += got or 0.0
-            if miss:
-                agent_miss.add(miss)
-    co = co if co is not None else metrics.coordinator_record(sl)
-    co_usd = co["cost_usd"] if co else 0.0
-    return {"total": reported + est + co_usd, "coordinator": co_usd, "agents": reported + est,
-            "unpriced": sorted(agent_miss | set((co or {}).get("unpriced") or [])), "agents_unpriced": bool(agent_miss), "session": False}
+    """The spend when the host reported usage (host_usage rows), else None: host_spend.compute, the one accounting that
+    cost.py and report.py share (its module doc has the rules: sessions, agent rows, token-only rows priced or unpriced,
+    transcript estimates only for what the host did not report)."""
+    import host_spend as hspend
+    return hspend.compute(sl, co)
 
 
 def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*(n + e))
     import history
+    import host_spend as hspend
     import metrics
     import plan_tools as pt
     sl = Path(sl_dir)
@@ -159,14 +113,13 @@ def compute(plan_path, sl_dir=state.DIR_NAME, now=None) -> dict:  # O(M + B + n*
         proj_cost = None
     from_history = history_mean is not None and bool(left) and proj_cost is not None
     provider = metrics.provider_ctx(sl_dir=sl)[0] if unpriced else ""
-    import prices as price_store
     target, cap = plan.header_target(), header_budget(plan)
     rnd = lambda v: None if v is None else round(v, 3)  # noqa: E731
     out = {"coordinator_usd": rnd(co_usd), "agents_usd": rnd(agents_usd), "coordinator": co,
            "elapsed_min": round(elapsed / 60.0, 1), "cost_usd": round(spent, 3), "projected_min": round(projected, 1),
            "projected_usd": None if proj_cost is None else round(proj_cost, 3), "target_min": target, "cap_usd": cap,
            "late_path": crit[1], "done": len(done), "remaining": len(rem), "stats": f"n={stats.get('rows', 0)}",
-           "unpriced": unpriced, "price_needed": [price_store.needed_line(m, provider) for m in unpriced],
+           "unpriced": unpriced, "price_needed": hspend.needed_lines(unpriced, provider),
            "projection_basis": "history means" if from_history else None}
     out["pct_cap"] = round(max(spent, proj_cost or 0.0) / cap, 3) if cap else None
     out["state"] = ("over" if cap and spent > cap else "unenforceable" if unpriced

@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base  # noqa: E402
+import host_spend  # noqa: E402
 import state  # noqa: E402
 
 USD_PLACES = 4
@@ -29,91 +30,16 @@ def _round_usd(v) -> float:
     return round(float(v), USD_PLACES)
 
 
-def _rows_of_event(run_dir: Path, ev: str) -> list[dict]:  # O(L)
-    p = Path(run_dir) / "metrics.jsonl"
-    if not p.is_file():
-        return []
-    out = []
-    for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            e = json.loads(ln)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and e.get("ev") == ev:
-            out.append(e)
-    return out
-
-
-def _has_usd(e: dict) -> bool:
-    return isinstance(e.get("usd"), (int, float)) and not isinstance(e["usd"], bool)
-
-
 def host_rows(run_dir) -> list[dict]:  # O(L)
-    """Latest host_usage per agent+generation. A row with an empty agent_id is a SESSION row: it covers the whole
-    session, its agents included (budget and report: the total is the larger of the session rows and the agent rows).
-    A session row with a dollar total and no generation or conversation id is the host's running total (every Stop
-    appends one): only the largest per host is kept, never the sum of the repeats."""
-    by: dict[str, dict] = {}
-    for i, e in enumerate(_rows_of_event(Path(run_dir), "host_usage")):
-        agent = str(e.get("agent_id") or "")
-        gen = str(e.get("generation_id") or e.get("conversation_id") or "")
-        if not agent and not gen and _has_usd(e):
-            key = f"|running|{_host_of(e)}"
-            if key not in by or e["usd"] >= by[key]["usd"]:
-                by[key] = e
-            continue
-        gen = gen or f"row-{i}"
-        by[f"{agent}|{gen}"] = e  # later line wins
-    return list(by.values())
+    """Latest host_usage per agent+generation (host_spend.kept_rows): a session row (empty agent_id) covers its agents."""
+    return host_spend.host_rows(run_dir)
 
 
-def _host_of(e: dict) -> str:
-    return str(e.get("host") or "").strip().lower()
-
-
-def _provider_of(e: dict, run_dir=None) -> str:
-    """The provider of a run: its snapshot's, else the settings' (agent_roles provider), else the one of the row's host."""
-    import metrics
-    return metrics.provider_ctx(_host_of(e), run_dir)[0]
-
-
-def _rate(model, agent_type, prices: dict, host: str = "claude-code", run_dir=None):
-    """(price tuple | None, model name): the model's own price (exact id through the run's provider profile, else its
-    family's card), else, with no model, the agent type's family card. The key is metrics.price_of's, as in budget and report."""
-    import metrics
-    key = str(model or metrics.family(agent_type) or "")
-    return metrics.price_of(prices, key, host, run_dir), (metrics.key_of(model) if model else key)
-
-
-def _row_usd(e: dict, prices: dict, run_dir=None) -> tuple:
-    """(usd | None, source, price-needed line | None, model name) for one host_usage row: the host's usd as is, else the
-    live rates on its tokens, else unpriced. A row naming no model and no type is unpriced and reported (as `unknown`,
-    with a PRICE NEEDED line): never another model's price, never silently $0."""
-    import metrics
-    host = _host_of(e) or "claude-code"
-    if isinstance(e.get("usd"), (int, float)):
-        return float(e["usd"]), "host", None, ""
-    tok = metrics._empty()
-    tok["input"] = int(e.get("input") or 0)
-    tok["output"] = int(e.get("output") or 0)
-    tok["cache_read"] = int(e.get("cache_read") or 0)
-    tok["cache_write_5m"] = int(e.get("cache_write") or 0)
-    price, mid = _rate(e.get("model"), e.get("agent_type"), prices, host, run_dir)
-    if price is None and not mid:  # nothing names the model: unpriced, never guessed at another model's price
-        name = "unknown"
-    else:
-        name = mid
-    if price is not None:
-        return metrics.cost_of(tok, price), "host+rates", None, name
-    provider = _provider_of(e, run_dir)
-    if mid:
-        import prices as price_store
-        need = price_store.needed_line(mid, provider)
-    else:
-        need = (f"PRICE NEEDED: model=unknown provider={provider}: a usage row names no model, so it is not priced at "
-                "another model's price; ask the user in the chat which model it ran on (or to skip), then: "
-                "superlite-cli prices set <model> input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
-    return None, f"not reported by {provider}", need, name
+_has_usd = host_spend.has_usd
+_host_of = host_spend.host_of
+_provider_of = host_spend.provider_of
+_rate = host_spend.rate
+_row_usd = host_spend.row_usd
 
 
 def _headline_usd(usd, unpriced: list) -> str:
@@ -125,58 +51,33 @@ def _headline_usd(usd, unpriced: list) -> str:
 
 
 def summary(run_dir) -> dict | None:  # O(L + rates)
-    """Aggregated host usage (also written to cost-summary.json), or None when the host has not reported. `usd` is the
-    priced part (None when no row was priced); `unpriced_models` names the rest."""
-    import metrics
-    rows = host_rows(run_dir)
-    if not rows:
+    """Aggregated host usage (also written to cost-summary.json), or None when the host has not reported. The dollars are
+    host_spend.compute's (the same accounting as budget and report, host rows only): `usd` is the priced part (None when
+    nothing was priced); `unpriced_models` names the rest (rows no session total covers)."""
+    r = host_spend.compute(run_dir, estimate=False)
+    if r is None:
         return None
-    prices = metrics.load_prices()
-    tok = metrics._empty()
-    hosts: set[str] = set()
-    sources: set[str] = set()
-    needed: list[str] = []
-    unpriced_models: set[str] = set()
-    usd_total, priced = 0.0, 0
-    host_session = host_agents = 0.0  # host dollars: session rows cover their agents' rows, so the larger counts
+    tok = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     agents: list[dict] = []
-    for e in rows:
-        hosts.add(str(e.get("host") or "host"))
-        tok["input"] += int(e.get("input") or 0)
-        tok["output"] += int(e.get("output") or 0)
-        tok["cache_read"] += int(e.get("cache_read") or 0)
-        tok["cache_write_5m"] += int(e.get("cache_write") or 0)
-        row_usd, src, need, name = _row_usd(e, prices, run_dir)
-        sources.add(src)
-        if need and need not in needed:
-            needed.append(need)
-        if row_usd is None:
-            unpriced_models.add(name)
-        else:
-            priced += 1
-            if src == "host" and e.get("agent_id"):
-                host_agents += max(0.0, row_usd)
-            elif src == "host":
-                host_session += max(0.0, row_usd)
-            else:
-                usd_total += row_usd
+    for x in r["rows"]:
+        e = x["e"]
+        for k in tok:
+            tok[k] += int(e.get(k) or 0)
         if e.get("agent_id") or e.get("agent_type"):
-            atok = int((e.get("input") or 0) + (e.get("output") or 0)
-                       + (e.get("cache_read") or 0) + (e.get("cache_write") or 0))
-            agents.append({"agent": str(e.get("agent_type") or e.get("agent_id") or "agent"),
-                           "agent_id": e.get("agent_id") or "",
-                           "usd": None if row_usd is None else round(row_usd, 4), "tokens": atok, "source": src})
-    usd_total += max(host_session, host_agents)
+            atok = int((e.get("input") or 0) + (e.get("output") or 0) + (e.get("cache_read") or 0) + (e.get("cache_write") or 0))
+            agents.append({"agent": str(e.get("agent_type") or e.get("agent_id") or "agent"), "agent_id": e.get("agent_id") or "",
+                           "usd": None if x["usd"] is None else round(x["usd"], 4), "tokens": atok, "source": x["src"]})
+    open_ = [x for x in r["rows"] if x["live"] and x["usd"] is None and x["covered"] is None]
+    sources = {x["src"] for x in r["rows"]}
     src = "host" if sources == {"host"} else ("host+rates" if any(x.startswith("host+rates") for x in sources) else "host")
-    tokens = int(tok["input"] + tok["output"] + tok["cache_read"] + tok["cache_write_5m"] + tok["cache_write_1h"])
-    out = {"source": src, "usd": round(usd_total, 4) if priced else None, "tokens": tokens, "turns": len(rows),
-           "input": tok["input"], "output": tok["output"], "cache_read": tok["cache_read"],
-           "cache_write": tok["cache_write_5m"], "host": ",".join(sorted(hosts)), "agents": agents}
-    unpriced = sorted(s for s in sources if s.startswith("not reported"))
-    if unpriced:
-        out["unpriced"] = unpriced
-        out["unpriced_models"] = sorted(unpriced_models)
-        out["price_needed"] = needed
+    out = {"source": src, "usd": round(r["total"], 4) if r["priced"] else None, "tokens": sum(tok.values()),
+           "turns": len(r["rows"]), "input": tok["input"], "output": tok["output"], "cache_read": tok["cache_read"],
+           "cache_write": tok["cache_write"], "host": ",".join(sorted({str(x["e"].get("host") or "host") for x in r["rows"]})),
+           "agents": agents}
+    if open_ or r["gaps"]:
+        out["unpriced"] = sorted({x["src"] for x in open_} | ({"not reported by the host"} if r["gaps"] else set()))
+        out["unpriced_models"] = sorted({x["name"] for x in open_} | set(r["gaps"]))
+        out["price_needed"] = list(dict.fromkeys([x["need"] for x in open_ if x["need"]] + host_spend.needed_lines(r["gaps"], "")))
     base.write_json(Path(run_dir) / "cost-summary.json", out)
     return out
 

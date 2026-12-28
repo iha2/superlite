@@ -28,8 +28,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import base  # noqa: E402
-import budget  # noqa: E402
 import cost  # noqa: E402
+import host_spend  # noqa: E402
 import metrics  # noqa: E402
 import plan_tools as pt  # noqa: E402
 import planfile  # noqa: E402
@@ -145,10 +145,9 @@ def feature_lines(f, indent="") -> list[str]:
 
 def price_needed(models, sl_dir=None) -> list[str]:  # O(models)
     """One PRICE NEEDED line per unpriced model (`unknown` names no model and has none)."""
-    import prices as price_store
     names = [m for m in models if m != "unknown"]
     provider = metrics.provider_ctx(sl_dir=sl_dir)[0] if names else ""
-    return [price_store.needed_line(m, provider) for m in names]
+    return host_spend.needed_lines(names, provider)
 
 
 def recheck_lines(harness: str = "claude-code") -> list[str]:  # O(slots)
@@ -205,7 +204,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     coord_usd = None if not co or (co["unpriced"] and not co["cost_usd"]) else co["cost_usd"]  # nothing priced: n/a, not $0
     actual_agents = None if agent_miss else round((agents_usd or 0.0) + rework_part, 6)
     total_usd = None if agents_usd is None else round(agents_usd + rework_part + (coord_usd or 0.0), 6)
-    hs = budget.host_spend(sl, co)
+    hs = host_spend.compute(sl, co)
     if hs:  # host-reported dollars are the actual for the usage they cover; only the rest is estimated, never twice
         unpriced = hs["unpriced"]
         agents_usd = None if hs["agents_unpriced"] or hs["agents"] is None else round(hs["agents"], 6)  # None: split unknown
@@ -213,11 +212,11 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
         if hs["coordinator"] is None:
             coord_usd = None
         else:
-            coord_usd = round(hs["coordinator"], 6) if hs["session"] or coord_usd is not None else None  # nothing priced: n/a
+            coord_usd = round(hs["coordinator"], 6) if hs["coordinator_priced"] else None  # nothing priced: n/a
         if agents_usd is not None and rework_usd is not None:  # the host's and the estimates' agent dollars hold the rework: split it out
             rework_usd = min(rework_usd, agents_usd)
             agents_usd = round(agents_usd - rework_usd, 6)
-        total_usd = round(hs["total"], 6)
+        total_usd = None if hs["unpriced"] and not hs["priced"] else round(hs["total"], 6)  # nothing priced: n/a, not $0
     mix: dict[str, dict] = {}
     for r in rows:
         m = mix.setdefault(r["model"] or "unknown", {"tasks": 0, "cost_usd": 0.0, "unpriced": []})

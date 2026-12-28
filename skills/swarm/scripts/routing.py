@@ -214,7 +214,9 @@ def miss(argv) -> int:
     import roles
     try:  # the configured fix.tier1 agent, checked like every resolve: an invalid one is reported, never replaced
         # under the plan's harness ($SUPERLITE_HOST wins), as dispatch and wave0 resolve it
-        fixer = roles.resolve("fix.tier1", Path.cwd(), dispatch.plan_harness(a.plan))["agent"].rsplit(":", 1)[-1]
+        fixer = roles.resolve("fix.tier1", Path.cwd(), dispatch.plan_harness(a.plan))["agent"]
+        if fixer == "superlite:fixer-sonnet":  # only the unchanged built-in default is shortened
+            fixer = "fixer-sonnet"
     except roles.RolesError as e:
         print(e, file=sys.stderr)
         return 2

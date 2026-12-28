@@ -120,11 +120,13 @@ def check(folder: Path) -> dict:
             else _verdict(folder, meta["nonce"]))
     res = {"result": "fail" if step else "pass", "step": step}
     path = _results_path()
-    data = base.read_json(path, {})
-    data = data if isinstance(data, dict) else {}
-    data[_key(meta.get("provider", ""), meta.get("model", ""), meta.get("agent", ""))] = {
-        **res, "date": time.strftime("%Y-%m-%d")}
-    base.write_json(path, data)
+    key = _key(meta.get("provider", ""), meta.get("model", ""), meta.get("agent", ""))
+
+    def upd(data):
+        data = data if isinstance(data, dict) else {}
+        data[key] = {**res, "date": time.strftime("%Y-%m-%d")}
+        return data
+    base.locked_update(path, upd)
     return res
 
 

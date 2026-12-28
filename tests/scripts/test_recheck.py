@@ -445,3 +445,21 @@ def test_cache_is_keyed_by_the_model_list_url(monkeypatch, env):
     (env / "home" / "model-checks.json").write_text(json.dumps({"openai": {"confirmed": recheck._today(), "models": []}}))
     calls = serve(monkeypatch, {"data": [{"id": "gpt-6.2-sol"}]})
     assert recheck.findings("openai", OPENAI, SLOTS) == [] and len(calls) == 1  # old entry: treated as never checked
+
+
+def test_concurrent_records_do_not_lose_an_update(monkeypatch):
+    import threading
+    import time
+    real = recheck.base.write_json
+
+    def slow(path, data):
+        time.sleep(0.05)
+        real(path, data)
+
+    monkeypatch.setattr(recheck.base, "write_json", slow)
+    fns = [lambda: recheck._record_error("a", "x"), lambda: recheck._record_listed("b", ["m"]),
+           lambda: recheck.confirm("c", ["m"], profile={})]
+    ts = [threading.Thread(target=f) for f in fns]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert {"a", "b"} <= set(recheck._load()) and len(recheck._load()) == 3
