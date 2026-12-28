@@ -33,6 +33,7 @@ TIMEOUT = 5
 NOT_IDS = frozenset({"small", "mid", "large", "haiku", "sonnet", "opus"})  # sizes and aliases: never listed or priced
 CACHE_SECONDS = 86400
 RECHECK_DAYS = 30
+WAIT_SECONDS = 60.0  # the longest a writer waits for a store lock or for a refused replace before it gives up
 SET_KEYS = ("input", "output", "source", "cache_read", "cache_write", "cache_write_1h", "local")
 
 
@@ -73,7 +74,7 @@ def _read(name: str) -> dict:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(base._win_retry(lambda: path.read_text(encoding="utf-8")))
     except (OSError, json.JSONDecodeError) as exc:
         raise PricesError(f"{path} is not valid JSON") from exc
     if not isinstance(data, dict):
@@ -81,8 +82,23 @@ def _read(name: str) -> dict:
     return data
 
 
+def _until(deadline: float, fn, errors=OSError):
+    """fn(), retried while it raises `errors` until the deadline. On Windows a lock wait gives up after ~10 s
+    (OSError) and a replace onto a file another process has open is refused (PermissionError): neither is final."""
+    while True:
+        try:
+            return fn()
+        except errors:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def _write(name: str, data: dict) -> None:
-    base.write_json(history.home() / name, data)  # a unique temp file per writer, then an atomic replace
+    # a unique temp file per writer, then an atomic replace; a refused replace (Windows: the target is open in a
+    # reader) is retried for a bounded time with a fresh temp file
+    _until(time.monotonic() + WAIT_SECONDS, lambda: base.write_json(history.home() / name, data),
+           PermissionError)
 
 
 @contextmanager
@@ -92,7 +108,10 @@ def _locked(name: str):
     path = history.home() / (name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as fh:
-        base._lock(fh)
+        try:
+            _until(time.monotonic() + WAIT_SECONDS, lambda: base._lock(fh))  # msvcrt gives up after ~10 s: keep waiting
+        except OSError as exc:
+            raise PricesError(f"{path} stayed locked for {WAIT_SECONDS:g} s") from exc
         try:
             yield
         finally:
@@ -187,6 +206,12 @@ _FAILED: set = set()  # urls whose live list failed in this process
 
 
 def _live(model: str, profile: dict, base_url, cached_only: bool = False):
+    got = _live_row(model, profile, base_url, cached_only)
+    return _entry(got["input"], got["output"], got["source"], got["cache_read"]) if got else None
+
+
+def _live_row(model: str, profile: dict, base_url, cached_only: bool = False):
+    """The list's own row for model, {input, output, cache_read (None when not listed), source}, or None."""
     rel = profile.get("price_list_url")
     if not rel:
         return None
@@ -230,7 +255,7 @@ def _live(model: str, profile: dict, base_url, cached_only: bool = False):
     row = table.get(model)
     if not isinstance(row, dict):
         return None
-    return _entry(row["input"], row["output"], url, row.get("cache_read"))
+    return {"input": row["input"], "output": row["output"], "cache_read": row.get("cache_read"), "source": url}
 
 
 def _project(model: str):
@@ -318,6 +343,44 @@ def _pair(row: dict) -> str:
     return f"{row['input']:g}/{row['output']:g}"
 
 
+COMPONENTS = ("input", "output", "cache_read", "cache_write", "cache_write_1h")
+
+
+def _explicit(row: dict) -> dict:
+    """The cache rates of a remembered row that somebody gave (not derived from input), by name. A row without
+    `estimated` has all of them given; an estimated one has those that differ from the derived value."""
+    got = {}
+    try:
+        derived = {"cache_read": round(float(row["input"]) * 0.1, 6), "cache_write": round(float(row["input"]) * 1.25, 6)}
+    except (KeyError, TypeError, ValueError):
+        derived = {}
+    for name in ("cache_read", "cache_write"):
+        value = row.get(name)
+        if isinstance(value, (int, float)) and (not row.get("estimated") or value != derived.get(name)):
+            got[name] = value
+    if isinstance(row.get("cache_write_1h"), (int, float)):
+        got["cache_write_1h"] = row["cache_write_1h"]
+    return got
+
+
+def _changed(old: dict, new: dict) -> list:
+    """The price components that moved between two remembered rows. A cache rate derived on both sides follows
+    input and is not a change of its own."""
+    was, now = _explicit(old), _explicit(new)
+    out = []
+    for name in COMPONENTS:
+        a, b = old.get(name), new.get(name)
+        if name not in ("input", "output") and name not in was and name not in now:
+            continue
+        if a is None or b is None:
+            differs = a is not b
+        else:
+            differs = round(float(a), 6) != round(float(b), 6)
+        if differs:
+            out.append(name)
+    return out
+
+
 def recheck_line(model: str, profile: dict | None = None, base_url: str | None = None,
                  days: int = RECHECK_DAYS, cached_only: bool = False) -> str | None:
     """A remembered price older than `days` is checked on its next use. Where the provider has a live list the
@@ -332,17 +395,22 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
         return None
     if not isinstance(row, dict) or row.get("local") or _project(model) or not due(model, days) or skipped(model):
         return None
-    live = _live(model, profile, base_url, cached_only) if profile else None
+    live = _live_row(model, profile, base_url, cached_only) if profile else None
     if live and cached_only:
         if _pair(row) == _pair(live):
             return None
         live = None
     if live:
         old, new = _pair(row), _pair(live)
-        remember(model, live["input"], live["output"], live["source"], live["cache_read"])
-        if old == new:
+        keep = _explicit(row)
+        keep_read = keep.get("cache_read") if live["cache_read"] is None else live["cache_read"]
+        args = (live["input"], live["output"], live["source"], keep_read, keep.get("cache_write"))
+        remember(model, *args, cache_write_1h=keep.get("cache_write_1h"))
+        changed = _changed(row, _entry(*args, cache_write_1h=keep.get("cache_write_1h")))
+        if not changed:
             return None
-        return f"PRICE CHANGED: model={model} old={old} new={new} source={live['source']}"
+        return (f"PRICE CHANGED: model={model} old={old} new={new} source={live['source']} "
+                f"changed={','.join(changed)}")
     try:
         old = _pair(row)
     except (KeyError, TypeError, ValueError):

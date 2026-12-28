@@ -28,6 +28,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import base  # noqa: E402
+import budget  # noqa: E402
 import cost  # noqa: E402
 import metrics  # noqa: E402
 import plan_tools as pt  # noqa: E402
@@ -202,6 +203,15 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     rework_usd = None if rework_miss else sum(r["rework_cost"] for r in rows)
     rework_part = sum(r["rework_cost"] or 0 for r in rows)  # the priced part, for a partial total only
     coord_usd = None if not co or (co["unpriced"] and not co["cost_usd"]) else co["cost_usd"]  # nothing priced: n/a, not $0
+    actual_agents = None if agent_miss else round((agents_usd or 0.0) + rework_part, 6)
+    total_usd = None if agents_usd is None else round(agents_usd + rework_part + (coord_usd or 0.0), 6)
+    hs = budget.host_spend(sl, co)
+    if hs:  # host-reported dollars are the actual for the usage they cover; only the rest is estimated, never twice
+        unpriced = hs["unpriced"]
+        agents_usd = None if hs["agents_unpriced"] else round(hs["agents"], 6)
+        actual_agents = agents_usd
+        coord_usd = round(hs["coordinator"], 6) if hs["session"] or coord_usd is not None else None  # nothing priced: n/a
+        total_usd = round(hs["total"], 6)
     mix: dict[str, dict] = {}
     for r in rows:
         m = mix.setdefault(r["model"] or "unknown", {"tasks": 0, "cost_usd": 0.0, "unpriced": []})
@@ -222,7 +232,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     headline = {
         "wall_min": {"projected": (proj or {}).get("wall_min"), "actual": wall},
         "cost_usd_agents": {"projected": (proj or {}).get("cost_usd"),
-                            "actual": None if agent_miss else round(agents_usd + rework_part, 6)},  # a partial sum is no actual
+                            "actual": actual_agents},  # a partial sum is no actual
         "task_min": {"projected": (proj or {}).get("sum_task_min"), "actual": round(sum(mins(r) for r in rows), 3)},
         "agents": {"projected": (proj or {}).get("agents"), "actual": len(metrics.agent_records(sl))},
     }
@@ -232,7 +242,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
         "feature": feature_parts(sl, headline),
         "cost_split": {"agents_usd": None if agents_usd is None else round(agents_usd, 6), "rework_usd": None if rework_usd is None else round(rework_usd, 6),
                        "coordinator_usd": coord_usd, "unpriced": unpriced,
-                       "total_usd": None if agents_usd is None else round(agents_usd + rework_part + (coord_usd or 0.0), 6)},
+                       "total_usd": total_usd},
         "price_needed": price_needed(unpriced, sl_dir),
         "recheck": recheck_lines(plan_harness(plan_path)),
         "concurrency": {"peak": peak_concurrency(rows), "projected_peak": (proj or {}).get("peak_width")},

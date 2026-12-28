@@ -339,7 +339,7 @@ def test_stale_price_with_live_list_reports_the_change(monkeypatch, home):
     _fake(monkeypatch, LIST, [])
     line = prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30)
     assert line == ("PRICE CHANGED: model=deepseek/deepseek-v4.1-flash old=1/2 new=0.3/1.2 "
-                    "source=https://openrouter.ai/api/v1/models")
+                    "source=https://openrouter.ai/api/v1/models changed=input,output")
     assert prices.price_for("deepseek/deepseek-v4.1-flash")["input"] == pytest.approx(0.3)
     assert prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30) is None  # fresh again
 
@@ -472,19 +472,73 @@ def test_p102_skipped_model_gets_a_report_only_line_and_stays_unpriced():
 
 def test_p100_writers_use_unique_temp_files_and_serialise_updates(home, monkeypatch):
     import threading
+    import time
     seen = []
     real = prices.base.write_json
     monkeypatch.setattr(prices.base, "write_json", lambda path, data: (seen.append(Path(path)), real(path, data)))
     prices.remember("a", 1, 2, "user")
     assert seen == [home / "model-prices.json"] and not list(home.glob("*.tmp"))  # base.write_json: unique temp names
     assert (home / "model-prices.json.lock").exists()
-    models = [f"m{i}" for i in range(12)]
-    threads = [threading.Thread(target=prices.remember, args=(m, 1, 2, "user")) for m in models]
+    models = [f"m{i}" for i in range(8)]
+    errors = []
+
+    def writer(model):
+        try:  # a pause between the read and the write: without the lock every writer but one loses its update
+            prices._update("model-prices.json", lambda data: (time.sleep(0.02), data.__setitem__(model, {"input": 1}))[1])
+        except Exception as exc:  # noqa: BLE001 - reported below, a thread's own failure would be silent
+            errors.append(exc)
+    threads = [threading.Thread(target=writer, args=(m,)) for m in models]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    assert errors == []
     assert set(json.loads((home / "model-prices.json").read_text())) == set(models) | {"a"}  # no lost update
+
+
+def test_p100_lock_wait_is_retried_when_the_os_gives_up_early(home, monkeypatch):
+    """Windows msvcrt.locking raises OSError after ~10 s of waiting: the writer keeps waiting, it does not drop its update."""
+    real, fails = prices.base._lock, []
+
+    def flaky(fh):
+        if len(fails) < 3:
+            fails.append(1)
+            raise OSError(36, "Resource deadlock avoided")
+        real(fh)
+    monkeypatch.setattr(prices.base, "_lock", flaky)
+    prices.remember("m", 1, 2, "user")
+    assert len(fails) == 3 and prices.price_for("m")["input"] == 1.0
+
+
+def test_p100_lock_wait_ends_with_a_prices_error(home, monkeypatch):
+    monkeypatch.setattr(prices, "WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(prices.base, "_lock", lambda fh: (_ for _ in ()).throw(OSError(36, "locked")))
+    with pytest.raises(prices.PricesError, match="stayed locked"):
+        prices.remember("m", 1, 2, "user")
+    assert not (home / "model-prices.json").exists()
+
+
+def test_p100_refused_replace_is_retried_with_a_fresh_temp_file(home, monkeypatch):
+    """Windows refuses os.replace onto a file a reader has open (PermissionError): the update still lands, no temp is left."""
+    real, refused = prices.base.os.replace, []
+
+    def replace(src, dst):
+        if len(refused) < 2:
+            refused.append(src)
+            raise PermissionError(13, "in use")
+        return real(src, dst)
+    monkeypatch.setattr(prices.base.os, "replace", replace)
+    prices.remember("m", 1, 2, "user")
+    assert len(refused) == 2 and prices.price_for("m")["input"] == 1.0
+    assert not list(home.glob("*.tmp"))
+
+
+def test_p100_store_read_goes_through_the_sharing_violation_retry(home, monkeypatch):
+    prices.remember("m", 1, 2, "user")
+    calls = []
+    real = prices.base._win_retry
+    monkeypatch.setattr(prices.base, "_win_retry", lambda fn: (calls.append(1), real(fn))[1])  # Windows: retries PermissionError
+    assert prices._read("model-prices.json")["m"]["input"] == 1.0 and calls == [1]
 
 
 def test_stale_remembered_alias_price_yields_a_recheck(monkeypatch, home):
@@ -494,3 +548,54 @@ def test_stale_remembered_alias_price_yields_a_recheck(monkeypatch, home):
     _stale(home, "sonnet")
     lines = prices.recheck_lines(dict(OR, price_list_url=None), None, res, 30)
     assert len(lines) == 1 and lines[0].startswith("PRICE RECHECK: model=sonnet old=3/15")
+
+
+def _row_of(home, model):
+    return json.loads((home / "model-prices.json").read_text())[model]
+
+
+def test_recheck_keeps_explicit_cache_rates_the_list_does_not_give(monkeypatch, home):
+    """P136: a list without cache_write / cache_write_1h must not wipe the ones the user set."""
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 1.0, 2.0, "user", cache_read=0.5, cache_write=3.0, cache_write_1h=4.0)
+    _stale(home, m)
+    body = {"data": [{"id": m, "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}}]}  # no cache price at all
+    _fake(monkeypatch, body, [])
+    line = prices.recheck_line(m, OR, None, 30)
+    assert line.endswith("changed=input,output")
+    row = _row_of(home, m)
+    assert (row["input"], row["output"], row["cache_read"], row["cache_write"], row["cache_write_1h"]) == (0.3, 1.2, 0.5, 3.0, 4.0)
+    assert "estimated" not in row
+
+
+def test_recheck_derived_cache_rates_follow_the_new_input(monkeypatch, home):
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 1.0, 2.0, "user")
+    _stale(home, m)
+    body = {"data": [{"id": m, "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}}]}
+    _fake(monkeypatch, body, [])
+    assert prices.recheck_line(m, OR, None, 30).endswith("changed=input,output")  # derived rates are no change of their own
+    row = _row_of(home, m)
+    assert (row["cache_read"], row["cache_write"], row["estimated"]) == (0.03, 0.375, True)
+
+
+def test_recheck_reports_a_cache_read_only_change(monkeypatch, home):
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 0.3, 1.2, "user", cache_read=0.1, cache_write=0.5)
+    _stale(home, m)
+    _fake(monkeypatch, LIST, [])  # same input and output, cache_read 0.03
+    line = prices.recheck_line(m, OR, None, 30)
+    assert line == f"PRICE CHANGED: model={m} old=0.3/1.2 new=0.3/1.2 source=https://openrouter.ai/api/v1/models changed=cache_read"
+    row = _row_of(home, m)
+    assert (row["cache_read"], row["cache_write"]) == (0.03, 0.5)
+    assert prices.recheck_line(m, OR, None, 30) is None
+
+
+def test_recheck_with_nothing_moved_stays_silent_and_keeps_the_rates(monkeypatch, home):
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 0.3, 1.2, "user", cache_read=0.03, cache_write=0.9, cache_write_1h=1.5)
+    _stale(home, m)
+    _fake(monkeypatch, LIST, [])
+    assert prices.recheck_line(m, OR, None, 30) is None
+    row = _row_of(home, m)
+    assert (row["cache_write"], row["cache_write_1h"]) == (0.9, 1.5) and row["date"] != "2020-01-01"

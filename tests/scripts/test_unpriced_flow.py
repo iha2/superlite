@@ -12,6 +12,7 @@ from test_plan_tools import SCRIPTS, run
 from test_routing import mech_plan
 
 sys.path.insert(0, str(SCRIPTS))
+import budget  # noqa: E402
 import cost  # noqa: E402
 import history  # noqa: E402
 import metrics  # noqa: E402
@@ -333,3 +334,46 @@ def test_p122_priced_message_survives_an_unpriced_sibling_of_the_same_family(tmp
     assert rec["cost_usd"] > 0
     j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
     assert j["state"] == "over"
+
+
+def add_host_rows(sl, *items):
+    with (sl / "metrics.jsonl").open("a", encoding="utf-8") as f:
+        f.write("\n".join(json.dumps({"ev": "host_usage", "host": "claude-code", "model": PROXY, **i}) for i in items) + "\n")
+
+
+def test_p135_host_usd_over_the_cap_is_over_though_the_model_has_no_price(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path, cap="1")
+    add_host_rows(sl, {"agent_id": "", "generation_id": "g1", "usd": 2.5})  # a session total
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
+    assert j["state"] == "over" and j["cost_usd"] == pytest.approx(2.5) and j["unpriced"] == []
+    assert "OVER CAP" in run(BUDGET, "--plan", p, "--dir", sl, cwd=tmp_path).out
+    c = report.collect(p, sl)  # the session row covers every agent: nothing is estimated, nothing is unpriced
+    assert c["cost_split"]["total_usd"] == pytest.approx(2.5) and c["cost_split"]["unpriced"] == [] and c["price_needed"] == []
+    assert c["headline"]["cost_usd_agents"]["actual"] == pytest.approx(0.0) and c["cost_split"]["coordinator_usd"] == pytest.approx(2.5)
+
+
+def test_p135_agent_rows_cover_their_agents_and_the_rest_is_estimated(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path, cap="1")
+    add_host_rows(sl, {"agent_id": "a1", "generation_id": "g1", "usd": 0.4}, {"agent_id": "b1", "generation_id": "g2", "usd": 0.3})
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)  # only the coordinator is left, unpriced
+    assert j["agents_usd"] == pytest.approx(0.7) and j["unpriced"] == [PROXY] and j["state"] == "unenforceable"
+    add_host_rows(sl, {"agent_id": "b1", "generation_id": "g3", "usd": 0.9})  # an unpriced coordinator's floor still counts
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
+    assert j["cost_usd"] == pytest.approx(1.6) and j["state"] == "over"
+    c = report.collect(p, sl)
+    assert c["cost_split"]["unpriced"] == [PROXY] and c["cost_split"]["agents_usd"] == pytest.approx(1.6)
+    assert c["headline"]["cost_usd_agents"]["actual"] == pytest.approx(1.6) and c["cost_split"]["coordinator_usd"] is None
+    assert c["cost_split"]["total_usd"] == pytest.approx(1.6)
+
+
+def test_p135_mixed_estimates_only_the_agents_the_host_did_not_report(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path, model="claude-sonnet-5-5", cap="100")
+    est = metrics.task_records(sl)[1]["cost_usd"]  # b1's transcript estimate
+    add_host_rows(sl, {"agent_id": "a1", "generation_id": "g1", "usd": 7.0, "model": "claude-sonnet-5-5"})
+    hs = budget.host_spend(sl)
+    co = metrics.coordinator_record(sl)["cost_usd"]
+    assert hs["agents"] == pytest.approx(7.0 + est) and hs["total"] == pytest.approx(7.0 + est + co) and not hs["session"]
+    assert report.collect(p, sl)["cost_split"]["total_usd"] == pytest.approx(7.0 + est + co)
+    assert budget.host_spend(tmp_path / "none") is None
+    add_host_rows(sl, {"agent_id": "", "generation_id": "g9", "usd": 3.0, "model": "claude-sonnet-5-5"})  # a session total: no double count
+    assert budget.host_spend(sl)["total"] == pytest.approx(7.0)
