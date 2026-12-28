@@ -244,3 +244,27 @@ def test_p97_reconcile_with_unpriced_and_a_stream_total_does_not_crash(tmp_path)
     finally:
         metrics.agents_spend = monkey
     assert r["diff_usd"] is None and r["diff_pct"] is None
+
+
+def test_unpriced_rework_is_n_a_not_zero_dollars(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path)
+    c = report.collect(p, sl)
+    c["cost_split"].update(rework_usd=None, unpriced=[PROXY])
+    text = report.render(c)
+    assert f"rework n/a (no price: {PROXY})" in text and "rework $0.00" not in text
+
+
+def test_collect_unpriced_fixer_rework_is_n_a_end_to_end(tmp_path, claude_prices):
+    p, sl = proxy_run(tmp_path, model="claude-sonnet-5-5")
+    tf = tmp_path / "f1.jsonl"
+    transcript(tf, [("Fix T1 slug", [("Bash", "")], "Status: DONE. fixed")], model=PROXY)
+    rows = [{"ev": "launch", "t": 1_700_000_200_000, "agent_id": "f1", "type": "fixer", "model": PROXY, "desc": "fix T1 slug"},
+            {"ev": "stop", "t": 1_700_000_260_000, "agent_id": "f1", "type": "fixer", "transcript": str(tf), "last": "Status: DONE"}]
+    with (sl / "metrics.jsonl").open("a", encoding="utf-8") as f:
+        f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+    recs = {r["task"]: r for r in metrics.task_records(sl)}
+    assert recs["T1"]["rework_dispatches"] == 1 and recs["T1"]["rework_cost"] is None
+    c = report.collect(p, sl)
+    assert c["cost_split"]["rework_usd"] is None
+    text = report.render(c)
+    assert f"rework n/a (no price: {PROXY})" in text and "rework $0.00" not in text

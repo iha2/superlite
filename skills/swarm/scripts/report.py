@@ -198,7 +198,9 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
                       | set((cost_table.get("unpriced") or [])))
     agent_miss = any(total(r) is None for r in rows)  # a task with an unpriced model has no cost to add up
     agents_usd = None if agent_miss and not priced else sum(priced)
-    rework_usd = sum(r["rework_cost"] or 0 for r in rows)
+    rework_miss = any(r["rework_cost"] is None for r in rows)  # unpriced rework is unknown, not $0
+    rework_usd = None if rework_miss else sum(r["rework_cost"] for r in rows)
+    rework_part = sum(r["rework_cost"] or 0 for r in rows)  # the priced part, for a partial total only
     coord_usd = None if not co or (co["unpriced"] and not co["cost_usd"]) else co["cost_usd"]  # nothing priced: n/a, not $0
     mix: dict[str, dict] = {}
     for r in rows:
@@ -220,7 +222,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     headline = {
         "wall_min": {"projected": (proj or {}).get("wall_min"), "actual": wall},
         "cost_usd_agents": {"projected": (proj or {}).get("cost_usd"),
-                            "actual": None if agent_miss else round(agents_usd + rework_usd, 6)},  # a partial sum is no actual
+                            "actual": None if agent_miss else round(agents_usd + rework_part, 6)},  # a partial sum is no actual
         "task_min": {"projected": (proj or {}).get("sum_task_min"), "actual": round(sum(mins(r) for r in rows), 3)},
         "agents": {"projected": (proj or {}).get("agents"), "actual": len(metrics.agent_records(sl))},
     }
@@ -228,9 +230,9 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
         "projection_note": note,
         "headline": headline,
         "feature": feature_parts(sl, headline),
-        "cost_split": {"agents_usd": None if agents_usd is None else round(agents_usd, 6), "rework_usd": round(rework_usd, 6),
+        "cost_split": {"agents_usd": None if agents_usd is None else round(agents_usd, 6), "rework_usd": None if rework_usd is None else round(rework_usd, 6),
                        "coordinator_usd": coord_usd, "unpriced": unpriced,
-                       "total_usd": None if agents_usd is None else round(agents_usd + rework_usd + (coord_usd or 0.0), 6)},
+                       "total_usd": None if agents_usd is None else round(agents_usd + rework_part + (coord_usd or 0.0), 6)},
         "price_needed": price_needed(unpriced),
         "recheck": recheck_lines(plan_harness(plan_path)),
         "concurrency": {"peak": peak_concurrency(rows), "projected_peak": (proj or {}).get("peak_width")},
@@ -336,7 +338,7 @@ def render(c) -> str:  # O(n)
     if c.get("feature"):
         out += [f"feature flow ({c['feature']['topic']}): two builds"] + feature_lines(c["feature"], "  ")
     miss = ", ".join(cs.get("unpriced") or [])
-    out.append(f"cost split: agents {_money(cs['agents_usd'], miss)}, rework ${cs['rework_usd']:.2f}, coordinator "
+    out.append(f"cost split: agents {_money(cs['agents_usd'], miss)}, rework {_money(cs['rework_usd'], miss)}, coordinator "
                f"{'n/a' if cs['coordinator_usd'] is None else '$%.2f' % cs['coordinator_usd']}, total {_money(cs['total_usd'], miss)}"
                + (f" (partial: no price for {miss})" if miss and cs["total_usd"] is not None else ""))
     out += c.get("price_needed") or []

@@ -53,9 +53,12 @@ Ask the user in the chat: they give the price, ask you to search the web (show t
 ```
 superlite-cli prices show
 superlite-cli prices set MODEL input=<usd/Mtok> output=<usd/Mtok> [cache_read=<usd/Mtok>] [cache_write=<usd/Mtok>] [cache_write_1h=<usd/Mtok>] source=<user|url>
+superlite-cli prices set MODEL local=true
 superlite-cli prices unset MODEL
 superlite-cli prices skip MODEL [--days N]
 ```
+
+A localhost `base_url` alone does not make a model free: it may be a proxy (such as LiteLLM) to a paid model. Only the profile's own local ids (`qwen3.8:27b`) cost $0 there; for another model you run yourself, mark it with `prices set MODEL local=true` (stored as $0, source user, never rechecked).
 
 `cache_read`, `cache_write` and `cache_write_1h` are optional; when you leave them out superlite derives them from `input` and marks the price `estimated`, which `prices show` and reports flag. `prices skip` stops the question for that model (for `--days N` days) and the forecast leaves it out. `PRICE CHANGED:` means a listed price moved; `PRICE RECHECK:` asks you to confirm a price again. A budget with `Budget-usd cap cannot be enforced: no price for <models>` cannot be enforced until you price or skip those models; reports show `n/a (no price: X)`. `resolve` and `status` print `model=<id> (<size>)`.
 
