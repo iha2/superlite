@@ -62,7 +62,8 @@ def cache_key(provider: str, profile: dict | None = None, base_url: str | None =
 
 
 def _key_ok(profile: dict, url: str) -> bool:
-    """The api key goes only to the profile's own host, or anywhere when the user named api_key_env."""
+    """The api key goes only over https to the profile's own origins, or, when base_url and api_key_env both come from
+    the user's global or env settings, to any https origin or loopback over http (key_policy.key_applies)."""
     import roles  # lazy
     return roles.key_applies(profile, url, bool(profile.get("api_key_explicit")))
 

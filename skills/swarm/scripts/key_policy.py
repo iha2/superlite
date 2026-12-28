@@ -35,7 +35,7 @@ def key_applies(profile: dict, url: str | None, explicit: bool = False) -> bool:
     """Whether the profile's api key may be sent to `url`: only over https to the complete origin (scheme, host and
     port) of the profile's own models_url, base_url or price_list_url, or to any https origin (or loopback over http) when `explicit` (see
     `key_explicit`: base_url and api_key_env both came from the user's own global or env settings, never from a
-    project file). Never a plaintext downgrade, another port, localhost or other hosts."""
+    project file). Without `explicit`: never a plaintext downgrade, another port, localhost or other hosts."""
     if explicit:
         o = _origin(url)
         return o is not None and (o[0] == "https" or o[1] in LOOPBACK)
