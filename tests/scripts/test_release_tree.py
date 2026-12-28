@@ -7,7 +7,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-LEFT_OUT = ["bench/", "tests/", "docs/plans/", "docs/specs/", ".github/", ".githooks/", "scripts/", "uv.lock"]
+LEFT_OUT = ["bench/", "tests/", "docs/plans/", "docs/specs/", ".github/", ".githooks/", "scripts/", "uv.lock",
+            "assets/feature-wall/"]
 SHIPPED = [".claude-plugin/plugin.json", "hooks/session-start", "skills/swarm/scripts/superlite-cli",
            "docs/mvp-flow.md", "docs/sessions.md", "docs/feature-flow.md", "docs/benchmark-report.md",
            "python/superlite/__init__.py", "package.json", "README.md"]
