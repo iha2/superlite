@@ -362,12 +362,14 @@ def tier_of(plan, cfg):  # O(tiers)
 
 def eligible_scores(units, ready_info, idle, cfg, tier):  # O(R * a * (F + o))
     """({unit: {agent id: score}}, {agent id: evict reason}, ids eligible for something). Strict: never across tiers."""
-    table, reasons, somewhere = {}, {}, set()
+    table, reasons, somewhere, now = {}, {}, set(), {}  # now: tier -> its slot's launch configuration, resolved once
     for u in units:
         members, deps, owns, est_context, info = ready_info(u)
         limits = reuse_limits(cfg, tier(u))
         table[u] = {}
         for ag in (a for a in idle if routing.agent_tier(a, cfg) == tier(u)):
+            if not routing.same_launch(ag, cfg, tier(u), now):
+                continue  # launched as another agent, model or effort than the slot resolves to now: start fresh
             why = eligibility(ag, est_context, limits)
             if why:
                 reasons.setdefault(ag["id"], why)
@@ -497,9 +499,9 @@ def assign_main(argv):  # O(L + a*o*F*len)
     tier = tier_of(plan, cfg)(a.task)
     limits = reuse_limits(cfg, tier)
     est_context = task.get("est_context") or DEFAULT_CONTEXT_K
-    scores = {}
+    scores, now = {}, {}
     for agent in (g for g in pool.get("agents", []) if not (g.get("busy") or g.get("status") == "busy")):
-        if routing.agent_tier(agent, cfg) != tier:
+        if routing.agent_tier(agent, cfg) != tier or not routing.same_launch(agent, cfg, tier, now):
             continue
         why = eligibility(agent, est_context, limits)
         if why:

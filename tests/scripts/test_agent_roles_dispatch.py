@@ -175,3 +175,23 @@ def test_dispatch_writes_snapshot(tmp_path, capsys):
     data = json.loads(snap.read_text(encoding="utf-8"))
     assert set(data["slots"]) == set(roles.SLOTS)
     assert data["slots"]["implement.standard"]["agent"] == "superlite:implementer"
+
+
+def idle_pool(**extra):
+    return {"agents": [{"id": "old", "tasks": ["T0"], "context_k": 5, "idle_min": 1, "busy": False, "tier": "sonnet", **extra}]}
+
+
+def test_idle_session_of_old_configuration_is_not_reused(tmp_path):
+    """After implement.standard changes, an idle session launched before it starts fresh with the new configuration."""
+    p = tmp_path / "plan.md"
+    p.write_text(PLAN_PLAIN, encoding="utf-8")
+    plain, _ = dispatch.plan_dispatch(str(p), idle_pool(), [], [], 10)
+    assert "old" in plain[0][1] and "fresh" not in plain[0][1], plain  # no settings: an entry without `launch` is reused
+    define(tmp_path, "coder")
+    settings(tmp_path, {"implement.standard": {"agent": "my:coder", "model": "opus"}})
+    for pool in (idle_pool(), idle_pool(launch="agent=superlite:implementer")):  # older pool entry; recorded old launch
+        lines, _ = dispatch.plan_dispatch(str(p), pool, [], [], 10)
+        assert lines[0][1] == "fresh tier=sonnet agent=my:coder model=opus effort=medium", lines
+    now = routing.tier_launch(routing.load_cfg(), "sonnet")[0]
+    lines, _ = dispatch.plan_dispatch(str(p), idle_pool(launch=now), [], [], 10)  # launched as the slot resolves now
+    assert "old" in lines[0][1] and "fresh" not in lines[0][1], lines

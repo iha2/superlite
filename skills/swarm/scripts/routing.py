@@ -171,6 +171,31 @@ def tier_suffix(tier: str) -> str:
     return roles.dispatch_suffix(tier_slot(tier), Path.cwd(), _harness())
 
 
+def tier_launch(cfg: dict, tier: str) -> tuple[str, bool]:
+    """(`agent=TYPE[ model=M effort=E[ instructions=P]]`, no setting changes the slot) of the tier's slot now: the
+    launch configuration a fresh line prints. RolesError propagates."""
+    import roles
+    r = roles.resolve(tier_slot(tier), Path.cwd(), _harness())
+    plain = all(v == "default" for v in (r.get("sources") or {}).values())
+    return f"agent={tier_agent(cfg, tier)}{tier_suffix(tier)}", plain
+
+
+def launch_matches(agent: dict, now: tuple[str, bool]) -> bool:
+    """An idle pool session may take work only when it was launched as the slot resolves now. Its `launch` is the
+    `agent=... model=... effort=...` text of the fresh line that started it; a session without one (an older pool)
+    counts as the default configuration, so it matches only while no setting changes the slot."""
+    text, plain = now
+    have = agent.get("launch")
+    return " ".join(have.split()) == text if isinstance(have, str) and have.strip() else plain
+
+
+def same_launch(agent: dict, cfg: dict, tier: str, now: dict) -> bool:  # O(1) after a tier's first agent
+    """True when the idle session was launched as the tier's slot resolves now (`now` caches it per tier)."""
+    if tier not in now:
+        now[tier] = tier_launch(cfg, tier)
+    return launch_matches(agent, now[tier])
+
+
 def tier_limits(cfg: dict, tier: str) -> dict:
     """The limits of a tier, all from its config entry; a tier without them is a config error."""
     t = (cfg.get("tiers") or {}).get(tier)
