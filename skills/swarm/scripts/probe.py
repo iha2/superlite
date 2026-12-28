@@ -50,8 +50,8 @@ def prepare(slot: str, resolved: dict, cwd: Path) -> dict:
                                     "provider": resolved.get("provider", "")})
     rel = _rel(folder, cwd)
     args = [f"subagent_type={json.dumps(agent)}"] if agent and agent != "main" else []
-    if resolved.get("model"):
-        args.append(f"model={json.dumps(str(resolved['model']))}")
+    if model:  # the resolved id, the one recorded above; a size like "mid" is no model name to the host
+        args.append(f"model={json.dumps(str(model))}")
     args.append(f'description="probe {slot}"')
     args.append("prompt=" + json.dumps(f"Work in the folder {rel}. {_prompt(nonce)}"))
     return {"folder": rel, "nonce": nonce, "line": f"Agent({', '.join(args)})"}

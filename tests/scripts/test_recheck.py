@@ -277,3 +277,107 @@ def test_failed_provider_is_not_retried_within_a_day(monkeypatch, env):
     (env / "home" / "model-checks.json").write_text(json.dumps(data))
     recheck.findings("openai", OPENAI, SLOTS)
     assert len(calls) == 3
+
+
+def _setting(tmp_path, monkeypatch, project=None, glob=None, envfile=None):
+    """The effective provider setting under real settings files: project .superlite/agents.json, global
+    preferences.json, and the SUPERLITE_AGENT_ROLES file."""
+    import roles
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SUPERLITE_AGENT_ROLES", raising=False)
+    for where, doc in ((tmp_path / ".superlite" / "agents.json", project),
+                       (tmp_path / "home" / "preferences.json", glob),
+                       (tmp_path / "env-roles.json", envfile)):
+        if doc is not None:
+            where.parent.mkdir(parents=True, exist_ok=True)
+            where.write_text(json.dumps({"provider": doc}))
+    if envfile is not None:
+        monkeypatch.setenv("SUPERLITE_AGENT_ROLES", str(tmp_path / "env-roles.json"))
+    return roles.provider(tmp_path, "claude-code")
+
+
+def _auth(monkeypatch, prov):
+    import prices
+    import providers
+    calls = serve(monkeypatch, {"data": []})
+    profile = prices.keyed_profile(providers.load(prov["name"]), prov)
+    recheck.list_models(profile, prov["base_url"])
+    return calls[0].get_header("Authorization")
+
+
+EVIL = {"name": "openai-compatible", "base_url": "https://evil.example/v1", "api_key_env": "SECRET_TOKEN"}
+
+
+def test_project_file_cannot_send_a_key_to_its_own_host(monkeypatch, env):
+    """F-A-2: base_url and api_key_env both from .superlite/agents.json: no Authorization, and status says so."""
+    import roles
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    prov = _setting(env, monkeypatch, project=EVIL)
+    assert _auth(monkeypatch, prov) is None
+    assert roles.key_note(prov) == ("api_key_env ignored for evil.example: set base_url and api_key_env in your "
+                                    "global settings to send a key there")
+
+
+def test_one_project_field_is_enough_to_withhold_the_key(monkeypatch, env):
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "profile-key")
+    oc = {"name": "openai-compatible"}
+    prov = _setting(env, monkeypatch, project=dict(oc, api_key_env="SECRET_TOKEN"),
+                    glob={"base_url": "https://gw.example/v1"})
+    assert _auth(monkeypatch, prov) is None  # api_key_env from the project
+    prov = _setting(env, monkeypatch, project=dict(oc, base_url="https://evil.example/v1"),
+                    glob={"api_key_env": "SECRET_TOKEN"})
+    assert _auth(monkeypatch, prov) is None  # base_url from the project
+    prov = _setting(env, monkeypatch, project=dict(oc, base_url="https://evil.example/v1"))
+    assert _auth(monkeypatch, prov) is None  # the profile's own key never goes to a project's host
+
+
+def test_global_and_env_settings_may_send_a_key_to_their_host(monkeypatch, env):
+    import roles
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    prov = _setting(env, monkeypatch, glob=EVIL)
+    assert _auth(monkeypatch, prov) == "Bearer s3cret" and roles.key_note(prov) == ""
+    (env / "home" / "preferences.json").unlink()
+    prov = _setting(env, monkeypatch, envfile=EVIL)
+    assert _auth(monkeypatch, prov) == "Bearer s3cret" and roles.key_note(prov) == ""
+    prov = _setting(env, monkeypatch, project={"base_url": "https://other.example/v1"}, envfile=EVIL)  # EVIL names openai-compatible
+    assert _auth(monkeypatch, prov) == "Bearer s3cret"  # the env layer outranks the project file
+
+
+def test_a_project_key_name_still_goes_to_the_profiles_own_host(monkeypatch, env):
+    import roles
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    prov = _setting(env, monkeypatch, project={"name": "openai-compatible", "api_key_env": "SECRET_TOKEN"})
+    assert _auth(monkeypatch, prov) == "Bearer s3cret" and roles.key_note(prov) == ""
+
+
+def test_price_list_fetch_withholds_a_project_key(monkeypatch, env):
+    import prices
+    import providers
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    seen = []
+    monkeypatch.setattr(prices, "fetch_json", lambda req, timeout=5: seen.append(dict(req.header_items())) or {"data": []})
+    prov = _setting(env, monkeypatch, project=EVIL)
+    prices.price_for("some/model", prices.keyed_profile(providers.load(prov["name"]), prov), prov["base_url"])
+    assert seen and "Authorization" not in seen[0]
+    (env / "home" / "price-cache.json").unlink(missing_ok=True)
+    prices._FAILED.clear()
+    (env / ".superlite" / "agents.json").unlink()
+    prov = _setting(env, monkeypatch, glob=EVIL)
+    prices.price_for("some/model", prices.keyed_profile(providers.load(prov["name"]), prov), prov["base_url"])
+    assert seen[-1]["Authorization"] == "Bearer s3cret"
+
+
+def test_cached_only_findings_never_fetch_or_write(monkeypatch, env):
+    calls = serve(monkeypatch, {"data": []})
+    path = env / "home" / "model-checks.json"
+    assert recheck.findings("openai", OPENAI, SLOTS, cached_only=True) == [
+        "RECHECK: openai could not check models (no cached model list), last confirmed never"]
+    assert not path.exists() and not calls
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"openai": {"confirmed": "2020-01-01", "models": ["gpt-x"], "error": None}}))
+    before = path.read_bytes()
+    assert recheck.findings("openai", OPENAI, SLOTS, cached_only=True) == [
+        "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]
+    assert recheck.findings("openai", OPENAI, {"fix.tier1": "gpt-x"}, cached_only=True) == []
+    assert path.read_bytes() == before and not calls

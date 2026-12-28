@@ -76,18 +76,21 @@ def _status(cwd: Path, harness: str) -> int:
     prov = roles.provider(cwd, harness)
     if any(v not in ("harness", "profile", "default") for v in prov["sources"].values()):
         print(_provider_line(prov))  # nothing set: the output stays as it was
-    for line in _recheck_lines(prov, all_, prov["recheck_days"]) + _probe_lines(prov, all_):
+    note = roles.key_note(prov)
+    if note:
+        print(note)
+    for line in (_recheck_lines(prov, all_, prov["recheck_days"]) + _price_lines(prov, all_)
+                 + _probe_lines(prov, all_)):
         print(line)
     return 0
 
 
 def _profile(prov: dict) -> dict:
-    """The provider's profile; an api_key_env a settings file names is marked explicit (it goes to any host)."""
+    """The provider's profile; an api_key_env a settings file names goes with it (to any host only when
+    base_url and api_key_env both come from the global or env settings)."""
+    import prices
     import providers
-    prof = providers.load(prov["name"])
-    if prov.get("api_key_env") and prov["sources"].get("api_key_env") not in ("profile", "default"):
-        prof = dict(prof, api_key_env=prov["api_key_env"], api_key_explicit=True)
-    return prof
+    return prices.keyed_profile(providers.load(prov["name"]), prov)
 
 
 def _provider_line(prov: dict) -> str:
@@ -98,18 +101,24 @@ def _provider_line(prov: dict) -> str:
     return "provider: " + " ".join(f"{k}={prov[k]} ({prov['sources'][k]})" for k in keys)
 
 
-def _model_ids(all_: dict) -> dict:
-    """{slot: model id} of the models somebody configured; a default model is not rechecked (like dispatch)."""
-    return {s: (r.get("model_id") or r["model"]) for s, r in all_.items()
-            if r["model"] and r["sources"]["model"] != "default"}
+def _model_ids(prov: dict, all_: dict) -> dict:
+    """{slot: model id} to recheck: the models somebody configured, and a non-Claude provider's default ids too."""
+    import prices
+    return prices.model_slots(prov["name"], all_)
+
+
+def _price_lines(prov: dict, all_: dict) -> list:
+    """PRICE CHANGED / PRICE RECHECK of the remembered prices of the resolved model ids, only when due."""
+    import prices
+    return prices.recheck_lines(_profile(prov), prov["base_url"], all_, prov["recheck_days"])
 
 
 def _recheck_lines(prov: dict, all_: dict, days: int) -> list:
     import recheck
-    out = recheck.findings(prov["name"], _profile(prov), _model_ids(all_), prov["base_url"], days)
+    out = recheck.findings(prov["name"], _profile(prov), _model_ids(prov, all_), prov["base_url"], days)
     load = getattr(recheck, "_load", None)
     entry = load().get(prov["name"]) if load else None
-    if out or not isinstance(entry, dict) or not entry.get("error") or not _model_ids(all_):
+    if out or not isinstance(entry, dict) or not entry.get("error") or not _model_ids(prov, all_):
         return out
     if not recheck._due(entry, days):
         return out
@@ -373,7 +382,8 @@ def _resolve(cwd: Path, args) -> int:
     for w in r["warnings"]:
         print(f"warn: {w}")
     prov = roles.provider(cwd, harness)
-    for line in _recheck_lines(prov, roles.resolve_all(cwd, harness), prov["recheck_days"]):
+    every = roles.resolve_all(cwd, harness)
+    for line in _recheck_lines(prov, every, prov["recheck_days"]) + _price_lines(prov, every):
         print(line)
     return 0
 

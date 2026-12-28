@@ -24,13 +24,14 @@ def _run_provider(plan_path: str) -> str:
 
 def run_context(plan_path: str = "") -> dict:
     """{name, profile, base_url, days} for price lookups: the loaded provider profile (api_key_env as set, with
-    `api_key_explicit` when a settings file or the environment named it), the effective base_url and the recheck
+    `api_key_explicit` when base_url and api_key_env both came from the global settings or the environment), the effective base_url and the recheck
     interval. Raises OSError, ValueError, KeyError or ProviderError when the settings are unusable."""
     import providers
+    import roles
     setting = _run_setting(plan_path)
     profile = dict(providers.load(setting["name"]))
     profile["api_key_env"] = setting["api_key_env"]
-    profile["api_key_explicit"] = setting["sources"].get("api_key_env") not in (None, "profile", "default")
+    profile["api_key_explicit"] = roles.key_explicit(setting)  # base_url and api_key_env both global or env
     return {"name": setting["name"], "profile": profile, "base_url": setting["base_url"],
             "days": setting["recheck_days"]}
 

@@ -36,8 +36,15 @@ def test_prepare_writes_files_and_line(cwd):
     out = probe.prepare("review", R, cwd)
     f = cwd / out["folder"]
     assert "PROBE-START" in (f / "probe.txt").read_text()
-    assert out["line"].startswith('Agent(subagent_type="superlite:package-reviewer", model="sonnet", description="probe review", prompt="')
+    assert out["line"].startswith('Agent(subagent_type="superlite:package-reviewer", model="gpt-6.2-sol", description="probe review", prompt="')
     assert out["nonce"] in out["line"] and out["folder"] in out["line"]
+
+
+def test_line_names_the_resolved_model_id_not_the_size(cwd):
+    """F-A-1: the Agent line carries the id that is recorded, never a size like "mid"; no id: the model as set."""
+    line = probe.prepare("review", {**R, "model": "mid"}, cwd)["line"]
+    assert 'model="gpt-6.2-sol"' in line and 'model="mid"' not in line
+    assert 'model="haiku"' in probe.prepare("review", {"agent": "x:y", "model": "haiku"}, cwd)["line"]
 
 
 def test_folder_under_run_dir(cwd):

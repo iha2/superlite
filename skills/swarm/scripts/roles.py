@@ -188,10 +188,35 @@ def _host(url) -> str:
 
 
 def key_applies(profile: dict, url: str | None, explicit: bool = False) -> bool:
-    """Whether the profile's api key may be sent to `url`: only to the profile's own hosts (its models_url and
-    base_url), or to any host when `api_key_env` was configured explicitly. Never to localhost or other hosts."""
-    own = {_host(profile.get("models_url")), _host(profile.get("base_url"))} - {""}
+    """Whether the profile's api key may be sent to `url`: only to the profile's own hosts (its shipped models_url,
+    base_url and price_list_url), or to any host when `explicit` (see `key_explicit`: base_url and api_key_env both
+    came from the user's own global or env settings, never from a project file). Never to localhost or other hosts."""
+    own = {_host(profile.get(k)) for k in ("models_url", "base_url", "price_list_url")} - {""}
     return explicit or _host(url) in own
+
+
+KEY_TRUSTED = ("env", "global")  # the user's own machine settings; a project file is never trusted with a key
+
+
+def key_explicit(prov: dict) -> bool:
+    """True when base_url AND api_key_env both come from the env layer or the global preferences: only then may
+    the key go to a host that is not the profile's own."""
+    src = prov.get("sources") or {}
+    return bool(prov.get("api_key_env")) and src.get("api_key_env") in KEY_TRUSTED and src.get("base_url") in KEY_TRUSTED
+
+
+def key_note(prov: dict) -> str:
+    """The status line saying a settings file's api_key_env is not sent to the effective host, else ''."""
+    import prices  # lazy
+    import providers
+    if (prov.get("sources") or {}).get("api_key_env", "profile") in ("profile", "default") or not prov.get("api_key_env"):
+        return ""
+    prof = prices.keyed_profile(providers.load(prov["name"]), prov)
+    url = prov.get("base_url") or prof.get("models_url")
+    if not _host(url) or key_applies(prof, url, bool(prof.get("api_key_explicit"))):
+        return ""
+    return (f"api_key_env ignored for {_host(url)}: set base_url and api_key_env in your global settings "
+            "to send a key there")
 
 
 def _check_provider(label: str, raw) -> dict:
@@ -524,7 +549,9 @@ def dispatch_suffix(slot: str, cwd: Path, harness: str = "claude-code") -> str:
     vals, src = _merge(slot, Path(cwd))
     out = ""
     prov = provider(Path(cwd), harness)
-    if prov["sources"]["name"] != "harness" or any(src[f] != "default" for f in ("agent", "model", "effort")):
+    # a non-Claude harness with no settings still names its profile's model id, so the harness gets the provider defaults
+    if (prov["sources"]["name"] != "harness" or prov["name"] != "anthropic"
+            or any(src[f] != "default" for f in ("agent", "model", "effort"))):
         ids = _ids(slot, vals, src, prov, Path(cwd))
         out += (f" model={ids['model_id']}" if ids["model_id"] else "") + (f" effort={vals['effort']}" if vals["effort"] else "")
     if vals["instructions"]:

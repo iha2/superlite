@@ -27,6 +27,7 @@ import project_config  # noqa: E402
 import providers  # noqa: E402
 
 TIMEOUT = 5
+NOT_IDS = frozenset({"small", "mid", "large", "haiku", "sonnet", "opus"})  # sizes and aliases: never listed or priced
 CACHE_SECONDS = 86400
 RECHECK_DAYS = 30
 SET_KEYS = ("input", "output", "source", "cache_read", "cache_write", "cache_write_1h")
@@ -107,6 +108,14 @@ def is_cloud(model: str) -> bool:
     return tag == "cloud" or "-cloud" in tag
 
 
+def keyed_profile(profile: dict, prov: dict) -> dict:
+    """`profile` with the api_key_env a settings file named and `api_key_explicit` (key_explicit); as shipped otherwise."""
+    if prov.get("api_key_env") and (prov.get("sources") or {}).get("api_key_env", "profile") not in ("profile", "default"):
+        import roles  # lazy
+        return dict(profile, api_key_env=prov["api_key_env"], api_key_explicit=roles.key_explicit(prov))
+    return profile
+
+
 def _host(url) -> str:
     try:
         return (urllib.parse.urlparse(url or "").hostname or "").lower()
@@ -156,16 +165,17 @@ FAIL_SECONDS = 600
 _FAILED: set = set()  # urls whose live list failed in this process
 
 
-def _live(model: str, profile: dict, base_url):
+def _live(model: str, profile: dict, base_url, cached_only: bool = False):
     rel = profile.get("price_list_url")
     if not rel:
         return None
     base = base_url or profile.get("base_url") or ""
     url = rel if "://" in rel else base.rstrip("/") + rel
     host = _host(url)
-    # the profile's key goes only to the profile's own host, or to the configured base_url when the key was set explicitly
-    send = bool(host) and (host == _host(profile.get("base_url"))
-                           or (bool(profile.get("api_key_explicit")) and host == _host(base)))
+    # the profile's key goes only to the profile's own hosts, or to any host when base_url and api_key_env both
+    # come from the user's global or env settings (`api_key_explicit`, set by roles.key_explicit)
+    import roles  # lazy
+    send = bool(host) and roles.key_applies(profile, url, bool(profile.get("api_key_explicit")))
     key_env = profile.get("api_key_env") if send else None
     try:
         cache = _read("price-cache.json")
@@ -179,8 +189,8 @@ def _live(model: str, profile: dict, base_url):
     if fresh and isinstance(hit.get("prices"), dict):
         table = hit["prices"]
     else:
-        if url in _FAILED or recently_failed:
-            return None
+        if cached_only or url in _FAILED or recently_failed:
+            return None  # cached_only: the cache or nothing, no fetch and no write
         body, _ = _get(url, key_env)
         if body is None:
             _FAILED.add(url)
@@ -281,18 +291,24 @@ def _pair(row: dict) -> str:
 
 
 def recheck_line(model: str, profile: dict | None = None, base_url: str | None = None,
-                 days: int = RECHECK_DAYS) -> str | None:
+                 days: int = RECHECK_DAYS, cached_only: bool = False) -> str | None:
     """A remembered price older than `days` is checked on its next use. Where the provider has a live list the
     list is re-read: an unchanged price only gets a fresh date, a changed one is stored and reported as
     `PRICE CHANGED`. Without a list (or without the model in it) the user is asked again: `PRICE RECHECK`.
-    None when nothing is remembered, the price is fresh or skipped, or a project price wins."""
+    None when nothing is remembered, the price is fresh or skipped, or a project price wins.
+    `cached_only` (the run report): reads only the cached list, never fetches and never stores a price; a price the
+    cache shows unchanged gives None, anything else the `PRICE RECHECK` ask."""
     try:
         row = _read("model-prices.json").get(model)
     except PricesError:
         return None
     if not isinstance(row, dict) or _project(model) or not due(model, days) or skipped(model):
         return None
-    live = _live(model, profile, base_url) if profile else None
+    live = _live(model, profile, base_url, cached_only) if profile else None
+    if live and cached_only:
+        if _pair(row) == _pair(live):
+            return None
+        live = None
     if live:
         old, new = _pair(row), _pair(live)
         remember(model, live["input"], live["output"], live["source"], live["cache_read"])
@@ -307,6 +323,31 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
             "ask the user in the chat: confirm or update: "
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>"
             f" (or superlite-cli prices skip {model})")
+
+
+def model_slots(provider: str, resolved: dict) -> dict:
+    """{slot: model id} of the resolved slots whose model is worth a model-list recheck: the ones somebody
+    configured and, for a provider other than anthropic, its default model ids too (Claude's are aliases)."""
+    return {s: (r.get("model_id") or r["model"]) for s, r in resolved.items()
+            if r.get("model") and (provider != "anthropic" or (r.get("sources") or {}).get("model", "default") != "default")}
+
+
+def recheck_lines(profile: dict, base_url: str | None, resolved: dict, days: int, cached_only: bool = False) -> list:
+    """The recheck_line of each remembered price among the resolved slots' model ids: only the due ones, one fetch
+    at most through the cached, backed-off price list (`cached_only`: never fetch or store)."""
+    out, seen = [], set()
+    for r in resolved.values():
+        mid = r.get("model_id") or r.get("model")
+        if not mid or mid in NOT_IDS or mid in seen:
+            continue
+        seen.add(mid)
+        try:
+            line = recheck_line(mid, profile, base_url, days, cached_only)
+        except (OSError, ValueError, PricesError):  # a recheck never breaks the command
+            line = None
+        if line:
+            out.append(line)
+    return out
 
 
 USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N source=S "

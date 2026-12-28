@@ -72,21 +72,10 @@ def _rate(model, agent_type, prices: dict, host: str = "claude-code"):
     return metrics.price_of(prices, key, host), (metrics.key_of(model) if model else key)
 
 
-def _mid_size(host: str) -> str:
-    """The run's mid-size model id on its provider ("" when the profile is unreadable)."""
-    import metrics
-    import providers
-    _, profile, burl = metrics.provider_ctx(host)
-    try:
-        return providers.model_id(profile, "mid", burl) if profile else ""
-    except ValueError:
-        return ""
-
-
 def _row_usd(e: dict, prices: dict) -> tuple:
     """(usd | None, source, price-needed line | None, model name) for one host_usage row: the host's usd as is, else the
-    live rates on its tokens, else unpriced. A row naming no model and no type is priced at the run's mid-size model when
-    that has a price, else unpriced and reported (as `unknown`); never silently $0."""
+    live rates on its tokens, else unpriced. A row naming no model and no type is unpriced and reported (as `unknown`,
+    with a PRICE NEEDED line): never another model's price, never silently $0."""
     import metrics
     host = _host_of(e) or "claude-code"
     if isinstance(e.get("usd"), (int, float)):
@@ -97,21 +86,20 @@ def _row_usd(e: dict, prices: dict) -> tuple:
     tok["cache_read"] = int(e.get("cache_read") or 0)
     tok["cache_write_5m"] = int(e.get("cache_write") or 0)
     price, mid = _rate(e.get("model"), e.get("agent_type"), prices, host)
-    if price is None and not mid:  # nothing names the model
-        mid = _mid_size(host)
-        price = metrics.price_of(prices, mid, host)
-        if price is not None:
-            return metrics.cost_of(tok, price), f"host+rates (assumed mid-size {mid})", None, mid
+    if price is None and not mid:  # nothing names the model: unpriced, never guessed at another model's price
         name = "unknown"
     else:
         name = mid
     if price is not None:
         return metrics.cost_of(tok, price), "host+rates", None, name
     provider = _provider_of(e)
-    need = None
     if mid:
         import prices as price_store
         need = price_store.needed_line(mid, provider)
+    else:
+        need = (f"PRICE NEEDED: model=unknown provider={provider}: a usage row names no model, so it is not priced at "
+                "another model's price; ask the user in the chat which model it ran on (or to skip), then: "
+                "superlite-cli prices set <model> input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
     return None, f"not reported by {provider}", need, name
 
 

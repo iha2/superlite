@@ -119,16 +119,55 @@ def test_cost_headline_all_unpriced_and_partial(tmp_path, claude_prices):
     assert cost.line(run_dir).splitlines()[0].endswith(f"partial: $2.0000 priced; unpriced: {PROXY}")
 
 
-def test_host_row_naming_no_model_is_priced_at_the_mid_size_model_when_that_has_a_price(tmp_path, claude_prices):
-    s = cost.summary(host_rows(tmp_path, {"agent_id": "a", "input": 1_000_000, "host": "claude-code"}))
-    assert s["usd"] == pytest.approx(2.0) and s["agents"][0]["source"] == "host+rates (assumed mid-size sonnet)"
+def test_host_row_naming_no_model_is_unpriced_even_when_the_mid_size_model_has_a_price(tmp_path, claude_prices):
+    """F-A-1: a usage row naming no model is never priced at the run's mid model (a guess): it stays unpriced as
+    `unknown` with a PRICE NEEDED line, so the user decides."""
+    run_dir = host_rows(tmp_path, {"agent_id": "a", "input": 1_000_000, "host": "claude-code"})
+    s = cost.summary(run_dir)
+    assert s["usd"] is None and s["unpriced_models"] == ["unknown"]
+    assert s["agents"][0]["source"] != "host+rates (assumed mid-size sonnet)" and "assumed" not in s["agents"][0]["source"]
+    assert any(x.startswith("PRICE NEEDED: model=unknown provider=anthropic") for x in s["price_needed"])
+    assert cost.line(run_dir).splitlines()[0] == "superlite cost (host, claude-code): n/a (no price: unknown)"
 
 
 def test_host_row_naming_no_model_and_nothing_to_price_it_is_unpriced_and_reported(tmp_path):
     s = cost.summary(host_rows(tmp_path, {"agent_id": "a", "input": 1_000_000, "host": "claude-code"}))
     assert s["usd"] is None and s["unpriced_models"] == ["unknown"]
-    assert any(x.startswith("PRICE NEEDED: model=sonnet provider=anthropic") for x in s["price_needed"])
+    assert any(x.startswith("PRICE NEEDED: model=unknown provider=anthropic") for x in s["price_needed"])
     assert cost.line(tmp_path).splitlines()[0] == "superlite cost (host, claude-code): n/a (no price: unknown)"
+
+
+def _snapshot(tmp_path, slots, types):
+    run = tmp_path / "snaprun"
+    run.mkdir()
+    (run / "agent-roles.resolved.json").write_text(json.dumps({"slots": slots, "types": types}), encoding="utf-8")
+    return run
+
+
+def test_type_family_prices_a_size_slot_by_its_model_id_not_the_agent_name(tmp_path):
+    """F-A-1: `fix.tier1 model=large` (resolved to an opus id) is opus, not the sonnet of `fixer-sonnet`; a size with no
+    resolved id stays unpriced (None) instead of the agent name's family; another provider's id is kept as is."""
+    types = {"superlite:fixer-sonnet": "fix.tier1"}
+    run = _snapshot(tmp_path, {"fix.tier1": {"model": "large", "model_id": "claude-opus-4-8"}}, types)
+    assert metrics.type_family("superlite:fixer-sonnet", run) == "opus"
+    run2 = tmp_path / "r2"
+    run2.mkdir()
+    (run2 / "agent-roles.resolved.json").write_text(json.dumps(
+        {"slots": {"fix.tier1": {"model": "large"}}, "types": types}), encoding="utf-8")
+    assert metrics.type_family("superlite:fixer-sonnet", run2) is None
+    run3 = tmp_path / "r3"
+    run3.mkdir()
+    (run3 / "agent-roles.resolved.json").write_text(json.dumps(
+        {"slots": {"fix.tier1": {"model": "large", "model_id": PROXY}}, "types": types}), encoding="utf-8")
+    assert metrics.type_family("superlite:fixer-sonnet", run3) == PROXY
+    assert metrics.type_family("superlite:fixer-sonnet", tmp_path / "none") == "sonnet"  # no run model: the name
+
+
+def test_all_unpriced_coordinator_line_prints_n_a_not_zero_dollars(tmp_path, claude_prices, capsys):
+    _, sl = proxy_run(tmp_path)
+    assert metrics.main(["--dir", str(sl)]) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("coordinator"))
+    assert f"n/a (no price: {PROXY})" in line and "$0.000" not in line
 
 
 def test_recheck_findings_come_from_the_cache_without_network(tmp_path, monkeypatch):
@@ -148,9 +187,11 @@ def test_recheck_findings_come_from_the_cache_without_network(tmp_path, monkeypa
     checks.parent.mkdir(parents=True, exist_ok=True)
     checks.write_text(json.dumps({"openai": {"confirmed": "2000-01-01", "models": ["gpt-other"], "error": None}}))
     before = checks.read_text()
-    assert report.recheck_lines() == ["RECHECK: openai no longer lists gpt-6.2-sol (review)"]
+    lines = report.recheck_lines()  # a non-Claude provider's default ids are rechecked too (F-A-2)
+    assert "RECHECK: openai no longer lists gpt-6.2-sol (review)" in lines and len(lines) > 1
     assert checks.read_text() == before
-    checks.write_text(json.dumps({"openai": {"confirmed": "2000-01-01", "models": ["gpt-6.2-sol"], "error": None}}))
+    ids = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"]
+    checks.write_text(json.dumps({"openai": {"confirmed": "2000-01-01", "models": ids, "error": None}}))
     assert report.recheck_lines() == []
 
 

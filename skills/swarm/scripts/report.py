@@ -150,34 +150,36 @@ def price_needed(models) -> list[str]:  # O(models)
     return [price_store.needed_line(m, provider) for m in names]
 
 
-def recheck_lines() -> list[str]:  # O(slots)
-    """The RECHECK findings for the configured models from the cached model-list result only: nothing is fetched and
-    the check file is left as it was, so a report never waits on a provider. [] when nothing is configured or unreadable."""
-    from unittest import mock
-    checks = history.home() / "model-checks.json"
-    before = checks.read_bytes() if checks.is_file() else None
+def recheck_lines(harness: str = "claude-code") -> list[str]:  # O(slots)
+    """The RECHECK findings for the models in use and the due price rechecks of their remembered prices, from the
+    cached results only (recheck.findings cached_only): nothing is fetched or stored, so a report never waits on a
+    provider. [] when nothing is configured or unreadable."""
     try:
+        import prices
         import providers
         import recheck
         import roles
         cwd = Path.cwd()
-        prov = roles.provider(cwd)
-        slots = {s: (r.get("model_id") or r["model"]) for s, r in roles.resolve_all(cwd).items()
-                 if r.get("model") and (r.get("sources") or {}).get("model", "default") != "default"}
-        if not slots:
-            return []
-        cached = (base.read_json(checks, {}) or {}).get(prov["name"])
-        models = cached.get("models") if isinstance(cached, dict) else None
-        with mock.patch.object(recheck, "list_models", lambda *a, **k: (models, "") if models else (None, "no cached model list")):
-            return list(recheck.findings(prov["name"], providers.load(prov["name"]), slots, prov.get("base_url"),
-                                         prov.get("recheck_days", 30)))
+        prov = roles.provider(cwd, harness)
+        every = roles.resolve_all(cwd, harness)
+        profile = prices.keyed_profile(providers.load(prov["name"]), prov)
+        days = prov.get("recheck_days", 30)
+        slots = prices.model_slots(prov["name"], every)
+        out = list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"), days, cached_only=True)) if slots else []
+        return out + prices.recheck_lines(profile, prov.get("base_url"), every, days, cached_only=True)
     except (ImportError, ValueError, OSError, KeyError, TypeError, AttributeError):
         return []
-    finally:
-        if before is None:
-            checks.unlink(missing_ok=True)
-        else:
-            checks.write_bytes(before)
+
+
+def plan_harness(plan_path) -> str:  # O(plan)
+    """The harness of the plan (its Execution header or $SUPERLITE_HOST), else claude-code; touches no module state."""
+    try:
+        import host_models
+        import roles
+        host = (host_models.detect_host(str(plan_path) if plan_path else None) or "").strip().lower()
+    except (ImportError, OSError, ValueError):
+        return "claude-code"
+    return host if host in roles.HARNESSES else "claude-code"
 
 
 def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
@@ -230,7 +232,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
                        "coordinator_usd": coord_usd, "unpriced": unpriced,
                        "total_usd": None if agents_usd is None else round(agents_usd + rework_usd + (coord_usd or 0.0), 6)},
         "price_needed": price_needed(unpriced),
-        "recheck": recheck_lines(),
+        "recheck": recheck_lines(plan_harness(plan_path)),
         "concurrency": {"peak": peak_concurrency(rows), "projected_peak": (proj or {}).get("peak_width")},
         "critical_path": {"actual": [r["task"] for r in rows if r.get("on_critical_path")],
                           "projected": (proj or {}).get("critical_path"), "projected_min": (proj or {}).get("critical_path_min")},

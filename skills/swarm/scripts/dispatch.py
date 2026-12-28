@@ -524,21 +524,20 @@ def plan_harness(plan):  # O(plan)
 
 
 def recheck_lines(cwd, harness="claude-code"):  # O(slots)
-    """Due RECHECK lines for the configured models; [] when anything is missing or invalid."""
+    """Due RECHECK lines for the models in use (configured ones; a non-Claude provider's defaults too) and the due
+    PRICE CHANGED / PRICE RECHECK lines of their remembered prices; [] when anything is missing or invalid."""
     try:
+        import prices
         import providers
         import recheck
         import roles
         prov = roles.provider(cwd, harness)
-        slots = {s: (r.get("model_id") or r["model"]) for s, r in roles.resolve_all(cwd, harness).items()
-                 if r.get("model") and (r.get("sources") or {}).get("model", "default") != "default"}
-        if not slots:
-            return []
-        profile = providers.load(prov["name"])
-        if prov.get("api_key_env") and (prov.get("sources") or {}).get("api_key_env", "profile") not in ("profile", "default"):
-            profile = dict(profile, api_key_env=prov["api_key_env"], api_key_explicit=True)  # named by the user
-        return list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"),
-                                     prov.get("recheck_days", 30)))
+        every = roles.resolve_all(cwd, harness)
+        profile = prices.keyed_profile(providers.load(prov["name"]), prov)
+        days = prov.get("recheck_days", 30)
+        slots = prices.model_slots(prov["name"], every)
+        out = list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"), days)) if slots else []
+        return out + prices.recheck_lines(profile, prov.get("base_url"), every, days)
     except (ImportError, ValueError, OSError, KeyError, TypeError, AttributeError):
         return []
 

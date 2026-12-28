@@ -126,6 +126,19 @@ def test_wave0_dispatch_line_has_suffix(tmp_path, monkeypatch):
     assert t0 and t0[0].startswith("wave0 tier=haiku agent=superlite:implementer-haiku model=haiku effort=low"), t0
 
 
+def test_non_claude_harness_without_settings_names_the_profile_model(tmp_path, monkeypatch):
+    """F-A-2: under codex with no settings the fresh lines and wave0 carry the provider's own model ids."""
+    monkeypatch.setenv("SUPERLITE_HOST", "codex")
+    _, lines = fresh_line(tmp_path)
+    assert lines[0][1].endswith("agent=superlite:implementer model=gpt-6.2-sol effort=medium"), lines
+    assert routing.tier_suffix("haiku").startswith(" model=gpt-6-luna")
+    line = wave0.agent_line(tmp_path / "b.md", "T0")
+    assert line.startswith('Agent(subagent_type="superlite:implementer-haiku", model="gpt-6-luna", effort="high",'), line
+    monkeypatch.setenv("SUPERLITE_HOST", "claude-code")  # Claude with no settings stays as it was
+    _, lines = fresh_line(tmp_path)
+    assert lines[0][1].endswith("agent=superlite:implementer") and routing.tier_suffix("haiku") == ""
+
+
 def test_invalid_settings_dispatch_exit2(tmp_path, capsys):
     settings(tmp_path, {"fix.tier1": {"model": "gpt"}})
     assert run_main(tmp_path) == 2

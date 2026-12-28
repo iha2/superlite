@@ -398,3 +398,43 @@ def test_failed_live_list_is_fetched_once_and_remembered(monkeypatch, home):
     (home / "price-cache.json").write_text(json.dumps(cache))
     _fake(monkeypatch, LIST, [])
     assert prices.price_for("deepseek/deepseek-v4.1-flash", OR)["input"] == pytest.approx(0.3)
+
+
+def test_model_slots_skip_claude_defaults_but_not_other_providers():
+    res = {"fix.tier1": {"model": "sonnet", "model_id": "sonnet", "sources": {"model": "default"}},
+           "review": {"model": "large", "model_id": "opus", "sources": {"model": "project"}},
+           "orchestrate": {"model": "", "sources": {"model": "default"}}}
+    assert prices.model_slots("anthropic", res) == {"review": "opus"}
+    assert prices.model_slots("openai", res) == {"fix.tier1": "sonnet", "review": "opus"}
+
+
+def test_recheck_lines_for_due_remembered_ids_only(monkeypatch, home):
+    res = {"a": {"model": "mid", "model_id": "m1"}, "b": {"model": "mid", "model_id": "m1"},
+           "c": {"model": "haiku", "model_id": "haiku"}, "d": {"model": "x", "model_id": "m2"}}
+    assert prices.recheck_lines(OR, None, res, 30) == []  # nothing remembered: no line, no network (_boom)
+    prices.remember("m1", 1.0, 2.0, "user")
+    prices.remember("m2", 1.0, 2.0, "user")
+    assert prices.recheck_lines(OR, None, res, 30) == []  # fresh
+    _stale(home, "m1")
+    lines = prices.recheck_lines(dict(OR, price_list_url=None), None, res, 30)
+    assert len(lines) == 1 and lines[0].startswith("PRICE RECHECK: model=m1 old=1/2")
+
+
+def test_cached_only_recheck_never_fetches_or_stores(monkeypatch, home):
+    prices.remember("deepseek/deepseek-v4.1-flash", 1.0, 2.0, "user")
+    _stale(home, "deepseek/deepseek-v4.1-flash")
+    before = (home / "model-prices.json").read_bytes()
+    line = prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30, cached_only=True)  # _boom: no network
+    assert line.startswith("PRICE RECHECK: model=deepseek/deepseek-v4.1-flash old=1/2")
+    assert (home / "model-prices.json").read_bytes() == before and not (home / "price-cache.json").exists()
+    _fake(monkeypatch, LIST, [])  # a fresh cache shows the new price: still only the ask, nothing stored
+    assert prices._live("deepseek/deepseek-v4.1-flash", OR, None)["input"] == pytest.approx(0.3)  # fills the cache
+    _patch(monkeypatch, _boom)
+    (home / "model-prices.json").write_bytes(before)
+    assert prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30, cached_only=True).startswith("PRICE RECHECK")
+    assert (home / "model-prices.json").read_bytes() == before
+    prices.remember("deepseek/deepseek-v4.1-flash", 0.3, 1.2, "user")
+    _stale(home, "deepseek/deepseek-v4.1-flash")
+    stale = (home / "model-prices.json").read_bytes()
+    assert prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30, cached_only=True) is None  # unchanged
+    assert (home / "model-prices.json").read_bytes() == stale

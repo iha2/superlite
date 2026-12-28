@@ -105,9 +105,12 @@ def parse_learned(report: str) -> dict | None:  # O(n)
     return {"tag": m[1], "text": m[2]}
 
 
+_SIZE_FAMILY = {"small": "haiku", "mid": "sonnet", "large": "opus"}  # the anthropic profile's sizes
+
+
 def _family(model: str) -> str:  # O(1)
     low = str(model).lower()
-    return next((f for f in FAMILIES if f in low), low)
+    return next((f for f in FAMILIES if f in low), _SIZE_FAMILY.get(low, low))
 
 
 def agent_tiers(agents_dir, sl_dir=None) -> dict:  # O(files)
@@ -160,7 +163,8 @@ def _overlay_roles(tiers: dict, sl_dir=None) -> dict:  # O(slots)
             continue
         name = _short(agent)
         is_set = any(src.get(f) != "default" for f in ("agent", "model"))
-        fams.setdefault(name, set()).add(_family(r["model"]) if is_set else tiers.get(name, _family(r["model"])))
+        ran_as = _family(r.get("model_id") or r["model"])  # the resolved id, not a size like "large"
+        fams.setdefault(name, set()).add(ran_as if is_set else tiers.get(name, ran_as))
         configured |= {name} if is_set else set()
     out = dict(tiers)
     for name in configured:

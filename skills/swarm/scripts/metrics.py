@@ -89,9 +89,13 @@ def is_fixer_type(agent_type, sl_dir=None) -> bool:
 
 
 def type_family(agent_type, sl_dir=None) -> str | None:
-    """The model family an agent type runs on when the transcript names none: its slot's model in the run's
-    snapshot, else a family in its name."""
-    return family(_run_slot(agent_type, sl_dir)[1].get("model")) or family(agent_type)
+    """The model an agent type runs on when the transcript names none: its slot's resolved id in the run's snapshot
+    (a Claude id as its family), else the slot's alias family (never a size like "large"), else the name's family."""
+    slot = _run_slot(agent_type, sl_dir)[1]
+    mid = str(slot.get("model_id") or "")
+    if mid:
+        return family(mid) or mid
+    return family(slot["model"]) if slot.get("model") else family(agent_type)
 
 
 def _tuple(m: dict, per: float, mult: dict) -> tuple:
@@ -102,9 +106,6 @@ def _tuple(m: dict, per: float, mult: dict) -> tuple:
 
 def _live_cfg() -> dict:
     """Rate card from the price store, live price lists or the user: only models price_for knows."""
-    scripts = str(Path(__file__).resolve().parent)
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
     import prices as price_store
     models = {}
     for name in FAMILIES:
@@ -120,9 +121,6 @@ def load_prices(path=None) -> dict:  # O(file)
         cfg = json.loads(Path(path).read_text(encoding="utf-8"))
     else:
         cfg = _live_cfg()
-        scripts = str(Path(__file__).resolve().parent)
-        if scripts not in sys.path:
-            sys.path.insert(0, scripts)
         import project_config
         cfg = project_config.apply_project_prices(cfg, Path(".").resolve())
     per = float(cfg.get("per_tokens") or 1_000_000)
@@ -585,7 +583,9 @@ def main(argv=None):  # O(M + B)
         print(json.dumps({"coordinator": co, "tasks": rows} if a.all else rows, indent=1))
     else:
         if co:
-            usd = f"${co['cost_usd']:.3f}" + (f" (unpriced: {', '.join(co['unpriced'])})" if co["unpriced"] else "")
+            miss = ", ".join(co["unpriced"])
+            usd = f"n/a (no price: {miss})" if miss and all(v is None for v in co["cost_by_model"].values()) \
+                else f"${co['cost_usd']:.3f}" + (f" (unpriced: {miss})" if miss else "")
             print(f"coordinator {co['turns']} turns {usd} context median {co['context_median']} peak {co['context_peak']}")
         for r in rows:
             usd = f"n/a (no price: {', '.join(r['unpriced'])})" if r["cost_usd"] is None else f"${r['cost_usd']:.3f}"

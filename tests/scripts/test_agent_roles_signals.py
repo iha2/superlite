@@ -40,7 +40,7 @@ def fake(monkeypatch):
 
 def agents_dir(tmp_path):
     d = tmp_path / "agents"
-    d.mkdir()
+    d.mkdir(exist_ok=True)
     (d / "fixer-sonnet.md").write_text("---\nmodel: sonnet\n---\n", encoding="utf-8")
     (d / "fixer-opus.md").write_text("---\nmodel: opus\n---\n", encoding="utf-8")
     return d
@@ -105,3 +105,19 @@ def test_job_for_slot_default_without_job_falls_to_tier(monkeypatch):
     monkeypatch.setattr(roles, "DEFAULTS", {"implement.mechanical": {"agent": "superlite:implementer-haiku"}}, raising=False)
     resolved = {"agent_to_job": {}, "tier_to_job": {"haiku": "mechanical"}}
     assert hm.job_for(resolved, tier="haiku", agent="superlite:implementer-haiku") == "mechanical"
+
+
+def test_size_model_slot_is_compared_by_its_resolved_id_not_the_size(tmp_path, fake):
+    """F-A-1: a slot on `model=large` (opus) that ran an opus id is no mismatch of {'requested': 'large', 'ran': 'opus'}."""
+    import json
+    run = tmp_path / "run"
+    run.mkdir()
+    slot = {"agent": "superlite:fixer-sonnet", "model": "large", "model_id": "claude-opus-4-8",
+            "sources": {"agent": "default", "model": "project"}}
+    (run / "agent-roles.resolved.json").write_text(json.dumps({"slots": {"fix.tier1": slot}, "types": {}}), encoding="utf-8")
+    tiers = ls.agent_tiers(agents_dir(tmp_path), run)
+    assert tiers["fixer-sonnet"] == "opus"
+    assert ls.model_mismatches([{"ev": "launch", "type": "superlite:fixer-sonnet", "model": "claude-opus-4-8"}], tiers) == []
+    del slot["model_id"]  # an older snapshot with the size only: still the profile's family, never "large"
+    (run / "agent-roles.resolved.json").write_text(json.dumps({"slots": {"fix.tier1": slot}, "types": {}}), encoding="utf-8")
+    assert ls.agent_tiers(agents_dir(tmp_path), run)["fixer-sonnet"] == "opus"

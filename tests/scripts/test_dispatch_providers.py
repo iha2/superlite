@@ -7,15 +7,17 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "swarm" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import dispatch  # noqa: E402
 import host_models  # noqa: E402
+import roles as real_roles  # noqa: E402
 
 LINE = "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"
 
 
-def fake(monkeypatch, findings, model="gpt-6.2-sol", source="project"):
+def fake(monkeypatch, findings, model="gpt-6.2-sol", source="project", name="openai"):
     roles = types.ModuleType("roles")
-    roles.provider = lambda cwd, harness="claude-code": {"name": "openai", "base_url": None, "recheck_days": 30}
+    roles.provider = lambda cwd, harness="claude-code": {"name": name, "base_url": None, "recheck_days": 30}
     roles.resolve_all = lambda cwd, harness="claude-code": {
         "fix.tier1": {"model": model, "sources": {"model": source}}}
+    roles.key_explicit = real_roles.key_explicit
     prov = types.ModuleType("providers")
     prov.load = lambda n: {"name": n}
     prov.size_of = lambda v: {"gpt-6.2-sol": "mid", "sonnet": "mid"}.get(v)
@@ -37,10 +39,15 @@ def test_dispatch_prints_recheck_lines_to_stderr_when_due(monkeypatch, tmp_path)
 
 
 def test_dispatch_unchanged_without_settings(monkeypatch, tmp_path):
-    fake(monkeypatch, lambda *a, **k: [LINE], source="default")
-    assert dispatch.recheck_lines(tmp_path) == []
+    fake(monkeypatch, lambda *a, **k: [LINE], source="default", name="anthropic")
+    assert dispatch.recheck_lines(tmp_path) == []  # Claude with no settings: default aliases are never rechecked
     monkeypatch.setitem(sys.modules, "recheck", None)  # missing module
     assert dispatch.recheck_lines(tmp_path) == []
+
+
+def test_dispatch_rechecks_a_non_claude_providers_default_ids(monkeypatch, tmp_path):
+    fake(monkeypatch, lambda p, prof, slots, base_url=None, days=30: [LINE] if slots else [], source="default")
+    assert dispatch.recheck_lines(tmp_path, "codex") == [LINE]
 
 
 def test_dispatch_recheck_errors_are_swallowed(monkeypatch, tmp_path):
@@ -88,7 +95,12 @@ def test_dispatch_marks_an_explicit_key_env(monkeypatch, tmp_path):
         "name": "openai", "base_url": None, "recheck_days": 30, "api_key_env": "MINE",
         "sources": {"api_key_env": "project"}}
     dispatch.recheck_lines(tmp_path)
-    assert seen["prof"]["api_key_env"] == "MINE" and seen["prof"]["api_key_explicit"] is True
+    assert seen["prof"]["api_key_env"] == "MINE" and seen["prof"]["api_key_explicit"] is False  # a project file's: no foreign host
+    sys.modules["roles"].provider = lambda cwd, harness="claude-code": {
+        "name": "openai", "base_url": "https://llm.example/v1", "recheck_days": 30, "api_key_env": "MINE",
+        "sources": {"api_key_env": "global", "base_url": "global"}}
+    dispatch.recheck_lines(tmp_path)
+    assert seen["prof"]["api_key_explicit"] is True  # both from the user's global settings
 
 
 def test_recheck_uses_model_id_and_plan_host(monkeypatch, tmp_path):
@@ -116,3 +128,16 @@ def test_plan_host_reaches_roles(monkeypatch, tmp_path):
         assert dispatch.plan_harness(str(plan)) == "gemini"
     finally:
         routing.use_host("")
+
+
+def test_dispatch_shows_due_price_rechecks(monkeypatch, tmp_path):
+    """F-A-2: the due PRICE RECHECK lines of the resolved model ids go to stderr with the RECHECK lines."""
+    import json
+    import prices
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    prices.remember("gpt-6.2-sol", 1.0, 2.0, "user")
+    path = tmp_path / "home" / "model-prices.json"
+    path.write_text(json.dumps({"gpt-6.2-sol": dict(json.loads(path.read_text())["gpt-6.2-sol"], date="2020-01-01")}))
+    fake(monkeypatch, lambda *a, **k: [])
+    lines = dispatch.recheck_lines(tmp_path)
+    assert len(lines) == 1 and lines[0].startswith("PRICE RECHECK: model=gpt-6.2-sol old=1/2")

@@ -22,7 +22,7 @@ import prices  # noqa: E402
 
 TIMEOUT = 5
 MAX_PAGES = 20  # a model list longer than this many pages is "too long to check", never "missing"
-NOT_IDS = frozenset({"small", "mid", "large", "haiku", "sonnet", "opus"})  # sizes and aliases are never listed
+NOT_IDS = prices.NOT_IDS  # sizes and aliases are never listed
 
 
 def _path() -> Path:
@@ -162,7 +162,10 @@ def _record_error(provider: str, reason: str) -> None:
     base.write_json(_path(), data)
 
 
-def findings(provider: str, profile: dict, slots: dict, base_url: str | None = None, days: int = 30) -> list:
+def findings(provider: str, profile: dict, slots: dict, base_url: str | None = None, days: int = 30,
+             cached_only: bool = False) -> list:
+    """The RECHECK lines for the models in `slots` {slot: id}. `cached_only` reads model-checks.json only: it never
+    fetches the model list and never writes the file (the run report)."""
     used = {s: m for s, m in slots.items() if m and m not in NOT_IDS}
     entry = _load().get(provider)
     entry = entry if isinstance(entry, dict) else {}
@@ -174,11 +177,16 @@ def findings(provider: str, profile: dict, slots: dict, base_url: str | None = N
         return [f"RECHECK ASK: {provider} publishes no model list: ask the user whether {m} ({s}) is still right, "
                 f"or search the web; then: superlite-cli agent_roles recheck confirm {provider}"
                 for s, m in used.items()]
-    ids, why = list_models(profile, base_url)
+    if cached_only:
+        cached = entry.get("models")
+        ids, why = (cached, "") if cached else (None, "no cached model list")
+    else:
+        ids, why = list_models(profile, base_url)
     if ids is None:
-        _record_error(provider, why)
+        if not cached_only:
+            _record_error(provider, why)
         return [f"RECHECK: {provider} could not check models ({why}), last confirmed {entry.get('confirmed') or 'never'}"]
     missing = [f"RECHECK: {provider} no longer lists {m} ({s})" for s, m in used.items() if m not in ids]
-    if not missing:
+    if not missing and not cached_only:
         confirm(provider, ids)
     return missing

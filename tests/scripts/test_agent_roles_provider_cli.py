@@ -214,23 +214,37 @@ def test_status_hides_a_key_that_would_not_be_sent(capsys, env):
     _rc, out, _ = run(capsys, "status")
     line = next(l for l in out.splitlines() if l.startswith("provider: "))
     assert "api_key_env" not in line
-    assert run(capsys, "set", "provider", "api_key_env=MY_LOCAL_KEY")[0] == 0
+    assert run(capsys, "set", "provider", "api_key_env=MY_LOCAL_KEY")[0] == 0  # both from the project file: no key
     _rc, out, _ = run(capsys, "status")
-    assert "api_key_env=MY_LOCAL_KEY (project)" in out
+    line = next(l for l in out.splitlines() if l.startswith("provider: "))
+    assert "api_key_env" not in line
+    assert ("api_key_env ignored for localhost: set base_url and api_key_env in your global settings "
+            "to send a key there") in out.splitlines()
+    assert run(capsys, "set", "provider", "base_url=http://localhost:11434/v1", "api_key_env=MY_LOCAL_KEY", "--global")[0] == 0
+    assert run(capsys, "unset", "provider")[0] == 0  # the project file no longer overrides the global one
+    _rc, out, _ = run(capsys, "status")
+    assert "api_key_env=MY_LOCAL_KEY (global)" in out and "api_key_env ignored" not in out
     assert run(capsys, "set", "provider", "base_url=https://openrouter.ai/api/v1")[0] == 0
     assert run(capsys, "unset", "provider")[0] == 0
+    assert run(capsys, "unset", "provider", "--global")[0] == 0
     assert run(capsys, "set", "provider", "name=openai-compatible")[0] == 0
     _rc, out, _ = run(capsys, "status")
     assert "api_key_env=OPENROUTER_API_KEY (profile)" in out
 
 
-def test_status_rechecks_only_configured_models(capsys, env, fakes):
-    run(capsys, "set", "provider", "name=openai")
+def test_status_rechecks_only_configured_models(capsys, env, fakes, monkeypatch):
+    real = roles.provider
+    monkeypatch.setattr(roles, "provider", lambda cwd, harness="claude-code": dict(
+        real(cwd, harness), name="anthropic"))
     run(capsys, "status")
-    assert fakes["findings"][-1][1] == {}
+    assert fakes["findings"][-1][1] == {}  # Claude with no settings: the default aliases are not rechecked
     run(capsys, "set", "review", "model=large")
     run(capsys, "status")
     assert list(fakes["findings"][-1][1]) == ["review"]
+    monkeypatch.setattr(roles, "provider", real)
+    run(capsys, "unset", "review")
+    run(capsys, "status")
+    assert fakes["findings"][-1][1]["fix.tier1"] == "gpt-6.2-sol"  # a non-Claude provider's default ids are rechecked
 
 
 def test_default_open_models_need_a_probe(capsys, env):
@@ -264,3 +278,27 @@ def test_status_keeps_showing_a_recorded_recheck_failure_during_backoff(capsys, 
     run(capsys, "set", "review", "model=large")
     _rc, out, _ = run(capsys, "status")
     assert "RECHECK: openai could not check models (timed out), last confirmed 2020-01-01" in out.splitlines()
+
+
+def test_status_and_resolve_show_due_price_rechecks(capsys, env, monkeypatch):
+    """F-A-2: a remembered price past its recheck interval shows up outside the lint, for the resolved ids only."""
+    import prices
+    rc_stub = types.ModuleType("recheck")  # no model-list network
+    rc_stub.findings = lambda *a, **k: []
+    monkeypatch.setitem(sys.modules, "recheck", rc_stub)
+    assert run(capsys, "set", "provider", "name=openai")[0] == 0
+    assert run(capsys, "set", "review", "model=large")[0] == 0
+    prices.remember("gpt-6.3-astra", 1.0, 2.0, "user")
+    prices.remember("gpt-unused", 1.0, 2.0, "user")
+    path = Path(os.environ["SUPERLITE_HOME"]) / "model-prices.json"
+    data = json.loads(path.read_text())
+    for m in data:
+        data[m]["date"] = "2020-01-01"
+    path.write_text(json.dumps(data))
+    _rc, out, _ = run(capsys, "status")
+    got = [l for l in out.splitlines() if l.startswith("PRICE RECHECK: ")]
+    assert got and all("model=gpt-6.3-astra " in l for l in got) and "gpt-unused" not in out
+    _rc, out, _ = run(capsys, "resolve", "review")
+    assert "PRICE RECHECK: model=gpt-6.3-astra old=1/2" in out
+    prices.remember("gpt-6.3-astra", 1.0, 2.0, "user")  # fresh again: silent
+    assert "PRICE RECHECK" not in run(capsys, "status")[1]
