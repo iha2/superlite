@@ -3,6 +3,7 @@
 
     superlite-cli prices show [MODEL]
     superlite-cli prices set MODEL input=N output=N source=S [cache_read=N cache_write=N cache_write_1h=N]
+    superlite-cli prices set MODEL local=true       (the model runs on your machine: costs 0)
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
 
@@ -18,10 +19,12 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import date, datetime
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import base  # noqa: E402
 import history  # noqa: E402
 import project_config  # noqa: E402
 import providers  # noqa: E402
@@ -30,7 +33,7 @@ TIMEOUT = 5
 NOT_IDS = frozenset({"small", "mid", "large", "haiku", "sonnet", "opus"})  # sizes and aliases: never listed or priced
 CACHE_SECONDS = 86400
 RECHECK_DAYS = 30
-SET_KEYS = ("input", "output", "source", "cache_read", "cache_write", "cache_write_1h")
+SET_KEYS = ("input", "output", "source", "cache_read", "cache_write", "cache_write_1h", "local")
 
 
 class PricesError(Exception):
@@ -79,11 +82,29 @@ def _read(name: str) -> dict:
 
 
 def _write(name: str, data: dict) -> None:
-    path = history.home() / name
+    base.write_json(history.home() / name, data)  # a unique temp file per writer, then an atomic replace
+
+
+@contextmanager
+def _locked(name: str):
+    """Serialise a read-modify-write of one shared home store across processes (a `<name>.lock` file, as the
+    session registry does); the lock is not re-entrant, so hold it only around one store at a time."""
+    path = history.home() / (name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    with open(path, "a+b") as fh:
+        base._lock(fh)
+        try:
+            yield
+        finally:
+            base._unlock(fh)
+
+
+def _update(name: str, apply) -> None:
+    """Re-read store `name` under its lock, let apply(data) change it, write it back."""
+    with _locked(name):
+        data = _read(name)
+        apply(data)
+        _write(name, data)
 
 
 def _entry(input_, output, source, cache_read=None, cache_write=None, when=None, cache_write_1h=None) -> dict:
@@ -194,18 +215,17 @@ def _live(model: str, profile: dict, base_url, cached_only: bool = False):
         body, _ = _get(url, key_env)
         if body is None:
             _FAILED.add(url)
-            cache[url] = dict(hit if isinstance(hit, dict) else {}, failed_at=time.time())
             try:
-                _write("price-cache.json", cache)
-            except OSError:
+                _update("price-cache.json", lambda c: c.__setitem__(
+                    url, dict(c[url] if isinstance(c.get(url), dict) else {}, failed_at=time.time())))
+            except (OSError, PricesError):
                 pass
             return None
         _FAILED.discard(url)
         table = _parse_list(body)
-        cache[url] = {"fetched": time.time(), "prices": table}
         try:
-            _write("price-cache.json", cache)
-        except OSError:
+            _update("price-cache.json", lambda c: c.__setitem__(url, {"fetched": time.time(), "prices": table}))
+        except (OSError, PricesError):
             pass
     row = table.get(model)
     if not isinstance(row, dict):
@@ -238,22 +258,31 @@ def price_for(model: str, profile: dict | None = None, base_url: str | None = No
     if isinstance(known, dict):
         return known
     url = base_url or (profile or {}).get("base_url")
-    if providers.is_local(url) and not is_cloud(model):  # Ollama Cloud tags are billed even through localhost
+    # a localhost endpoint alone proves nothing (a proxy can forward to paid models): free only for the profile's own
+    # local ids (never an Ollama Cloud tag); anything else is free only when the user marked it (`prices set M local=true`)
+    if providers.is_local(url) and not is_cloud(model) and model in set((profile or {}).get("sizes_local", {}).values()):
         return _entry(0, 0, "local", 0, 0)
     return _live(model, profile, base_url) if profile else None
 
 
 def needed_line(model: str, provider: str) -> str:
+    """The ask for a missing price; after `prices skip MODEL` the report-only PRICE SKIPPED line instead (no question,
+    and the cost stays unpriced)."""
+    row = _skip_row(model)
+    if row:
+        until = (row[0] + timedelta(days=row[1])).isoformat()
+        return f"PRICE SKIPPED: model={model} provider={provider} (skipped by the user until {until})"
     return (f"PRICE NEEDED: model={model} provider={provider}: ask the user in the chat: give the price, "
             "search the web (show the source, they confirm) or skip; then: "
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
 
 
 def remember(model: str, input: float, output: float, source: str, cache_read: float | None = None,
-             cache_write: float | None = None, cache_write_1h: float | None = None) -> None:
-    data = _read("model-prices.json")
-    data[model] = _entry(input, output, source, cache_read, cache_write, cache_write_1h=cache_write_1h)
-    _write("model-prices.json", data)
+             cache_write: float | None = None, cache_write_1h: float | None = None, local: bool = False) -> None:
+    entry = _entry(input, output, source, cache_read, cache_write, cache_write_1h=cache_write_1h)
+    if local:
+        entry["local"] = True  # the user's word that this model runs on their machine: never rechecked
+    _update("model-prices.json", lambda data: data.__setitem__(model, entry))
 
 
 def due(model: str, days: int = RECHECK_DAYS) -> bool:
@@ -281,9 +310,7 @@ def skipped(model: str) -> bool:
 
 
 def skip(model: str, days: int = RECHECK_DAYS) -> None:
-    data = _read("price-skips.json")
-    data[model] = {"date": date.today().isoformat(), "days": int(days)}
-    _write("price-skips.json", data)
+    _update("price-skips.json", lambda data: data.__setitem__(model, {"date": date.today().isoformat(), "days": int(days)}))
 
 
 def _pair(row: dict) -> str:
@@ -302,7 +329,7 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
         row = _read("model-prices.json").get(model)
     except PricesError:
         return None
-    if not isinstance(row, dict) or _project(model) or not due(model, days) or skipped(model):
+    if not isinstance(row, dict) or row.get("local") or _project(model) or not due(model, days) or skipped(model):
         return None
     live = _live(model, profile, base_url, cached_only) if profile else None
     if live and cached_only:
@@ -351,7 +378,15 @@ def recheck_lines(profile: dict, base_url: str | None, resolved: dict, days: int
 
 
 USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N source=S "
-         "[cache_read=N cache_write=N cache_write_1h=N] | unset MODEL | skip MODEL [--days N]")
+         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N]")
+
+
+def _set_local(model: str, fields: dict) -> None:
+    """`prices set MODEL local=true`: the user says this model runs on their machine, so it costs 0 (source user)."""
+    if set(fields) != {"local"} or fields["local"].strip().lower() != "true":
+        raise PricesError("local=true takes no other key: prices set MODEL local=true")
+    remember(model, 0, 0, "user", 0, 0, local=True)
+    print(f"prices: set {model} input=0 output=0 (user, local)")
 
 
 def _set(args: list) -> None:
@@ -363,6 +398,8 @@ def _set(args: list) -> None:
         if not eq or key not in SET_KEYS:
             raise PricesError(f"unknown key {key!r} (use {', '.join(SET_KEYS)})")
         fields[key] = value
+    if "local" in fields:
+        return _set_local(args[0], fields)
     if not {"input", "output", "source"} <= set(fields):
         raise PricesError("set needs input=, output= and source=")
     if not fields["source"].strip():
@@ -417,13 +454,11 @@ def _run(argv: list) -> None:
     if verb == "set":
         _set(rest)
     elif verb == "unset" and rest:
-        data, skips = _read("model-prices.json"), _read("price-skips.json")
-        if rest[0] not in data and rest[0] not in skips:
+        found = []
+        for store in ("model-prices.json", "price-skips.json"):
+            _update(store, lambda data: found.append(data.pop(rest[0], None) is not None))
+        if not any(found):
             raise PricesError(f"unset: no remembered price or skip for {rest[0]}")
-        data.pop(rest[0], None)
-        skips.pop(rest[0], None)
-        _write("model-prices.json", data)
-        _write("price-skips.json", skips)
     elif verb == "skip":
         _skip_cmd(rest)
     elif verb == "show":

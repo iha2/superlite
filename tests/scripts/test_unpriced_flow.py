@@ -200,3 +200,47 @@ def test_budget_line_prints_n_a_not_zero_dollars_when_unpriced(tmp_path, claude_
     out = run(BUDGET, "--plan", p, "--dir", sl, cwd=tmp_path).out
     first = out.splitlines()[0]
     assert "n/a" in first and "$0.00" not in first and "% of cap" not in first
+
+
+def test_p94_p95_explicit_cache_write_zero_and_1h_are_kept():
+    """P94/P95: an explicit cache_write=0 stays 0 (no input x 1.25); a stored cache_write_1h is not replaced by input x 2."""
+    t = metrics._tuple({"input": 10, "output": 20, "cache_write": 0, "cache_write_1h": 7}, 1.0, {})
+    assert t[2] == 0.0 and t[3] == 7.0
+    t = metrics._tuple({"input": 10, "output": 20}, 1.0, {})
+    assert t[2] == 12.5 and t[3] == 20.0  # absent: derived from input
+
+
+def test_p95_live_card_carries_cache_write_1h(monkeypatch):
+    monkeypatch.setattr(prices, "price_for", lambda name, *a, **k: {"input": 3, "output": 15, "cache_write": 3.75, "cache_write_1h": 5} if name == "sonnet" else None)
+    assert metrics._live_cfg()["models"]["sonnet"]["cache_write_1h"] == 5
+
+
+def test_p96_cost_rows_use_the_snapshot_not_the_agent_name(tmp_path, monkeypatch):
+    """P96: a type whose snapshot slot has a size but no model id is unpriced, not the agent name's family."""
+    monkeypatch.chdir(tmp_path)
+    run = _snapshot(tmp_path, {"fix.tier1": {"model": "large"}}, {"fixer-sonnet": "fix.tier1"})
+    (run / "metrics.jsonl").write_text(json.dumps(
+        {"ev": "launch", "t": 1, "agent_id": "a", "type": "fixer-sonnet", "model": "", "desc": "x"}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(metrics, "load_prices", lambda *a, **k: {"sonnet": (1, 1, 1, 1, 1)})
+    monkeypatch.setattr(metrics, "agent_records", lambda d: [{"agent": "a", "type": "fixer-sonnet", "model": "", "segments": [
+        {"model": "", "tok": {**metrics._empty(), "input": 100}}]}])
+    assert cost._rows_from_metrics(run)[0]["usd"] is None
+
+
+def test_p97_reconcile_unpriced_prints_comparison_unavailable(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(metrics, "reconcile", lambda *a, **k: {"diff_usd": None, "unpriced": ["deepseek/foo-1"], "diff_pct": None})
+    assert metrics.main(["--dir", str(tmp_path), "--reconcile", str(tmp_path / "log")]) == 0
+    assert "comparison unavailable (unpriced: deepseek/foo-1)" in capsys.readouterr().out
+
+
+def test_p97_reconcile_with_unpriced_and_a_stream_total_does_not_crash(tmp_path):
+    (tmp_path / "metrics.jsonl").write_text("", encoding="utf-8")
+    log = tmp_path / "s.jsonl"
+    log.write_text(json.dumps({"total_cost_usd": 1.5}) + "\n", encoding="utf-8")
+    monkey = metrics.agents_spend
+    metrics.agents_spend = lambda *a, **k: (0.0, ["deepseek/foo-1"])
+    try:
+        r = metrics.reconcile(tmp_path, log, {})
+    finally:
+        metrics.agents_spend = monkey
+    assert r["diff_usd"] is None and r["diff_pct"] is None

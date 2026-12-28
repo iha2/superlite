@@ -13,7 +13,10 @@ def provider_ctx(host: str = "claude-code") -> tuple:
     try:
         import roles
         prov = roles.provider(Path.cwd(), host if host in roles.HARNESSES else "claude-code")
-        return prov["name"], providers.load(prov["name"]), prov.get("base_url")
+        profile = dict(providers.load(prov["name"]))
+        profile["api_key_env"] = prov.get("api_key_env")  # the configured key and its source flag, as run_context
+        profile["api_key_explicit"] = roles.key_explicit(prov)
+        return prov["name"], profile, prov.get("base_url")
     except (ImportError, ValueError, OSError):
         return providers.for_harness(host), None, None
 

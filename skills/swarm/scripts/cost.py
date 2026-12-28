@@ -204,7 +204,8 @@ def _rows_from_metrics(run_dir: Path) -> list:  # O(A + B)
             for k in tok:
                 tok[k] += (s.get("tok") or {}).get(k) or 0
         model = a.get("model") or next((s["model"] for s in a.get("segments") or [] if s.get("model")), "")
-        price, fam = _rate(model or metrics.type_family(a.get("type"), sl), a.get("type"), prices)
+        slotted = bool(metrics._run_slot(a.get("type"), sl)[0])  # the run's snapshot names this type's slot: no legacy name fallback
+        price, fam = _rate(model or metrics.type_family(a.get("type"), sl), None if slotted else a.get("type"), prices)
         fam = fam or "unknown"
         start = (a.get("start_ms") or 0) / 1000.0
         stop = (a.get("stop_ms") or a.get("start_ms") or 0) / 1000.0

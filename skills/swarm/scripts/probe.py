@@ -12,10 +12,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base  # noqa: E402
 import history  # noqa: E402
+import roles  # noqa: E402
 import state  # noqa: E402
 
 START = "PROBE-START"
 META = "probe.json"
+REPLY = "reply.txt"  # read-only probe: the coordinator saves the agent's reply here; check verifies it
+
+
+def read_only(slot: str) -> bool:
+    """True for a slot whose agent may only read (final_review: Read, Grep, Glob): it cannot edit or run a command."""
+    return str(slot).strip() in roles.ALLOWED_ONLY
 
 
 def _results_path() -> Path:
@@ -35,26 +42,37 @@ def _prompt(nonce: str) -> str:
             f"and keep the other line; 3) run the command: echo ran-{nonce} > ran.txt ; then reply DONE.")
 
 
+def _read_prompt() -> str:
+    return ("Probe task. In your working folder: read probe.txt, then reply with the TOKEN-... value from its second line, "
+            "exactly as written, and nothing else. Edit nothing and run no command.")
+
+
 def prepare(slot: str, resolved: dict, cwd: Path) -> dict:
-    """Write the probe folder under the run folder and return {folder (relative to cwd), nonce, line}."""
+    """Write the probe folder under the run folder and return {folder (relative to cwd), nonce, line, reply}.
+
+    A read-only slot (final_review) gets a read-and-report probe: its prompt does not carry the nonce, `reply` is the
+    path (relative to cwd) where the coordinator saves the agent's reply for check; other slots get "" (read, edit, run)."""
     cwd = Path(cwd)
+    ro = read_only(slot)
     slot = re.sub(r"[^A-Za-z0-9._-]+", "-", str(slot)).strip(".-") or "slot"  # slot names a folder: no separators
     nonce = secrets.token_hex(3)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     folder = state.path(cwd, "probes") / "roles" / f"{slot}-{stamp}-{nonce}"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "probe.txt").write_text(f"{START}\nTOKEN-{nonce}\n", encoding="utf-8", newline="\n")
+    token = secrets.token_hex(3) if ro else nonce  # the folder name carries the nonce: a read-only probe reports a different secret
+    (folder / "probe.txt").write_text(f"{START}\nTOKEN-{token}\n", encoding="utf-8", newline="\n")
     agent = resolved.get("agent", "")
     model = resolved.get("model_id") or resolved.get("model") or ""
     base.write_json(folder / META, {"slot": slot, "nonce": nonce, "agent": agent, "model": model,
-                                    "provider": resolved.get("provider", "")})
+                                    "provider": resolved.get("provider", ""), "read_only": ro, "token": token})
     rel = _rel(folder, cwd)
     args = [f"subagent_type={json.dumps(agent)}"] if agent and agent != "main" else []
     if model:  # the resolved id, the one recorded above; a size like "mid" is no model name to the host
         args.append(f"model={json.dumps(str(model))}")
     args.append(f'description="probe {slot}"')
-    args.append("prompt=" + json.dumps(f"Work in the folder {rel}. {_prompt(nonce)}"))
-    return {"folder": rel, "nonce": nonce, "line": f"Agent({', '.join(args)})"}
+    task = _read_prompt() if ro else _prompt(nonce)
+    args.append("prompt=" + json.dumps(f"Work in the folder {rel}. {task}"))
+    return {"folder": rel, "nonce": nonce, "line": f"Agent({', '.join(args)})", "reply": f"{rel}/{REPLY}" if ro else ""}
 
 
 def _read(path: Path) -> str | None:
@@ -62,6 +80,19 @@ def _read(path: Path) -> str | None:
         return path.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return None
+
+
+def _verdict_read(folder: Path, token: str) -> str | None:
+    """Read-only probe: the saved reply must report the token from probe.txt."""
+    text = _read(folder / "probe.txt")
+    if text is None or f"TOKEN-{token}" not in text:
+        return "read: probe.txt is missing or changed"
+    reply = _read(folder / REPLY)
+    if reply is None:
+        return f"read: {REPLY} is missing (save the agent's reply to {REPLY} in the probe folder)"
+    if f"TOKEN-{token}" not in reply:
+        return "read: the reply does not report the token in probe.txt"
+    return None
 
 
 def _verdict(folder: Path, nonce: str) -> str | None:
@@ -85,7 +116,8 @@ def check(folder: Path) -> dict:
     meta = base.read_json(folder / META, None)
     if not isinstance(meta, dict) or not meta.get("nonce"):
         return {"result": "fail", "step": "read: probe folder has no probe.json (run the probe first)"}
-    step = _verdict(folder, meta["nonce"])
+    step = (_verdict_read(folder, meta.get("token") or meta["nonce"]) if meta.get("read_only")
+            else _verdict(folder, meta["nonce"]))
     res = {"result": "fail" if step else "pass", "step": step}
     path = _results_path()
     data = base.read_json(path, {})

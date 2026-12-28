@@ -194,11 +194,11 @@ def agent_line(brief: Path, tid: str) -> str:
     import roles
     import routing
     agent, extra = routing.tier_agent(routing.load_cfg(), "haiku"), ""
-    if routing.tier_suffix("haiku"):
+    suffix = routing.tier_suffix("haiku")
+    if suffix:
         r = roles.resolve("implement.mechanical", Path.cwd(), routing._harness())
-        if (r["sources"]["model"] != "default" or r["sources"]["effort"] != "default" or r["sources"]["agent"] != "default"
-                or r["provider"] != "anthropic"):  # a non-Claude provider's default model id goes out too
-            extra = f' model="{r["model"] if r["provider"] == "anthropic" else r["model_id"] or r["model"]}", effort="{r["effort"]}",'
+        if " model=" in suffix or " effort=" in suffix:  # the suffix prints a model: send the resolved id, never a size like "small"
+            extra = f' model="{r["model_id"] or r["model"]}", effort="{r["effort"]}",'
         if r["instructions"]:  # the role's extra instructions go with the task, as for every other implementer
             prompt += f" Role instructions (implement.mechanical): {r['instructions']}"
     return f'Agent(subagent_type="{agent}",{extra} description="{tid} Wave 0 skeleton", prompt={json.dumps(prompt)})'
@@ -221,8 +221,10 @@ def write_brief(plan_path: str, out_path: str | None = None):  # O(L + q*s)
     plan = pt.Plan.load(plan_path)
     task = find_wave0(plan)
     tid = task.id if task else "T0"
+    import dispatch
     import roles
-    roles.snapshot(Path.cwd())  # invalid settings fail before any file is written; hooks read the fresh snapshot
+    # the plan's harness ($SUPERLITE_HOST wins) for the snapshot and the agent line; invalid settings fail before any file is written
+    roles.snapshot(Path.cwd(), dispatch.plan_harness(plan_path))  # hooks read the fresh snapshot
     added = write_gitignore(plan, plan_path)  # before any agent runs
     out = Path(out_path) if out_path else sl_dir(plan_path) / "briefs" / "wave0.md"
     out.parent.mkdir(parents=True, exist_ok=True)

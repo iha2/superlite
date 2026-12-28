@@ -293,6 +293,9 @@ def _probe(cwd: Path, args) -> int:
         return 0 if res["result"] == "pass" else 1
     out = probe.prepare(slot, roles.resolve(slot, cwd, _harness(args)), cwd)
     print(out["line"])
+    if out.get("reply"):  # a read-only agent cannot write: the coordinator saves its reply for --check
+        print(f"then: save the agent's reply to {out['reply']}, then: superlite-cli agent_roles probe {slot} --check {out['folder']}")
+        return 0
     print(f"then: superlite-cli agent_roles probe {slot} --check {out['folder']}")
     return 0
 

@@ -159,3 +159,49 @@ def test_lint_line_under_openai_compatible_names_the_real_model(monkeypatch, tmp
     first, *needed = line.split("\n")
     assert "no price for:" in first and "sonnet" not in line and "haiku" not in line
     assert needed and all(n.startswith("PRICE NEEDED: model=") for n in needed)
+
+
+# ---- F-C-1: P98 P99 P105 ----
+
+OPUS = {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75, "source": "user", "date": "2026-12-27"}
+
+
+def test_p98_a_role_model_override_prices_the_execution_model_and_keeps_the_tier_timing(monkeypatch, tmp_path):
+    use_provider(monkeypatch, tmp_path, "anthropic")
+    (tmp_path / ".superlite" / "agents.json").write_text(json.dumps(
+        {"provider": {"name": "anthropic"}, "agents": {"implement.standard": {"model": "opus"}}}))
+    calls = recording_prices(monkeypatch, {"sonnet": SONNET, "opus": OPUS, "haiku": SONNET})
+    m = predict.load_models(models_file(tmp_path))
+    assert m["models"]["sonnet"]["input"] == 15.0 and m["models"]["sonnet"]["model_id"] == "opus"  # opus price
+    assert m["models"]["haiku"]["input"] == 2.0  # implement.mechanical is not overridden
+    assert m["models"]["sonnet"]["output_tps"] == 80  # timing stays the routing tier's
+    assert ("sonnet", "anthropic", None) not in calls
+
+
+def test_p99_the_plan_host_prices_predict_main_and_the_projection(monkeypatch, tmp_path):
+    from test_routing import mech_plan
+    use_provider(monkeypatch, tmp_path, "anthropic")
+    (tmp_path / ".superlite" / "agents.json").unlink()  # no settings: the plan's host picks the provider
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    plan = mech_plan(tmp_path, 2)
+    plan.write_text(plan.read_text() + "\n**Execution:** host=codex\n")
+    seen = []
+    real = predict.load_models
+    monkeypatch.setattr(predict, "load_models", lambda path=None, plan_path="", recheck=False:
+                        seen.append(plan_path) or real(path, plan_path, recheck))
+    recording_prices(monkeypatch, {})
+    predict.main(["--plan", str(plan)])
+    report.build_projection(plan)
+    assert seen.count(str(plan)) == 2  # predict.main and build_projection (load_coef may load models too)
+    calls = recording_prices(monkeypatch, {})
+    predict.load_models(plan_path=str(plan))
+    assert calls and all(c[1] == "openai" for c in calls)
+
+
+def test_p105_rates_profile_keeps_the_configured_key_env(monkeypatch, tmp_path):
+    import rates
+    use_provider(monkeypatch, tmp_path, "openai-compatible")
+    (tmp_path / ".superlite" / "agents.json").write_text(json.dumps(
+        {"provider": {"name": "openai-compatible", "api_key_env": "MY_GATEWAY_KEY"}}))
+    _, profile, _ = rates.provider_ctx()
+    assert profile["api_key_env"] == "MY_GATEWAY_KEY" and "api_key_explicit" in profile

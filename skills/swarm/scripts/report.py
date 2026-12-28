@@ -51,7 +51,7 @@ def build_projection(plan_path) -> dict:  # O(n*(n + e) + n*M)
     """The forecast: per-task minutes and cost, run totals, wall-clock (CPM build minutes) and the critical path."""
     plan = pt.Plan.load(str(plan_path))
     rep = pt.schedule_report(plan, pt.build_parser().parse_args(["schedule", "--plan", "x"]))
-    pred = predict.predict_plan(plan, predict.load_models(), predict.load_coef())
+    pred = predict.predict_plan(plan, predict.load_models(plan_path=str(plan_path)), predict.load_coef())
     times = rep["times"]
     tasks = {t: {"pred_min": round(times[t], 3), "model": (pred["tasks"].get(t) or {}).get("model"),
                  "cost_usd": ((pred["tasks"].get(t) or {}).get("cost") or {}).get("total")} for t in times}

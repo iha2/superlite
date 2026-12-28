@@ -162,6 +162,14 @@ def _record_error(provider: str, reason: str) -> None:
     base.write_json(_path(), data)
 
 
+def _record_listed(provider: str, ids: list) -> None:
+    """A fetched list with a model missing: keep the list (cached readers and today's resolves use it) but do not confirm."""
+    data = _load()
+    old = data.get(provider) if isinstance(data.get(provider), dict) else {}
+    data[provider] = {"confirmed": old.get("confirmed"), "models": ids, "error": None, "tried": _today()}
+    base.write_json(_path(), data)
+
+
 def findings(provider: str, profile: dict, slots: dict, base_url: str | None = None, days: int = 30,
              cached_only: bool = False) -> list:
     """The RECHECK lines for the models in `slots` {slot: id}. `cached_only` reads model-checks.json only: it never
@@ -177,9 +185,9 @@ def findings(provider: str, profile: dict, slots: dict, base_url: str | None = N
         return [f"RECHECK ASK: {provider} publishes no model list: ask the user whether {m} ({s}) is still right, "
                 f"or search the web; then: superlite-cli agent_roles recheck confirm {provider}"
                 for s, m in used.items()]
-    if cached_only:
-        cached = entry.get("models")
-        ids, why = (cached, "") if cached else (None, "no cached model list")
+    cached = entry.get("models")
+    if cached_only or (days > 0 and cached and not entry.get("error") and entry.get("tried") == _today()):
+        ids, why = (cached, "") if cached else (None, "no cached model list")  # listed today already: no refetch
     else:
         ids, why = list_models(profile, base_url)
     if ids is None:
@@ -187,6 +195,9 @@ def findings(provider: str, profile: dict, slots: dict, base_url: str | None = N
             _record_error(provider, why)
         return [f"RECHECK: {provider} could not check models ({why}), last confirmed {entry.get('confirmed') or 'never'}"]
     missing = [f"RECHECK: {provider} no longer lists {m} ({s})" for s, m in used.items() if m not in ids]
-    if not missing and not cached_only:
-        confirm(provider, ids)
+    if not cached_only:
+        if not missing:
+            confirm(provider, ids)
+        elif ids != cached or entry.get("tried") != _today():
+            _record_listed(provider, ids)
     return missing

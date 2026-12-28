@@ -40,14 +40,9 @@ CHARS_PER_TOKEN = 3.5  # output_tokens in a transcript is an early snapshot of a
 
 def msg_chars(msg) -> int:  # O(content)
     """Characters the message produced: text, thinking and tool-call input (one message id spans several entries)."""
-    n = 0
-    for b in msg.get("content") or []:
-        if not isinstance(b, dict):
-            continue
-        n += len(b.get("text") or "") + len(b.get("thinking") or "")
-        if b.get("type") == "tool_use":
-            n += len(json.dumps(b.get("input") or {}))
-    return n
+    bs = [b for b in msg.get("content") or [] if isinstance(b, dict)]
+    return sum(len(b.get("text") or "") + len(b.get("thinking") or "")
+               + (len(json.dumps(b.get("input") or {})) if b.get("type") == "tool_use" else 0) for b in bs)
 
 
 FIXER = re.compile(r"fixer|\bfix(?:es|ed)?\b|F-T\d+-\d+|re-?dispatch|rework", re.I)
@@ -99,8 +94,9 @@ def type_family(agent_type, sl_dir=None) -> str | None:
 
 
 def _tuple(m: dict, per: float, mult: dict) -> tuple:
-    w5 = m.get("cache_write_5m", m.get("cache_write") or m["input"] * mult.get("5m", 1.25))
-    w1 = m.get("cache_write_1h", m["input"] * mult.get("1h", 2.0))
+    pick = lambda *ks: next((m[k] for k in ks if m.get(k) is not None), None)  # an explicit 0 counts
+    w5, w1 = pick("cache_write_5m", "cache_write"), pick("cache_write_1h")
+    w5, w1 = m["input"] * mult.get("5m", 1.25) if w5 is None else w5, m["input"] * mult.get("1h", 2.0) if w1 is None else w1
     return tuple(float(x) / per for x in (m["input"], m["output"], w5, w1, m.get("cache_read") or 0.0))
 
 
@@ -111,7 +107,7 @@ def _live_cfg() -> dict:
     for name in FAMILIES:
         p = price_store.price_for(name)
         if p and p.get("input") is not None and p.get("output") is not None:
-            models[name] = {k: p[k] for k in ("input", "output", "cache_read", "cache_write") if p.get(k) is not None}
+            models[name] = {k: p[k] for k in ("input", "output", "cache_read", "cache_write", "cache_write_1h") if p.get(k) is not None}
     return {"per_tokens": 1_000_000, "models": models}
 
 
@@ -165,9 +161,8 @@ def _empty() -> dict:
 
 
 def _text_of(content) -> str:  # O(content)
-    if isinstance(content, str):
-        return content
-    return " ".join(b.get("text") or "" for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+    return content if isinstance(content, str) else " ".join(
+        b.get("text") or "" for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
 
 
 def read_jsonl(path) -> list:  # O(bytes)
@@ -424,7 +419,7 @@ def reconcile(sl_dir, stream_log, prices=None) -> dict:  # O(M + B + log)
     mine = round((co["cost_usd"] if co else 0.0) + ag, 6)
     diff = None if truth is None or unpriced else round(mine - truth, 6)  # a partial sum has no honest difference
     return {"metrics_usd": mine, "coordinator_usd": co["cost_usd"] if co else None, "agents_usd": ag,
-            "stream_usd": truth, "unpriced": unpriced, "diff_usd": diff, "diff_pct": None if not truth else round(100.0 * diff / truth, 2),
+            "stream_usd": truth, "unpriced": unpriced, "diff_usd": diff, "diff_pct": None if not truth or diff is None else round(100.0 * diff / truth, 2),
             "higher": None if diff is None else ("metrics" if diff > 0 else "stream" if diff < 0 else "equal")}
 
 
@@ -571,7 +566,9 @@ def main(argv=None):  # O(M + B)
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     if a.reconcile:
-        print(json.dumps(reconcile(a.dir, a.reconcile), indent=1))
+        rec = reconcile(a.dir, a.reconcile)
+        print(json.dumps(rec, indent=1))
+        print(f"comparison unavailable (unpriced: {', '.join(rec['unpriced'])})" if rec["diff_usd"] is None and rec["unpriced"] else "", end="")
         return 0
     if not (Path(a.dir) / "metrics.jsonl").is_file():
         print(f"metrics: no metrics.jsonl in {a.dir} (--dir is the {state.DIR_NAME} folder itself)", file=sys.stderr)

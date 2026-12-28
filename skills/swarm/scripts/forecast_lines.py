@@ -9,12 +9,18 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 
-def _run_setting(plan_path: str) -> dict:
-    """The effective provider setting (roles.provider) of this run: the settings' provider, else the plan host's."""
+def _harness(plan_path: str) -> str:
+    """The harness of the plan's host (claude-code when it names none)."""
     import host_models
     import roles
     host = (host_models.detect_host(plan_path or None) or "").strip().lower()
-    return roles.provider(Path.cwd(), host if host in roles.HARNESSES else "claude-code")
+    return host if host in roles.HARNESSES else "claude-code"
+
+
+def _run_setting(plan_path: str) -> dict:
+    """The effective provider setting (roles.provider) of this run: the settings' provider, else the plan host's."""
+    import roles
+    return roles.provider(Path.cwd(), _harness(plan_path))
 
 
 def _run_provider(plan_path: str) -> str:
@@ -23,7 +29,7 @@ def _run_provider(plan_path: str) -> str:
 
 
 def run_context(plan_path: str = "") -> dict:
-    """{name, profile, base_url, days} for price lookups: the loaded provider profile (api_key_env as set, with
+    """{name, profile, base_url, days, harness} for price lookups: the loaded provider profile (api_key_env as set, with
     `api_key_explicit` when base_url and api_key_env both came from the global settings or the environment), the effective base_url and the recheck
     interval. Raises OSError, ValueError, KeyError or ProviderError when the settings are unusable."""
     import providers
@@ -33,7 +39,21 @@ def run_context(plan_path: str = "") -> dict:
     profile["api_key_env"] = setting["api_key_env"]
     profile["api_key_explicit"] = roles.key_explicit(setting)  # base_url and api_key_env both global or env
     return {"name": setting["name"], "profile": profile, "base_url": setting["base_url"],
-            "days": setting["recheck_days"]}
+            "days": setting["recheck_days"], "harness": _harness(plan_path)}
+
+
+def exec_model(ctx: dict, name: str) -> str | None:
+    """The model id a role's override runs a routing tier's tasks on (implement.standard.model=opus), else None.
+    Only a configured model counts; the tier (`name`) still fixes the timing."""
+    import roles
+    import routing
+    try:
+        r = roles.resolve(routing.tier_slot(name), Path.cwd(), ctx.get("harness") or "claude-code")
+    except (OSError, ValueError, ImportError):  # RolesError is a ValueError
+        return None
+    if (r.get("sources") or {}).get("model", "default") == "default" or not r.get("model_id"):
+        return None
+    return r["model_id"]
 
 
 def model_id(ctx: dict, name: str) -> str:

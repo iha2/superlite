@@ -13,6 +13,7 @@ import prices  # noqa: E402
 
 OR = {"name": "openai-compatible", "base_url": "https://openrouter.ai/api/v1", "price_list_url": "/models",
       "api_key_env": "OPENROUTER_API_KEY", "local": False}
+LOCAL_IDS = {"small": "qwen3.8:27b", "mid": "deepseek-v4.1-flash:cloud"}
 LIST = {"data": [{"id": "deepseek/deepseek-v4.1-flash",
                   "pricing": {"prompt": "0.0000003", "completion": "0.0000012", "input_cache_read": "0.00000003"}}]}
 
@@ -95,7 +96,7 @@ def test_project_superlite_json_price_wins(tmp_path):
 
 
 def test_local_is_zero():
-    prof = dict(OR, local=False)
+    prof = dict(OR, local=False, sizes_local=LOCAL_IDS)
     p = prices.price_for("qwen3.8:27b", prof, "http://localhost:11434/v1")
     assert p["input"] == 0.0 and p["source"] == "local"
 
@@ -242,16 +243,16 @@ def test_ollama_cloud_tag_is_billed_on_localhost():
     local = "http://localhost:11434/v1"
     for tag in ("deepseek-v4.1-flash:cloud", "deepseek-v4-pro:0813-cloud", "gpt-oss:120b-cloud"):
         assert prices.is_cloud(tag)
-        assert prices.price_for(tag, dict(OR, price_list_url=None), local) is None
+        assert prices.price_for(tag, dict(OR, price_list_url=None, sizes_local=LOCAL_IDS), local) is None
     assert not prices.is_cloud("qwen3.8:27b") and not prices.is_cloud("cloudy-model")
-    assert prices.price_for("qwen3.8:27b", OR, local)["source"] == "local"
+    assert prices.price_for("qwen3.8:27b", dict(OR, sizes_local=LOCAL_IDS), local)["source"] == "local"
 
 
 def test_local_check_is_the_providers_one():
     import providers
     assert not hasattr(prices, "_is_local") and not hasattr(prices, "LOCAL_HOSTS")
     assert providers.is_local("http://127.0.0.1:1/v1")
-    assert prices.price_for("m", OR, "http://127.0.0.1:1/v1")["input"] == 0.0
+    assert prices.price_for("m", dict(OR, sizes_local={"small": "m"}), "http://127.0.0.1:1/v1")["input"] == 0.0
 
 
 def _seen_auth(monkeypatch, profile, base_url=None, model="deepseek/deepseek-v4.1-flash"):
@@ -438,3 +439,43 @@ def test_cached_only_recheck_never_fetches_or_stores(monkeypatch, home):
     stale = (home / "model-prices.json").read_bytes()
     assert prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30, cached_only=True) is None  # unchanged
     assert (home / "model-prices.json").read_bytes() == stale
+
+
+# ---- F-C-1: P100 P101 P102 ----
+
+def test_p101_localhost_proves_nothing_a_proxy_model_is_unpriced_until_the_user_marks_it_local(capsys):
+    prof = dict(OR, price_list_url=None, sizes_local=LOCAL_IDS)
+    proxy = "http://localhost:4000/v1"  # a LiteLLM proxy that can forward to paid models
+    assert prices.price_for("gpt-6.2-sol", prof, proxy) is None
+    assert prices.price_for("qwen3.8:27b", None, proxy) is None  # no profile: no proof either
+    assert prices.main(["set", "gpt-6.2-sol", "local=true"]) == 0
+    got = prices.price_for("gpt-6.2-sol", prof, proxy)
+    assert (got["input"], got["output"], got["source"]) == (0.0, 0.0, "user")
+    assert prices.recheck_line("gpt-6.2-sol", prof, proxy, days=0) is None  # a local mark is never rechecked
+    assert prices.main(["set", "m", "local=false"]) == 2 and prices.main(["set", "m", "local=true", "input=1"]) == 2
+
+
+def test_p102_skipped_model_gets_a_report_only_line_and_stays_unpriced():
+    prices.skip("m1", 10)
+    line = prices.needed_line("m1", "openai")
+    until = (prices.date.today() + prices.timedelta(days=10)).isoformat()
+    assert line == f"PRICE SKIPPED: model=m1 provider=openai (skipped by the user until {until})"
+    assert prices.price_for("m1") is None
+    assert prices.needed_line("m2", "openai").startswith("PRICE NEEDED: model=m2 ")
+
+
+def test_p100_writers_use_unique_temp_files_and_serialise_updates(home, monkeypatch):
+    import threading
+    seen = []
+    real = prices.base.write_json
+    monkeypatch.setattr(prices.base, "write_json", lambda path, data: (seen.append(Path(path)), real(path, data)))
+    prices.remember("a", 1, 2, "user")
+    assert seen == [home / "model-prices.json"] and not list(home.glob("*.tmp"))  # base.write_json: unique temp names
+    assert (home / "model-prices.json.lock").exists()
+    models = [f"m{i}" for i in range(12)]
+    threads = [threading.Thread(target=prices.remember, args=(m, 1, 2, "user")) for m in models]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert set(json.loads((home / "model-prices.json").read_text())) == set(models) | {"a"}  # no lost update

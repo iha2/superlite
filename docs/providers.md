@@ -73,7 +73,7 @@ A non-default model needs a passing tool-use probe for its provider, model and a
 
 `PROBE NEEDED: <slot> model <id> has no passing probe: superlite-cli agent_roles probe <slot>`
 
-`agent_roles probe <slot>` prints the Agent line to run a small tool-using task; run it, then `agent_roles probe <slot> --check <folder>` records pass or fail in the home folder.
+`agent_roles probe <slot>` prints the Agent line to run a small tool-using task; run it, then `agent_roles probe <slot> --check <folder>` records pass or fail in the home folder. Most roles read a file, edit it and run one command. `final_review` may only read, so its probe asks it to read a file and reply with the token on its second line: save the agent's reply to the `reply.txt` path the command prints, then run `--check`.
 
 ## Handling the lines
 

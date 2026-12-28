@@ -57,6 +57,11 @@ def _context(plan_path: str = ""):  # the run's provider profile and base_url, o
         return None
 
 
+def _real_model(ctx, name: str) -> str:  # the model the tier's tasks run on: the role's override, else the tier's own id
+    import forecast_lines
+    return forecast_lines.exec_model(ctx, name) or forecast_lines.model_id(ctx, name)
+
+
 def _price_for(name: str, ctx=None):  # the live or remembered price of the real model id, or None
     try:
         import prices
@@ -64,17 +69,13 @@ def _price_for(name: str, ctx=None):  # the live or remembered price of the real
         return None
     if not ctx:
         return prices.price_for(name)
-    import forecast_lines
-    return prices.price_for(forecast_lines.model_id(ctx, name), ctx["profile"], ctx["base_url"])
+    return prices.price_for(_real_model(ctx, name), ctx["profile"], ctx["base_url"])
 
 
 def _apply_price(name: str, m: dict, ctx=None, notes=None) -> None:  # prices come only from price_for; speeds stay in the file
     for k in PRICE_KEYS + ("model_id",):
         m.pop(k, None)
-    real = name
-    if ctx:
-        import forecast_lines
-        real = forecast_lines.model_id(ctx, name)
+    real = _real_model(ctx, name) if ctx else name  # timing keeps the tier `name`; the price is the execution model's
     m["model_id"] = real  # the price is looked up (and PRICE NEEDED named) by this, not by the size alias
     if notes is not None and ctx:
         try:
@@ -423,7 +424,7 @@ def main(argv=None) -> int:  # O(S + n*M + N*M) plus file I/O
     ap.add_argument("--dry-run", action="store_true", help="with --refit: print, do not write")
     args = ap.parse_args(argv)
     try:
-        models = load_models(args.models)
+        models = load_models(args.models, plan_path=args.plan or "")
         coef = load_coef(args.coef)
         if args.refit:
             obs = load_observations(args.refit)

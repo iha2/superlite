@@ -112,6 +112,17 @@ def test_probe_prepare_and_check(capsys, env, fakes):
     assert fakes["check"] == ["somewhere"]
 
 
+def test_probe_read_only_slot_tells_the_coordinator_to_save_the_reply(capsys, env, fakes, monkeypatch):
+    """P103: a read-only probe's instruction line says where to save the agent's reply before --check."""
+    sys.modules["probe"].prepare = lambda slot, resolved, cwd: {
+        "folder": ".superlite/probes/roles/final_review-1", "nonce": "a1", "line": 'Agent(model="x")',
+        "reply": ".superlite/probes/roles/final_review-1/reply.txt"}
+    rc, out, _ = run(capsys, "probe", "final_review")
+    assert rc == 0 and out.splitlines()[1] == (
+        "then: save the agent's reply to .superlite/probes/roles/final_review-1/reply.txt, then: "
+        "superlite-cli agent_roles probe final_review --check .superlite/probes/roles/final_review-1")
+
+
 def test_recheck_confirm(capsys, env, fakes):
     rc, out, _ = run(capsys, "recheck", "confirm", "openai")
     assert rc == 0 and fakes["confirm"] == ["openai"]

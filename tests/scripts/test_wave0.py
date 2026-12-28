@@ -159,3 +159,31 @@ def test_lint_prints_log_line_and_unblocked_line_counts_as_dispatched(tmp_path):
     (tmp_path / ".superlite" / "progress.md").write_text("- unblocked: dispatched T0 T1 at 10:00:00; waiting on fixes: none\n", encoding="utf-8")
     again = run(SCRIPTS / "plan_tools.py", "lint", "--stable", "--plan", p, cwd=tmp_path).out
     assert again.rstrip().splitlines()[-1] == "DISPATCH NOW: T2"
+
+
+def test_wave0_names_the_resolved_model_id_for_a_provider_only_override(tmp_path, monkeypatch):
+    """P107: a provider override with default models prints the provider's id, never the raw size."""
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    (tmp_path / ".superlite").mkdir()
+    (tmp_path / ".superlite" / "agents.json").write_text(json.dumps({"provider": {"name": "openai"}}), encoding="utf-8")
+    p = plan(tmp_path, "**Tech stack:** Go", "go.mod", TS)
+    line = run(WAVE0, "--plan", p, cwd=tmp_path).out.splitlines()[0]
+    assert 'model="gpt-6-luna"' in line.split("prompt=")[0] and 'model="haiku"' not in line
+
+
+def test_wave0_resolves_the_plans_harness(tmp_path, monkeypatch):
+    """P108: the plan's Execution host picks the provider for the snapshot and the agent line; SUPERLITE_HOST wins."""
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    p = plan(tmp_path, "**Tech stack:** Go\n**Execution:** host=codex", "go.mod", TS)
+    cp = run(WAVE0, "--plan", p, cwd=tmp_path)
+    assert cp.returncode == 0, cp.both
+    snap = json.loads((tmp_path / ".superlite" / "agent-roles.resolved.json").read_text(encoding="utf-8"))
+    assert snap["slots"]["implement.mechanical"]["model_id"] == "gpt-6-luna"
+    assert 'model="gpt-6-luna"' in cp.out.splitlines()[0]
+    monkeypatch.setenv("SUPERLITE_HOST", "claude-code")  # the environment wins; Claude with no settings is unchanged
+    cp = run(WAVE0, "--plan", p, cwd=tmp_path)
+    assert "model=" not in cp.out.splitlines()[0].split("prompt=")[0]
+    snap = json.loads((tmp_path / ".superlite" / "agent-roles.resolved.json").read_text(encoding="utf-8"))
+    assert snap["slots"]["implement.mechanical"]["provider"] == "anthropic"

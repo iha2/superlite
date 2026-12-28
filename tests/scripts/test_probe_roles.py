@@ -86,3 +86,35 @@ def test_slot_cannot_escape_folder(cwd):
     folder = (cwd / got["folder"]).resolve()
     assert folder.parent == (cwd / got["folder"]).parent.resolve() and ".." not in got["folder"]
     assert '\\"' in got["line"]
+
+
+FINAL = {"agent": "superlite:final-reviewer", "model": "opus", "model_id": "gpt-6.3-astra", "provider": "openai"}
+
+
+def test_final_review_probe_is_read_only(cwd):
+    """P103: final_review may only Read/Grep/Glob, so its probe asks for no edit and no command; the reply is checked."""
+    out = probe.prepare("final_review", FINAL, cwd)
+    line = out["line"].lower()
+    assert "edit nothing" in line and "echo" not in line and "ran.txt" not in line
+    assert out["reply"] == f"{out['folder']}/reply.txt"
+    assert probe.prepare("review", R, cwd)["reply"] == ""  # other roles keep read, edit and run
+    f = cwd / out["folder"]
+    token = (f / "probe.txt").read_text().split("TOKEN-")[1].strip()
+    assert token not in out["line"] and token != out["nonce"]  # the folder name has the nonce: the reply needs the file's token
+    assert probe.check(f)["step"].startswith("read: reply.txt is missing")
+    (f / "reply.txt").write_text("nothing useful", encoding="utf-8")
+    assert probe.check(f)["step"].startswith("read: the reply does not report")
+    (f / "reply.txt").write_text(f"TOKEN-{out['nonce']}\n", encoding="utf-8")
+    assert probe.check(f)["result"] == "fail"  # the folder's nonce is not the token
+    (f / "reply.txt").write_text(f"TOKEN-{token}\n", encoding="utf-8")
+    assert probe.check(f) == {"result": "pass", "step": None}
+    assert probe.status("openai", "gpt-6.3-astra", "superlite:final-reviewer")["result"] == "pass"
+
+
+def test_read_only_probe_does_not_pass_on_edit_and_run_steps(cwd):
+    """The edit and run steps of the other roles are not asked of a read-only agent: a reply with the token is all."""
+    out = probe.prepare("final_review", FINAL, cwd)
+    f = cwd / out["folder"]
+    assert "PROBE-START" in (f / "probe.txt").read_text()  # nobody edits it
+    (f / "reply.txt").write_text("The token is " + (f / "probe.txt").read_text().split("\n")[1], encoding="utf-8")
+    assert probe.check(f)["result"] == "pass"

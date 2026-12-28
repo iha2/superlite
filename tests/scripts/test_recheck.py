@@ -381,3 +381,18 @@ def test_cached_only_findings_never_fetch_or_write(monkeypatch, env):
         "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]
     assert recheck.findings("openai", OPENAI, {"fix.tier1": "gpt-x"}, cached_only=True) == []
     assert path.read_bytes() == before and not calls
+
+
+def test_missing_model_keeps_the_fetched_list(monkeypatch, env):
+    """P106: a fetched list is saved even when a model is missing; cached readers see the finding, resolves do not refetch."""
+    c = serve(monkeypatch, {"data": [{"id": "x"}]})
+    want = ["RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)"]
+    assert recheck.findings("openai", OPENAI, SLOTS) == want
+    e = checks(env)["openai"]
+    assert e["models"] == ["x"] and e["confirmed"] is None and e["error"] is None
+    assert recheck.findings("openai", OPENAI, SLOTS, cached_only=True) == want
+    assert recheck.findings("openai", OPENAI, SLOTS) == want
+    assert len(c) == 1  # the second resolve used the saved list
+    assert len(serve(monkeypatch, {"data": [{"id": "gpt-6.2-sol"}]})) == 0
+    assert recheck.findings("openai", OPENAI, SLOTS, days=0) == []  # --now refetches, and a hit confirms
+    assert checks(env)["openai"]["confirmed"]
