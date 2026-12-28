@@ -215,7 +215,8 @@ def projected_model_rows(proj) -> list[str]:  # O(n + m log m)
     rows = [(m, v["cost_usd"], v["tasks"], MODEL_FILL) for m, v in by_cost(mix)]
     rows += [(str(m), None, v["tasks"], MODEL_FILL) for m, v in sorted(mix.items()) if v["cost_usd"] is None]
     total = proj.get("cost_usd")
-    gap = total - sum(r[1] for r in rows) if is_num(total) else 0.0
+    known = [r[1] for r in rows if is_num(r[1])]
+    gap = total - sum(known) if is_num(total) and len(known) == len(rows) else 0.0  # an n/a bar hides its share
     if gap >= CENT:
         rows.append(("other", gap, None, CONTEXT_FILL))
     return bars(rows)

@@ -303,3 +303,10 @@ def test_p153_unpriced_task_costs_are_n_a_bars_not_zero(tmp_path):
 def test_p153_projection_carries_the_unpriced_flag(tmp_path, monkeypatch):
     p, sl, proj, _ = linted(tmp_path, monkeypatch)
     assert all(isinstance(t["unpriced"], list) for t in proj["tasks"].values())
+
+
+def test_numeric_total_with_unpriced_task_does_not_raise():
+    proj = {"cost_usd": 1.0, "tasks": {"T1": {"model": "sonnet", "cost_usd": 0.5}, "T2": {"model": "gpt-x", "cost_usd": None}}}
+    shown = dict(re.findall(r'data-bar="([^"]+)".*?text-align: right; color: var\(--text-primary\);">([^<]+)<',
+                            run_widget.render_before(proj)))
+    assert shown == {"sonnet": "$0.50", "gpt-x": "n/a"}

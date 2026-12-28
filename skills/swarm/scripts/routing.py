@@ -176,7 +176,9 @@ def tier_launch(cfg: dict, tier: str) -> tuple[str, bool]:
     launch configuration a fresh line prints. RolesError propagates."""
     import roles
     r = roles.resolve(tier_slot(tier), Path.cwd(), _harness())
-    plain = all(v == "default" for v in (r.get("sources") or {}).values())
+    prov = roles.provider(Path.cwd(), _harness())["sources"]  # a provider setting changes the model id printed
+    plain = (all(v == "default" for v in (r.get("sources") or {}).values())
+             and prov["name"] == "harness" and prov["base_url"] in ("profile", "default") and prov["api_key_env"] in ("profile", "default"))
     return f"agent={tier_agent(cfg, tier)}{tier_suffix(tier)}", plain
 
 

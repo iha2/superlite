@@ -195,3 +195,15 @@ def test_idle_session_of_old_configuration_is_not_reused(tmp_path):
     now = routing.tier_launch(routing.load_cfg(), "sonnet")[0]
     lines, _ = dispatch.plan_dispatch(str(p), idle_pool(launch=now), [], [], 10)  # launched as the slot resolves now
     assert "old" in lines[0][1] and "fresh" not in lines[0][1], lines
+
+
+def test_provider_setting_stops_reuse_of_session_without_launch(tmp_path):
+    p = tmp_path / "plan.md"
+    p.write_text(PLAN_PLAIN, encoding="utf-8")
+    lines, _ = dispatch.plan_dispatch(str(p), idle_pool(), [], [], 10)
+    assert "old" in lines[0][1] and "fresh" not in lines[0][1], lines  # no settings: reused
+    d = tmp_path / ".superlite"
+    d.mkdir(exist_ok=True)
+    (d / "agents.json").write_text(json.dumps({"provider": {"name": "openai"}}), encoding="utf-8")
+    lines, _ = dispatch.plan_dispatch(str(p), idle_pool(), [], [], 10)
+    assert lines[0][1].startswith("fresh"), lines
