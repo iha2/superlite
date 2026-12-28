@@ -104,3 +104,11 @@ Harness ids: `claude-code codex cursor gemini hermes muse antigravity pi opencod
 ## Migration
 
 The old agent names stay the defaults; use them as slot aliases. A run snapshots the resolved roles with `agent_roles snapshot`.
+
+**Upgrading: prices are no longer shipped.** Earlier versions priced forecasts and budgets from a Claude price table in `config/models.json`. That table is gone: cost comes from what the harness or provider reports, from a provider's live price list where one exists, or from you. Anthropic, OpenAI and Google publish no machine-readable price list, so after upgrading:
+
+- the first plan lint prints `forecast unavailable` plus one `PRICE NEEDED` line per model; the coordinator asks you once (give the price, let it search the web and confirm the source, or skip);
+- a `**Budget-usd:**` cap reports `Budget-usd cap cannot be enforced: no price for <models>` until those models are priced; known spend over the cap still reports `over`;
+- actual cost reported by Claude Code (`total_cost_usd`) is used as before.
+
+To restore forecasts and budgets straight away, set the prices you pay once, for example `superlite-cli prices set sonnet input=<usd/Mtok> output=<usd/Mtok> source=user` (repeat for `haiku` and `opus`), or add them under `models` in the project's `superlite.json`. Remembered prices are rechecked on the recheck interval (default 30 days). See [providers](providers.md).
