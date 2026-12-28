@@ -213,3 +213,9 @@ def test_codex_and_pi_launch_xhigh_and_max_as_high(cwd):
         assert " effort=high" in roles.dispatch_suffix("review", cwd, h)
     assert roles.resolve("fix.tier3", cwd, "claude-code")["effort"] == "max"  # Claude unchanged
     assert " effort=xhigh" in roles.dispatch_suffix("review", cwd, "claude-code")
+
+
+@pytest.mark.parametrize("bad", ['m"x', "m\\x", "m x"])
+def test_p123_model_id_refuses_quotes_backslashes_and_spaces(bad):
+    with pytest.raises(roles.RolesError, match=r"implement\.mechanical\.model"):
+        roles._check_value("project", "implement.mechanical", "model", bad)

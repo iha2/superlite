@@ -314,3 +314,22 @@ def test_trend_rework_share_of_an_unpriced_run_is_n_a_not_zero():
     line = report.trend_line([unpriced, partial, priced])
     assert "rework+fixer cost n/a (no price) -> 50%" in line
     assert "rework+fixer cost n/a (no price)" in report.trend_line([dict(priced, fixer_cost=None)])  # a None fixer cost is unknown
+
+
+def test_p122_priced_message_survives_an_unpriced_sibling_of_the_same_family(tmp_path):
+    prices.remember("claude-sonnet-5-5", 1.0, 2.0, "test")
+    p, sl = proxy_run(tmp_path, model="claude-sonnet-5-5", cap="0.000001")
+    main = tmp_path / "main.jsonl"
+    other = tmp_path / "other.jsonl"
+    transcript(other, [("go", [("Bash", "")], "done")], model="claude-sonnet-9-9")
+    lines = [json.loads(x) for x in other.read_text(encoding="utf-8").splitlines()]
+    for e in lines:
+        if e.get("message", {}).get("id"):
+            e["message"]["id"] = "z" + e["message"]["id"]
+    with main.open("a", encoding="utf-8") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in lines))
+    rec = metrics.coordinator_record(sl)
+    assert rec["unpriced"] == ["sonnet"]
+    assert rec["cost_usd"] > 0
+    j = json.loads(run(BUDGET, "--plan", p, "--dir", sl, "--json", cwd=tmp_path).out)
+    assert j["state"] == "over"

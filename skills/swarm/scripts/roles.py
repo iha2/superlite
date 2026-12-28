@@ -141,9 +141,9 @@ def _validate(label: str, raw, profile: dict | None = None, base_url: str | None
 def _check_value(label: str, slot: str, f: str, v) -> None:
     where = f"agent_roles: {label} {slot}.{f}"
     if f == "model" and (not isinstance(v, str) or not v or not v.isascii() or not v.isprintable()
-                         or any(c.isspace() for c in v)):
+                         or any(c.isspace() or c in '"\\' for c in v)):
         raise RolesError(f"{where} = {v!r} is not allowed. Allowed: a size (small, mid, large), an alias "
-                         f"({', '.join(MODELS)}) or a model id (printable ASCII, no spaces)")
+                         f"({', '.join(MODELS)}) or a model id (printable ASCII, no spaces, quotes or backslashes)")
     if f == "effort" and v not in EFFORTS:
         raise RolesError(f"{where} = {v!r} is not allowed. Allowed: {', '.join(EFFORTS)}")
     if f == "agent":

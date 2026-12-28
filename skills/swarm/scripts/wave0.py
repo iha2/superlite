@@ -198,7 +198,7 @@ def agent_line(brief: Path, tid: str) -> str:
     if suffix:
         r = roles.resolve("implement.mechanical", Path.cwd(), routing._harness())
         if " model=" in suffix or " effort=" in suffix:  # the suffix prints a model: send the resolved id, never a size like "small"
-            extra = f' model="{r["model_id"] or r["model"]}", effort="{r["effort"]}",'
+            extra = f' model={json.dumps(r["model_id"] or r["model"])}, effort={json.dumps(r["effort"])},'
         if r["instructions"]:  # the role's extra instructions go with the task, as for every other implementer
             prompt += f" Role instructions (implement.mechanical): {r['instructions']}"
     return f'Agent(subagent_type="{agent}",{extra} description="{tid} Wave 0 skeleton", prompt={json.dumps(prompt)})'

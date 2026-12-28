@@ -199,3 +199,16 @@ def test_wave0_agent_line_launches_the_mapped_effort(tmp_path, monkeypatch):
     p = plan(tmp_path, "**Tech stack:** Go\n**Execution:** host=codex", "go.mod", TS)
     line = run(WAVE0, "--plan", p, cwd=tmp_path).out.splitlines()[0].split("prompt=")[0]
     assert 'effort="high"' in line and "xhigh" not in line
+
+
+def test_p123_agent_line_serialises_model_and_effort_as_json(tmp_path, monkeypatch):
+    monkeypatch.delenv("SUPERLITE_HOST", raising=False)
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
+    import sys
+    sys.path.insert(0, str(SCRIPTS))
+    import roles
+    import wave0
+    monkeypatch.setattr(roles, "resolve", lambda *a, **k: {"model_id": 'm"x\\y', "model": "small", "effort": "high", "instructions": ""})
+    monkeypatch.setattr("routing.tier_suffix", lambda t: " model=x effort=y")
+    line = wave0.agent_line(tmp_path / "b.md", "T0")
+    assert f'model={json.dumps(chr(109) + chr(34) + "x" + chr(92) + "y")},' in line

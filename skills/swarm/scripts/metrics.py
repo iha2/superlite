@@ -360,7 +360,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
             for k in ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h"):
                 old[k] = max(old[k], rec[k])
             old["model"] = rec["model"] or old["model"]
-    tok, by_model, ctx, unpriced = _empty(), {}, [], set()
+    tok, by_model, ctx, unpriced, known = _empty(), {}, [], set(), 0.0
     for rec in seen.values():
         rec["output"] = max(rec["output"], int(rec["chars"] / CHARS_PER_TOKEN))
         fam = key_of(rec["model"])
@@ -368,6 +368,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
         for k in tok:
             tok[k] += t5[k]
         usd, miss = spend(t5, prices, rec["model"], sl_dir)
+        known += usd or 0.0  # priced spend counts even when its family subtotal is None
         if miss:
             unpriced.add(miss)
             by_model[fam] = None
@@ -377,7 +378,7 @@ def coordinator_record(sl_dir, prices=None) -> dict | None:  # O(bytes of the ma
     ctx.sort()
     return {"turns": len(seen), "tokens": {"in": tok["input"], "out": tok["output"], "cache_read": tok["cache_read"],
                                            "cache_write": tok["cache_write_5m"] + tok["cache_write_1h"]},
-            "cost_usd": round(sum(v for v in by_model.values() if v is not None), 6),
+            "cost_usd": round(known, 6),
             "cost_by_model": {k: None if v is None else round(v, 6) for k, v in sorted(by_model.items())},
             "unpriced": sorted(unpriced),
             "context_peak": ctx[-1] if ctx else 0, "context_median": ctx[len(ctx) // 2] if ctx else 0,
