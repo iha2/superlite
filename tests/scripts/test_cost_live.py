@@ -45,6 +45,7 @@ def test_silent_before_host_reports(tmp_path):
     assert cost.line(str(sl)) is None
 
 
+@pytest.mark.usefixtures("claude_prices")
 def test_line_from_host_tokens_with_rates(tmp_path):
     sl = _sl(tmp_path)
     _host_usage(sl)
@@ -180,3 +181,17 @@ def test_hook_falls_back_to_python3_when_python_is_missing(tmp_path):
     raw = json.dumps({"hook_event_name": "beforeSubmitPrompt", "prompt": "hi", "cwd": str(tmp_path)})
     r = subprocess.run([BASH, str(HOOK)], input=raw, capture_output=True, text=True, env=env)
     assert "superlite cost (host, cursor): $0.5500" in json.loads(r.stdout).get("additional_context", "")
+
+
+def test_session_row_covers_its_agents_and_running_totals_count_once(tmp_path):
+    """A row with an empty agent_id is a session row: agent rows are parts of it, and the host's repeated running
+    totals (no generation or conversation id) are not added up."""
+    sl = _sl(tmp_path)
+    for usd in (1.0, 2.0, 3.0):
+        _host_usage(sl, host="claude", generation_id="", agent_id="", usd=usd, input=0, output=0, cache_read=0, cache_write=0)
+    assert cost.summary(str(sl))["usd"] == pytest.approx(3.0)
+    _host_usage(sl, host="claude", generation_id="g7", agent_id="a1", agent_type="worker", usd=1.5)
+    s = cost.summary(str(sl))
+    assert s["usd"] == pytest.approx(3.0) and s["agents"][0]["usd"] == pytest.approx(1.5)
+    _host_usage(sl, host="claude", generation_id="g8", agent_id="a2", agent_type="worker", usd=2.5)
+    assert cost.summary(str(sl))["usd"] == pytest.approx(4.0)  # the agents together exceed the session row

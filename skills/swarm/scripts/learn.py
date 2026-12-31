@@ -467,7 +467,7 @@ def sync(sl, plan=None, run=None, status: str = "unfinished", final: bool = Fals
     hub, home = lessons_store.hub_dir(sl.parent), history.home()
     run = run or (run_archive.read_current_run(sl) or {}).get("id") or "unknown"
     ctx = {"repo": history.repository_id(sl), "today": _date.today().isoformat(), "version": _version(),
-           "tiers": learn_signals.agent_tiers(AGENTS_DIR)}
+           "tiers": learn_signals.agent_tiers(AGENTS_DIR, sl)}
     events: list = []
 
     def cycle(memo: dict) -> dict:  # O(input)

@@ -354,13 +354,14 @@ def _ctx(u: dict) -> int:
 
 # ---- 0.3 benchmark metrics (T7) -------------------------------------------------------------
 SKILL_DIR = ROOT / "skills" / "swarm"
-MODELS_JSON = SKILL_DIR / "config" / "models.json"
+MODELS_JSON = SKILL_DIR / "config" / "models.json"  # speeds only (output_tps)
+PRICES_JSON = ROOT / "bench" / "reference_prices.json"  # benchmark-only reference prices
 
 
-def load_prices(path: Path = MODELS_JSON) -> dict[str, tuple]:
+def load_prices(path: Path = PRICES_JSON) -> dict[str, tuple]:
     """Per model: (input, output, cache write 5m, cache write 1h, cache read) in USD per token, read from
-    config/models.json (the one price table; predict.py reads it too). A cache write price that is
-    omitted defaults to input x cache_write_multipliers, as there."""
+    bench/reference_prices.json (benchmark-only, so past runs replay comparably; runtime cost never reads
+    it). A cache write price that is omitted defaults to input x cache_write_multipliers."""
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
     per = float(cfg.get("per_tokens") or 1_000_000)
     mult = cfg.get("cache_write_multipliers") or {}

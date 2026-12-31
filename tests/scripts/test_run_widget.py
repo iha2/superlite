@@ -52,6 +52,9 @@ def finished_run(tmp_path, monkeypatch, checkpoints=3):
 
 def test_card_shows_time_cost_tests_models_and_rulings(tmp_path, monkeypatch):
     p, sl = finished_run(tmp_path, monkeypatch)
+    import prices  # unpriced cost is n/a, not a $ total: price the models this run used
+    for model, io in (("sonnet", (2.0, 10.0)), ("haiku", (0.1, 0.5))):
+        prices.remember(model, *io, "test")
     rep, _ = report.write_report(p, sl)
     cp = run(WIDGET, "--dir", sl, cwd=tmp_path)
     assert cp.returncode == 0, cp.both
@@ -95,6 +98,14 @@ def test_missing_values_read_na_and_the_coordinator_gets_a_bar():
     assert "prototype 3.1 min" in card and "integration n/a min" in card and "no checkpoint state recorded" in card
     assert [a["data-bar"] for _, a in tags(card) if "data-bar" in a] == ["sonnet", "haiku", "coordinator"]
     assert "superlite run · feature: run-widget · human orchestrator" in card
+
+
+def test_unpriced_cost_is_partial_or_na_never_a_bare_total():
+    base = {"headline": {"cost_usd_agents": {"projected": 1.0, "actual": None}}}
+    part = run_widget.render({**base, "cost_split": {"total_usd": 0.47, "coordinator_usd": 0.47, "unpriced": ["gizmo"]}}, [], 0)
+    assert "partial: $0.47 (no price: gizmo)" in part and "n/a (no price: gizmo)" in part
+    none = run_widget.render({**base, "cost_split": {"total_usd": None, "coordinator_usd": None, "unpriced": ["gizmo"]}}, [], 0)
+    assert "total cost n/a (no price: gizmo)" in none and "$0.00" not in none
 
 
 def test_many_rulings_are_capped(tmp_path):
@@ -173,8 +184,12 @@ def test_finish_with_plan_but_no_metrics_ignores_an_old_report(tmp_path, monkeyp
 # ---- before the run
 
 
-def linted(tmp_path, cap="3.00"):
+def linted(tmp_path, monkeypatch, cap="3.00"):
     """A mech_plan fixture after its first stable lint: (plan, run folder, projection, lint output)."""
+    monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))  # a remembered price: forecasts carry no shipped prices
+    (tmp_path / "home").mkdir(exist_ok=True)
+    price = {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5, "source": "user", "date": "2026-12-27"}
+    (tmp_path / "home" / "model-prices.json").write_text(json.dumps({m: price for m in ("sonnet", "opus", "haiku")}), encoding="utf-8")
     p = mech_plan(tmp_path, 3)
     if cap:
         text = p.read_text(encoding="utf-8")
@@ -185,8 +200,8 @@ def linted(tmp_path, cap="3.00"):
     return p, sl, json.loads((sl / "projection.json").read_text(encoding="utf-8")), cp.out
 
 
-def test_before_card_from_a_real_forecast(tmp_path):
-    p, sl, proj, _ = linted(tmp_path)
+def test_before_card_from_a_real_forecast(tmp_path, monkeypatch):
+    p, sl, proj, _ = linted(tmp_path, monkeypatch)
     cp = run(WIDGET, "--before", "--plan", p, "--dir", sl, cwd=tmp_path)
     assert cp.returncode == 0, cp.both
     card = cp.out
@@ -200,8 +215,8 @@ def test_before_card_from_a_real_forecast(tmp_path):
     assert not {t for t, _ in tags(card)} & {"script", "html", "body", "head", "style", "img", "link"}
 
 
-def test_before_card_without_a_cap_or_a_forecast(tmp_path):
-    p, sl, _, _ = linted(tmp_path, cap=None)
+def test_before_card_without_a_cap_or_a_forecast(tmp_path, monkeypatch):
+    p, sl, _, _ = linted(tmp_path, monkeypatch, cap=None)
     assert "no Budget-usd cap" in run(WIDGET, "--before", "--plan", p, "--dir", sl, cwd=tmp_path).out
     (sl / "projection.json").unlink()
     cp = run(WIDGET, "--before", "--plan", p, "--dir", sl, cwd=tmp_path)
@@ -217,8 +232,8 @@ def test_before_card_other_bar_and_escaping():
     assert "&lt;b&gt;T3&lt;/b&gt;" in card and "&lt;b&gt;plan&lt;/b&gt;" in card and "b" not in {t for t, _ in tags(card)}
 
 
-def test_first_stable_lint_writes_the_before_card_and_still_ends_with_dispatch(tmp_path):
-    p, sl, _, out = linted(tmp_path)
+def test_first_stable_lint_writes_the_before_card_and_still_ends_with_dispatch(tmp_path, monkeypatch):
+    p, sl, _, out = linted(tmp_path, monkeypatch)
     lines = out.rstrip().splitlines()
     assert lines[-1].startswith("DISPATCH NOW:")
     assert lines[-2].startswith("widget: ") and "show_widget" in lines[-2]
@@ -248,7 +263,7 @@ def test_non_finite_numbers_read_na():
 
 def test_lint_then_finish_gives_both_cards(tmp_path, monkeypatch):
     monkeypatch.setenv("SUPERLITE_HOME", str(tmp_path / "home"))
-    p, sl, proj, _ = linted(tmp_path)
+    p, sl, proj, _ = linted(tmp_path, monkeypatch)
     setup_run(tmp_path)
     (sl / "progress.md").write_text(LEDGER, encoding="utf-8")
     cp = run(FINISH, "--ledger", sl / "progress.md", "--log", sl / "i.jsonl", "--plan", p, cwd=tmp_path)
@@ -271,3 +286,27 @@ def test_malformed_json_reads_na_instead_of_failing(tmp_path):
     assert "critical path n/a" in run_widget.build_before(sl, tmp_path / "missing.md")
     (sl / "report.json").write_text(json.dumps(rep), encoding="utf-8")
     assert "no checkpoint state recorded" in run_widget.build(sl)
+
+
+def test_p153_unpriced_task_costs_are_n_a_bars_not_zero(tmp_path):
+    proj = {"wall_min": 5.0, "cost_usd": None, "agents": 3, "critical_path": ["T1"],
+            "tasks": {"T1": {"model": "sonnet", "cost_usd": 1.5}, "T2": {"model": "gpt-x", "cost_usd": None, "unpriced": ["gpt-x"]},
+                      "T3": {"model": "sonnet", "cost_usd": None, "unpriced": ["sonnet"]}, "T4": {"model": "old", "cost_usd": None}}}
+    card = run_widget.render_before(proj)
+    shown = re.findall(r'data-bar="([^"]+)".*?text-align: right; color: var\(--text-primary\);">([^<]+)<', card)
+    assert dict(shown) == {"gpt-x": "n/a", "sonnet": "n/a", "old": "n/a"} and "$0.00" not in card
+    proj["tasks"] = {"T1": {"model": "sonnet", "cost_usd": 1.5}, "T2": {"model": "gpt-x", "cost_usd": None, "unpriced": ["gpt-x"]}}
+    assert dict(re.findall(r'data-bar="([^"]+)".*?text-align: right; color: var\(--text-primary\);">([^<]+)<',
+                           run_widget.render_before(proj))) == {"sonnet": "$1.50", "gpt-x": "n/a"}
+
+
+def test_p153_projection_carries_the_unpriced_flag(tmp_path, monkeypatch):
+    p, sl, proj, _ = linted(tmp_path, monkeypatch)
+    assert all(isinstance(t["unpriced"], list) for t in proj["tasks"].values())
+
+
+def test_numeric_total_with_unpriced_task_does_not_raise():
+    proj = {"cost_usd": 1.0, "tasks": {"T1": {"model": "sonnet", "cost_usd": 0.5}, "T2": {"model": "gpt-x", "cost_usd": None}}}
+    shown = dict(re.findall(r'data-bar="([^"]+)".*?text-align: right; color: var\(--text-primary\);">([^<]+)<',
+                            run_widget.render_before(proj)))
+    assert shown == {"sonnet": "$0.50", "gpt-x": "n/a"}

@@ -575,7 +575,9 @@ def main(argv=None):  # O(L + t*(m*o)) + git spawns per task; one process for al
     if a.dispatch:
         print("next:")
         try:  # the checkpoints stand whatever happens here
+            import roles
             import dispatch
+            roles.snapshot(Path.cwd(), dispatch.plan_harness(a.plan))  # hook guards read it; invalid settings stop the chained dispatch
             dispatch.render(*dispatch.run(a.plan, a.pool, a.ledger, None, a.running, a.cap, a.batch))  # see dispatch.run
         except (SystemExit, Exception) as e:
             print(f"warning: dispatch failed ({e}); run `dispatch` after fixing it", file=sys.stderr)

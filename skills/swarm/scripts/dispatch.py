@@ -362,12 +362,14 @@ def tier_of(plan, cfg):  # O(tiers)
 
 def eligible_scores(units, ready_info, idle, cfg, tier):  # O(R * a * (F + o))
     """({unit: {agent id: score}}, {agent id: evict reason}, ids eligible for something). Strict: never across tiers."""
-    table, reasons, somewhere = {}, {}, set()
+    table, reasons, somewhere, now = {}, {}, set(), {}  # now: tier -> its slot's launch configuration, resolved once
     for u in units:
         members, deps, owns, est_context, info = ready_info(u)
         limits = reuse_limits(cfg, tier(u))
         table[u] = {}
         for ag in (a for a in idle if routing.agent_tier(a, cfg) == tier(u)):
+            if not routing.same_launch(ag, cfg, tier(u), now):
+                continue  # launched as another agent, model or effort than the slot resolves to now: start fresh
             why = eligibility(ag, est_context, limits)
             if why:
                 reasons.setdefault(ag["id"], why)
@@ -436,7 +438,7 @@ def plan_dispatch(plan, pool, checkpointed, running, cap, cfg=None, batch=None):
     out = []
     for t in (t for t in ready if t in decided):
         d = decided[t] + f" tier={tier(t)}"
-        out.append((t, d + (f" agent={routing.tier_agent(cfg, tier(t))}" if decided[t] == "fresh" else "")))
+        out.append((t, d + (f" agent={routing.tier_agent(cfg, tier(t))}{routing.tier_suffix(tier(t))}" if decided[t] == "fresh" else "")))
     return out, {k: v for k, v in reasons.items() if k not in somewhere}
 
 
@@ -460,7 +462,7 @@ def run(plan, pool_path, ledger, checkpointed=None, running=None, cap=10, batch=
     if w0:  # first line, a lane agent
         cfg = routing.load_cfg()
         lt = (cfg.get("lane") or {}).get("tier", "haiku")
-        lines = [("T0", f"wave0 tier={lt} agent={routing.tier_agent(cfg, lt)}")] + lines
+        lines = [("T0", f"wave0 tier={lt} agent={routing.tier_agent(cfg, lt)}{routing.tier_suffix(lt)}")] + lines
     return lines, evict
 
 
@@ -482,6 +484,12 @@ def assign_main(argv):  # O(L + a*o*F*len)
     ap.add_argument("--pool", default=str(state.path(Path.cwd(), "pool.json")))
     ap.add_argument("--plan")
     a = ap.parse_args(argv)
+    import roles
+    try:
+        roles.snapshot(Path.cwd(), plan_harness(a.plan or load_pool(a.pool).get("plan") or nt.DEFAULT_PLAN))  # invalid settings stop here, as in the main dispatch
+    except roles.RolesError as e:
+        print(e, file=sys.stderr)
+        return 2
     pool = load_pool(a.pool)
     plan = a.plan or pool.get("plan") or nt.DEFAULT_PLAN
     graph, info, cfg = nt.taskgraph(plan), nt.parse_plan(plan), routing.load_cfg()
@@ -491,9 +499,9 @@ def assign_main(argv):  # O(L + a*o*F*len)
     tier = tier_of(plan, cfg)(a.task)
     limits = reuse_limits(cfg, tier)
     est_context = task.get("est_context") or DEFAULT_CONTEXT_K
-    scores = {}
+    scores, now = {}, {}
     for agent in (g for g in pool.get("agents", []) if not (g.get("busy") or g.get("status") == "busy")):
-        if routing.agent_tier(agent, cfg) != tier:
+        if routing.agent_tier(agent, cfg) != tier or not routing.same_launch(agent, cfg, tier, now):
             continue
         why = eligibility(agent, est_context, limits)
         if why:
@@ -502,6 +510,38 @@ def assign_main(argv):  # O(L + a*o*F*len)
         scores[agent["id"]] = score(agent, graph.get(a.task, []), task["owns"], info)
     print(decide(scores))
     return 0
+
+
+def plan_harness(plan):  # O(plan)
+    """The harness named by $SUPERLITE_HOST or the plan's Execution header, else claude-code; also tells routing."""
+    import roles
+    import routing
+    try:
+        import host_models as hm
+        host = (hm.detect_host(plan) or "").strip().lower()
+    except (OSError, ValueError):
+        host = ""
+    routing.use_host(host)
+    return routing._harness()
+
+
+def recheck_lines(cwd, harness="claude-code"):  # O(slots)
+    """Due RECHECK lines for the models in use (configured ones; a non-Claude provider's defaults too) and the due
+    PRICE CHANGED / PRICE RECHECK lines of their remembered prices; [] when anything is missing or invalid."""
+    try:
+        import prices
+        import providers
+        import recheck
+        import roles
+        prov = roles.provider(cwd, harness)
+        every = roles.resolve_all(cwd, harness)
+        profile = prices.keyed_profile(providers.load(prov["name"]), prov)
+        days = prov.get("recheck_days", 30)
+        slots = prices.model_slots(prov["name"], every)
+        out = list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"), days)) if slots else []
+        return out + prices.recheck_lines(profile, prov.get("base_url"), every, days)
+    except (ImportError, ValueError, OSError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
@@ -530,7 +570,14 @@ def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
     blocked = orchestrator.require(plan, "dispatch")  # human mode waits for approval
     if blocked:
         return blocked
-    lines, evict = run(plan, a.pool, a.ledger, a.checkpointed, a.running, cap, a.batch)
+    import roles
+    harness = plan_harness(plan)
+    try:
+        roles.snapshot(Path.cwd(), harness)  # first: invalid settings remove the stale snapshot before anything else
+        lines, evict = run(plan, a.pool, a.ledger, a.checkpointed, a.running, cap, a.batch)
+    except roles.RolesError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     try:
         swarm = swarm_rows(plan, lines)
     except Exception as e:  # noqa: BLE001 | host block is optional; never break dispatch
@@ -538,6 +585,8 @@ def main(argv=None):  # O(c + L + n + e + R*a*(F + o))
         swarm = None
     write_dispatch_json(plan, lines)
     render(lines, evict, swarm)
+    for ln in recheck_lines(Path.cwd(), harness):
+        print(ln, file=sys.stderr)
     try:  # the budget line when it changed (needs .superlite/metrics.jsonl)
         import budget
         budget.maybe_print(plan, str(Path(a.pool).parent))

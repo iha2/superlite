@@ -60,7 +60,8 @@ def test_tools_exclude_edit():
 
 def test_host_lists_name_all_agents():
     names = [p.stem for p in (ROOT / "agents").glob("*.md")]
-    assert len(names) == 8
+    assert len(names) == 9
+    assert "orchestrator" in names
     kimi = json.loads((ROOT / ".kimi-plugin/plugin.json").read_text())["skillInstructions"]
     oc = (ROOT / ".opencode/plugins/superlite.js").read_text(encoding="utf-8")
     for n in names:

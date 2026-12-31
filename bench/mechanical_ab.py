@@ -44,7 +44,7 @@ def weight_of(model: str) -> float:
     """Share of the cost cap an arm's run gets: the legacy weights, else Sonnet's 4 scaled by output price."""
     if model in WEIGHT:
         return WEIGHT[model]
-    cfg = json.loads((harness.MODELS_JSON).read_text(encoding="utf-8"))["models"]
+    cfg = json.loads((harness.PRICES_JSON).read_text(encoding="utf-8"))["models"]
     return round(4.0 * cfg[model]["output"] / cfg["sonnet"]["output"], 2)
 
 

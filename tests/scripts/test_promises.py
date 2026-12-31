@@ -463,7 +463,7 @@ def usage_transcript(path: Path, out_tokens: int) -> None:
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
-def test_d37_a_soft_budget_warns_at_70_and_stops_at_100(repo):
+def test_d37_a_soft_budget_warns_at_70_and_stops_at_100(repo, claude_prices):
     transcript = repo.root / "a1.jsonl"
     usage_transcript(transcript, 400_000)
     repo.write(".superlite/metrics.jsonl", "\n".join(json.dumps(x) for x in [

@@ -1,6 +1,7 @@
 """One declared pattern per agent-facing output line. The tools' real output must match it, and so must every line the docs quote."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -251,3 +252,42 @@ def test_reconcile_lines():
     for bad in ("session: drift weird slug=a path=/x: d", "session: worktree session superlite /x",
                 "session: reconcile applied 1 fix"):
         assert not FULL[leader_of(bad)].fullmatch(bad)
+
+
+def test_checkpoint_dispatch_refreshes_roles_snapshot(tmp_path):
+    plan_fix = FIX / "run_plan"
+    repo = make_repo(tmp_path, plan_fix / "plan.md")
+    for rel in ("src/a.py", "tests/test_a.py"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("X = 1\n", encoding="utf-8")
+    env = dict(ENV, SUPERLITE_CLI=str(plan_fix / "fake_cli"), SL_TEST_PYTHON=sys.executable,
+               SUPERLITE_PROBE_RUN=str(plan_fix / "no_such_probe.py"), SUPERLITE_HOME=str(tmp_path / "home"))
+    env.pop("SUPERLITE_AGENT_ROLES", None)
+    cp, out = tool("checkpoint", "T1", "--plan", "plan.md", "--dispatch", cwd=repo, env=env)
+    assert cp.returncode == 0, out
+    snap = repo / ".superlite" / "agent-roles.resolved.json"
+    assert snap.is_file(), out
+    (repo / ".superlite" / "agents.json").write_text('{"agents": {"review": {"model": "gpt-5"}}}', encoding="utf-8")
+    cp, out = tool("checkpoint", "T1", "--plan", "plan.md", "--dispatch", cwd=repo, env=env)
+    assert "agent_roles:" in out and "review.model" in out, out
+
+
+def test_checkpoint_dispatch_snapshot_follows_the_plan_harness(tmp_path):
+    """P92: the chained dispatch writes the snapshot for the plan's Execution host; SUPERLITE_HOST wins."""
+    plan_fix = FIX / "run_plan"
+    repo = make_repo(tmp_path, plan_fix / "plan.md")
+    for rel in ("src/a.py", "tests/test_a.py"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("X = 1\n", encoding="utf-8")
+    (repo / "plan.md").write_text("**Execution:** host=codex\n" + (repo / "plan.md").read_text(encoding="utf-8"), encoding="utf-8")
+    env = dict(ENV, SUPERLITE_CLI=str(plan_fix / "fake_cli"), SL_TEST_PYTHON=sys.executable,
+               SUPERLITE_PROBE_RUN=str(plan_fix / "no_such_probe.py"), SUPERLITE_HOME=str(tmp_path / "home"))
+    env.pop("SUPERLITE_AGENT_ROLES", None)
+    env.pop("SUPERLITE_HOST", None)
+    cp, out = tool("checkpoint", "T1", "--plan", "plan.md", "--dispatch", cwd=repo, env=env)
+    assert cp.returncode == 0, out
+    snap = repo / ".superlite" / "agent-roles.resolved.json"
+    assert json.loads(snap.read_text(encoding="utf-8"))["slots"]["fix.tier1"]["provider"] == "openai"
+    env["SUPERLITE_HOST"] = "claude-code"
+    cp, out = tool("checkpoint", "T1", "--plan", "plan.md", "--dispatch", cwd=repo, env=env)
+    assert json.loads(snap.read_text(encoding="utf-8"))["slots"]["fix.tier1"]["provider"] == "anthropic"

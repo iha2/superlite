@@ -189,9 +189,19 @@ def synth_info(plan_path: str):
 
 
 def agent_line(brief: Path, tid: str) -> str:
-    prompt = (f"SUPERLITE={SUPERLITE.as_posix()}. This message is your whole task, not the shared plan: do not reply READY. "
+    prompt = (f"Build {tid}. SUPERLITE={SUPERLITE.as_posix()}. This message is your whole task, not the shared plan: do not reply READY. "
               f"Read {brief.as_posix()} and do it. Reply in the implementer report format.")
-    return f'Agent(subagent_type="superlite:implementer-haiku", description="{tid} Wave 0 skeleton", prompt={json.dumps(prompt)})'
+    import roles
+    import routing
+    agent, extra = routing.tier_agent(routing.load_cfg(), "haiku"), ""
+    suffix = routing.tier_suffix("haiku")
+    if suffix:
+        r = roles.resolve("implement.mechanical", Path.cwd(), routing._harness())
+        if " model=" in suffix or " effort=" in suffix:  # the suffix prints a model: send the resolved id, never a size like "small"
+            extra = f' model={json.dumps(r["model_id"] or r["model"])}, effort={json.dumps(r["effort"])},'
+        if r["instructions"]:  # the role's extra instructions go with the task, as for every other implementer
+            prompt += f" Role instructions (implement.mechanical): {r['instructions']}"
+    return f'Agent(subagent_type="{agent}",{extra} description="{tid} Wave 0 skeleton", prompt={json.dumps(prompt)})'
 
 
 def write_gitignore(plan, plan_path: str) -> list[str]:  # O(L + g + e) + file I/O
@@ -211,6 +221,10 @@ def write_brief(plan_path: str, out_path: str | None = None):  # O(L + q*s)
     plan = pt.Plan.load(plan_path)
     task = find_wave0(plan)
     tid = task.id if task else "T0"
+    import dispatch
+    import roles
+    # the plan's harness ($SUPERLITE_HOST wins) for the snapshot and the agent line; invalid settings fail before any file is written
+    roles.snapshot(Path.cwd(), dispatch.plan_harness(plan_path))  # hooks read the fresh snapshot
     added = write_gitignore(plan, plan_path)  # before any agent runs
     out = Path(out_path) if out_path else sl_dir(plan_path) / "briefs" / "wave0.md"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -234,8 +248,8 @@ def main(argv=None):  # O(L + q*s)
         return blocked
     try:
         line, tid, task, out = write_brief(a.plan, a.out)
-    except (pt.PlanError, OSError) as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (pt.PlanError, OSError, ValueError) as e:  # ValueError: roles.RolesError
+        print(str(e) if str(e).startswith("agent_roles: ") else f"error: {e}", file=sys.stderr)
         return 2
     print(line)
     print(f"wave0: {tid} brief {out.as_posix()} ({'plan task' if task else 'synthesized'}) in {(time.perf_counter() - t0) * 1000:.0f} ms")

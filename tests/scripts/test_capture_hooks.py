@@ -171,3 +171,16 @@ def test_feature_json_is_a_run_marker(tmp_path):
     run(STOP, tmp_path, CURSOR_STOP)
     assert len(records(tmp_path)) == 1
 
+
+
+def test_capture_host_usage_records_the_session_id(proj):
+    """Claude's total_cost_usd restarts per session: the row names its session so two sessions add up."""
+    usage = ROOT / "hooks" / "capture-host-usage"
+    payload = {"hook_event_name": "Stop", "session_id": "sess-1", "cwd": str(proj), "total_cost_usd": 1.25,
+               "model": "claude-sonnet-5-5"}
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(proj), "CLAUDE_PLUGIN_ROOT": str(ROOT)}
+    r = subprocess.run([BASH, str(usage)], input=json.dumps(payload), capture_output=True, text=True, env=env)
+    assert r.returncode == 0
+    rows = [json.loads(ln) for ln in (proj / ".superlite" / "metrics.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["session_id"] == "sess-1" and rows[0]["usd"] == 1.25
+    assert rows[0]["host"] == "claude" and rows[0]["generation_id"] == "" and rows[0]["conversation_id"] == ""

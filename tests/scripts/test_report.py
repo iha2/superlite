@@ -5,6 +5,8 @@ import json
 
 import sys
 
+import pytest
+
 from test_plan_tools import SCRIPTS
 
 sys.path.insert(0, str(SCRIPTS))
@@ -28,6 +30,7 @@ def fixture(tmp_path):
     return p
 
 
+@pytest.mark.usefixtures("claude_prices")  # without prices every cost is unknown (None), not $0
 def test_normal_run_with_saved_projection_and_tests(tmp_path):
     p = fixture(tmp_path)
     sl = tmp_path / ".superlite"
@@ -114,3 +117,32 @@ def test_post_finish_report_uses_the_matching_archive(tmp_path):
     assert "build report (projected -> actual)" in out
     assert (archived / "report.json").is_file()
     assert p.with_name("plan.report.json").is_file()
+
+
+def test_report_rechecks_read_the_cache_only_for_the_plans_harness(tmp_path, monkeypatch):
+    """F-A-2: no mock in report.py; cached_only findings under the plan's harness; nothing fetched or written."""
+    import prices
+    import providers
+    import recheck
+    assert "unittest" not in (SCRIPTS / "report.py").read_text(encoding="utf-8")
+    home = tmp_path / "home"
+    monkeypatch.setenv("SUPERLITE_HOME", str(home))
+    monkeypatch.delenv("SUPERLITE_AGENT_ROLES", raising=False)
+    monkeypatch.chdir(tmp_path)
+    plan = tmp_path / "plan.md"
+    plan.write_text("# P\n\n**Execution:** host=codex\n", encoding="utf-8")
+    assert report.plan_harness(plan) == "codex" and report.plan_harness(None) == "claude-code"
+    monkeypatch.setattr(recheck, "list_models", lambda *a, **k: pytest.fail("fetched a model list"))
+    monkeypatch.setattr(prices, "fetch_json", lambda *a, **k: pytest.fail("fetched a price list"))
+    assert report.recheck_lines("claude-code") == []  # Claude with no settings: nothing
+    home.mkdir()
+    (home / "model-checks.json").write_text(json.dumps({recheck.cache_key("openai", providers.load("openai")): {"confirmed": "2020-01-01", "models": ["gpt-x"]}}))
+    prices.remember("gpt-6.2-sol", 1.0, 2.0, "user")
+    rows = json.loads((home / "model-prices.json").read_text())
+    rows["gpt-6.2-sol"]["date"] = "2020-01-01"
+    (home / "model-prices.json").write_text(json.dumps(rows))
+    before = {p.name: p.read_bytes() for p in home.iterdir()}
+    lines = report.recheck_lines("codex")
+    assert "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)" in lines
+    assert any(l.startswith("PRICE RECHECK: model=gpt-6.2-sol") for l in lines)
+    assert {p.name: p.read_bytes() for p in home.iterdir()} == before
