@@ -6,7 +6,7 @@
     superlite-cli prices set MODEL local=true       (the model runs on your machine: costs 0)
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
-    superlite-cli prices confirm MODEL              (checked and unchanged: only the date is refreshed)
+    superlite-cli prices confirm MODEL              (checked and unchanged: the rates and the set date stay)
     superlite-cli prices defaults [--plan P] [--host H]  (session start: default models with no price or an old one)
 
 Library: price_for, needed_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
@@ -324,23 +324,28 @@ def remember(model: str, input: float, output: float, source: str, cache_read: f
 
 
 def confirm(model: str) -> dict:
-    """Give a remembered price today's date, its rates and source untouched (the price was checked and still holds)."""
+    """Mark a remembered price as checked today: the date it was set, its rates and its source stay."""
     row = {}
 
     def apply(data):
         if not isinstance(data.get(model), dict):
             raise PricesError(f"confirm: no remembered price for {model}")
-        data[model]["date"] = date.today().isoformat()
+        data[model]["checked"] = date.today().isoformat()
         row.update(data[model])
     _update("model-prices.json", apply)
     return row
 
 
+def owned(row: dict) -> bool:
+    """The user's own price: its source is not a url, so it is never replaced without their yes."""
+    return not str(row.get("source") or "").startswith(("http://", "https://"))
+
+
 def due(model: str, days: int = RECHECK_DAYS) -> bool:
     row = _read("model-prices.json").get(model)
     try:
-        age = (date.today() - datetime.strptime(row["date"], "%Y-%m-%d").date()).days
-    except (TypeError, KeyError, ValueError):
+        age = (date.today() - datetime.strptime(row.get("checked") or row["date"], "%Y-%m-%d").date()).days
+    except (AttributeError, TypeError, KeyError, ValueError):
         return True
     return age >= days
 
@@ -409,8 +414,8 @@ def _changed(old: dict, new: dict) -> list:
 def recheck_line(model: str, profile: dict | None = None, base_url: str | None = None,
                  days: int = RECHECK_DAYS, cached_only: bool = False) -> str | None:
     """A remembered price older than `days` is checked on its next use. Where the provider has a live list the
-    list is re-read: an unchanged price only gets a fresh date, a changed one is stored and reported as
-    `PRICE CHANGED`. Without a list (or without the model in it) the user is asked again: `PRICE RECHECK`.
+    list is re-read: an unchanged price is only marked as checked, a changed one is stored and reported as
+    `PRICE CHANGED` (the user's own price is kept and asked about, with the list's). Without a list (or without the model in it) the user is asked again: `PRICE RECHECK`.
     None when nothing is remembered, the price is fresh or skipped, or a project price wins.
     `cached_only` (the run report): reads only the cached list, never fetches and never stores a price; a price the
     cache shows unchanged gives None, anything else the `PRICE RECHECK` ask."""
@@ -421,6 +426,7 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
     if not isinstance(row, dict) or row.get("local") or _project(model) or not due(model, days) or skipped(model):
         return None
     live = _live_row(model, profile, base_url, cached_only) if profile else None
+    listed = ""
     if live:
         old, new = _pair(row), _pair(live)
         keep = _explicit(row)
@@ -431,17 +437,20 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
             if not changed:
                 return None
             live = None
+        elif not changed:
+            confirm(model)
+            return None
+        elif owned(row):
+            listed, live = f", now {new} at {live['source']}, changed={','.join(changed)}", None
     if live:
         remember(model, *args, cache_write_1h=keep.get("cache_write_1h"))
-        if not changed:
-            return None
         return (f"PRICE CHANGED: model={model} old={old} new={new} source={live['source']} "
                 f"changed={','.join(changed)}")
     try:
         old = _pair(row)
     except (KeyError, TypeError, ValueError):
         old = "?"
-    return (f"PRICE RECHECK: model={model} old={old} (set {row.get('date', '?')}, older than {days} days): "
+    return (f"PRICE RECHECK: model={model} old={old} (set {row.get('date', '?')}, older than {days} days{listed}): "
             "ask the user in the chat: confirm or update: "
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>"
             f" (or superlite-cli prices skip {model})")
@@ -569,7 +578,7 @@ def _run(argv: list) -> None:
     elif verb == "show":
         _show(rest)
     elif verb == "confirm" and len(rest) == 1:
-        print(f"prices: confirmed {rest[0]} ({confirm(rest[0])['date']})")
+        print(f"prices: confirmed {rest[0]} ({confirm(rest[0])['checked']})")
     elif verb == "defaults":
         sys.modules.setdefault("prices", sys.modules[__name__])  # run as a script: one module, one PricesError
         import price_defaults

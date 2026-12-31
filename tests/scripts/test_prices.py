@@ -335,7 +335,7 @@ def _stale(home, model="m", when="2020-01-01"):
 
 
 def test_stale_price_with_live_list_reports_the_change(monkeypatch, home):
-    prices.remember("deepseek/deepseek-v4.1-flash", 1.0, 2.0, "user")
+    prices.remember("deepseek/deepseek-v4.1-flash", 1.0, 2.0, "https://openrouter.ai/api/v1/models")
     _stale(home, "deepseek/deepseek-v4.1-flash")
     _fake(monkeypatch, LIST, [])
     line = prices.recheck_line("deepseek/deepseek-v4.1-flash", OR, None, 30)
@@ -559,7 +559,7 @@ def _row_of(home, model):
 def test_recheck_keeps_explicit_cache_rates_the_list_does_not_give(monkeypatch, home):
     """P136: a list without cache_write / cache_write_1h must not wipe the ones the user set."""
     m = "deepseek/deepseek-v4.1-flash"
-    prices.remember(m, 1.0, 2.0, "user", cache_read=0.5, cache_write=3.0, cache_write_1h=4.0)
+    prices.remember(m, 1.0, 2.0, "https://openrouter.ai/api/v1/models", cache_read=0.5, cache_write=3.0, cache_write_1h=4.0)
     _stale(home, m)
     body = {"data": [{"id": m, "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}}]}  # no cache price at all
     _fake(monkeypatch, body, [])
@@ -572,7 +572,7 @@ def test_recheck_keeps_explicit_cache_rates_the_list_does_not_give(monkeypatch, 
 
 def test_recheck_derived_cache_rates_follow_the_new_input(monkeypatch, home):
     m = "deepseek/deepseek-v4.1-flash"
-    prices.remember(m, 1.0, 2.0, "user")
+    prices.remember(m, 1.0, 2.0, "https://openrouter.ai/api/v1/models")
     _stale(home, m)
     body = {"data": [{"id": m, "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}}]}
     _fake(monkeypatch, body, [])
@@ -583,7 +583,7 @@ def test_recheck_derived_cache_rates_follow_the_new_input(monkeypatch, home):
 
 def test_recheck_reports_a_cache_read_only_change(monkeypatch, home):
     m = "deepseek/deepseek-v4.1-flash"
-    prices.remember(m, 0.3, 1.2, "user", cache_read=0.1, cache_write=0.5)
+    prices.remember(m, 0.3, 1.2, "https://openrouter.ai/api/v1/models", cache_read=0.1, cache_write=0.5)
     _stale(home, m)
     _fake(monkeypatch, LIST, [])  # same input and output, cache_read 0.03
     line = prices.recheck_line(m, OR, None, 30)
@@ -600,7 +600,8 @@ def test_recheck_with_nothing_moved_stays_silent_and_keeps_the_rates(monkeypatch
     _fake(monkeypatch, LIST, [])
     assert prices.recheck_line(m, OR, None, 30) is None
     row = _row_of(home, m)
-    assert (row["cache_write"], row["cache_write_1h"]) == (0.9, 1.5) and row["date"] != "2020-01-01"
+    assert (row["cache_write"], row["cache_write_1h"], row["source"]) == (0.9, 1.5, "user")
+    assert row["date"] == "2020-01-01" and row["checked"] != row["date"]  # the day it was set stays
 
 
 def test_cached_only_recheck_compares_every_component_not_just_input_output(monkeypatch, home):
@@ -656,3 +657,15 @@ def test_set_and_skip_refuse_a_coordinator_gap_name(home, capsys):
     assert len(err) == 3 and all(x.startswith("prices: ") and "gap" in x and "not a model" in x for x in err)
     assert prices.main(["show"]) == 0 and gap not in capsys.readouterr().out
     assert prices.main(["set", "some-model", "input=1", "output=2", "source=user"]) == 0
+
+
+def test_users_own_price_is_never_replaced_by_the_live_list(monkeypatch, home):
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 1.0, 2.0, "user")
+    _stale(home, m)
+    _fake(monkeypatch, LIST, [])
+    before = _row_of(home, m)
+    line = prices.recheck_line(m, OR, None, 30)
+    assert line.startswith(f"PRICE RECHECK: model={m} old=1/2 (set 2020-01-01, older than 30 days, now 0.3/1.2 at "
+                           "https://openrouter.ai/api/v1/models, changed=input,output): ask the user")
+    assert _row_of(home, m) == before

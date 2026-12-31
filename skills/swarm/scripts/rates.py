@@ -46,7 +46,7 @@ def _overlaid(fam: str, row):
 
 
 def used_rows(used: dict) -> list:
-    """[{model, input, output, date, source, estimated}] of the priced models, by name: `date` is the day the price was
+    """[{model, input, output, date, checked, source, estimated}] of the priced models, by name: `date` is the day the price was
     set (or its list read), None for a superlite.json price (or one
     it changes) and a built-in local model, which carry no date."""
     out = {}
@@ -55,7 +55,7 @@ def used_rows(used: dict) -> list:
         if row and row.get("input") is not None and row.get("output") is not None:
             out[name] = {"model": name, "input": row["input"], "output": row["output"], "source": row.get("source"),
                          "date": None if row.get("undated") or row.get("source") in ("project", "local") else row.get("date"),
-                         "estimated": bool(row.get("estimated"))}
+                         "checked": row.get("checked"), "estimated": bool(row.get("estimated"))}
     return [out[k] for k in sorted(out)]
 
 

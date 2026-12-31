@@ -116,7 +116,8 @@ def _hook(cwd, host):
     env = dict(os.environ, SUPERLITE_PYTHON=sys.executable)
     for k in (*HOSTS.values(), "SUPERLITE_HOST"):  # as in a real session: nothing names the host but its own variable
         env.pop(k, None)
-    env[HOSTS[host]] = "1" if host == "copilot" else str(ROOT)
+    if host:
+        env[HOSTS[host]] = "1" if host == "copilot" else str(ROOT)
     r = subprocess.run([shutil.which("bash"), str(ROOT / "hooks" / "session-start")], cwd=cwd, env=env, input="",
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
@@ -133,14 +134,15 @@ def test_session_start_injects_the_line_until_priced(project, request, host):
     assert "PRICE CHECK: provider=anthropic models=opus (4/20, cache_read 0.2, set 2020-01-01, source test):" in _hook(project, host)
 
 
-def test_confirm_refreshes_only_the_date():
+def test_confirm_keeps_the_set_date_rates_and_source():
     from datetime import date
     prices.remember("sonnet", 2.0, 10.0, "user", 0.3, 2.6, 4.1)
     before = prices._read("model-prices.json")["sonnet"]
     _age("sonnet")
     assert "sonnet (2/10, cache_read 0.3, cache_write 2.6, cache_write_1h 4.1, set 2020-01-01, source user)" in "".join(price_defaults.lines())
     assert prices.main(["confirm", "sonnet"]) == 0
-    assert prices._read("model-prices.json")["sonnet"] == dict(before, date=date.today().isoformat())
+    assert prices._read("model-prices.json")["sonnet"] == dict(before, date="2020-01-01", checked=date.today().isoformat())
+    assert "PRICE CHECK" not in "".join(price_defaults.lines())
     assert prices.main(["confirm", "nope"]) == 2
 
 
@@ -171,3 +173,32 @@ def test_broken_price_store_is_one_error_line_from_the_script(project):
                        capture_output=True, text=True, timeout=60)
     assert "Traceback" not in r.stderr
     assert r.returncode in (0, 2)
+
+
+def test_both_lines_forbid_memory_and_third_party_prices():
+    prices.remember("opus", 1.0, 2.0, "user")
+    _age("opus")
+    lines = price_defaults.lines()
+    assert [ln.split(":")[0] for ln in lines] == ["PRICE DEFAULTS", "PRICE CHECK"]
+    for ln in lines:
+        assert "Never use a price from memory or a third-party page" in ln and "set nothing" in ln
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("broken", ["settings", "store"])
+def test_session_start_survives_a_failing_price_check(project, broken):
+    if broken == "settings":
+        _provider(project, "nope")
+    else:
+        home = Path(os.environ["SUPERLITE_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "model-prices.json").write_text("{", encoding="utf-8")
+    out = json.loads(_hook(project, "claude"))["hookSpecificOutput"]["additionalContext"]
+    assert "using-superlite" in out and "Traceback" not in out
+    if broken == "settings":
+        assert "PRICE " not in out
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_session_start_on_an_unnamed_host_does_not_guess_the_provider(project):
+    assert "PRICE DEFAULTS" not in _hook(project, None)

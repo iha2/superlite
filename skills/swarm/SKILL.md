@@ -26,7 +26,7 @@ Shorthand (every agent brief states `SUPERLITE=<path>`):
 ## Planning check
 
 `widget:` from lint or finish: show that file verbatim with your inline widget tool (e.g. `show_widget`).
-Fixed order: write plan -> `bash "$CLI" plan_tools lint --plan $PLAN --spec SPEC --stable` (show the body of its `GRAPH` block to the user as a ```mermaid block; lists STABLE and FIX tasks, writes `.superlite/stable.json`; prints `SEND BEFORE ANY PLAN EDIT:`, ends with `DISPATCH NOW: T2 T4` or `none`) -> `dispatch` and start every task on that line in the same turn -> only then patch the FIX tasks (edits or a rewrite) -> re-lint -> dispatch the newly stable tasks -> repeat until lint passes. Never patch, rewrite or re-lint while a `DISPATCH NOW` task is unsent.
+Fixed order: write plan -> on a harness other than Claude Code, Cursor, Copilot CLI and Muse: `prices defaults` (see Provider lines) -> `bash "$CLI" plan_tools lint --plan $PLAN --spec SPEC --stable` (show the body of its `GRAPH` block to the user as a ```mermaid block; lists STABLE and FIX tasks, writes `.superlite/stable.json`; prints `SEND BEFORE ANY PLAN EDIT:`, ends with `DISPATCH NOW: T2 T4` or `none`) -> `dispatch` and start every task on that line in the same turn -> only then patch the FIX tasks (edits or a rewrite) -> re-lint -> dispatch the newly stable tasks -> repeat until lint passes. Never patch, rewrite or re-lint while a `DISPATCH NOW` task is unsent.
 
 Each dispatch round, in the same message as the Agent calls, run the `THEN LOG` line lint prints (it appends `unblocked: dispatched T2 T4 at HH:MM:SS; waiting on fixes: T1 T3` to progress.md). `finish` checks it against `lint-log.jsonl`.
 
@@ -109,7 +109,7 @@ Stop and ask only for: an irreversible or destructive operation; a security-sens
 
 Never answer for the user. Per line, the next step (docs/providers.md):
 
-- `PRICE DEFAULTS:` (session start; where no session-start hook runs, get it with `superlite-cli prices defaults --plan PLAN --host HOST`, HOST being this harness: codex, gemini, antigravity, opencode, pi, hermes or kimi) — if not done yet, follow it before the plan lint: official pricing page only, no question, report in one line. Same for either orchestrator.
+- `PRICE DEFAULTS:` (session start on Claude Code, Cursor, Copilot CLI and Muse; elsewhere get it with `superlite-cli prices defaults --plan PLAN --host HOST`, HOST being this harness: codex, gemini, antigravity, opencode, pi, hermes or kimi) — if not done yet, follow it before the plan lint: official pricing page only, no question, report in one line. Same for either orchestrator.
 - `PRICE CHECK:` (same place) — compare the old prices with the official pricing page. Unchanged: `superlite-cli prices confirm MODEL`. Changed: tell the user old, new and source, and update on their yes.
 - `PRICE NEEDED` or `PRICE RECHECK:` — ask the user in the chat: they give the price, or you web-search and show the source and they confirm, or they skip (`superlite-cli prices skip MODEL`).
 - `PRICE SKIPPED` — report only; no question.

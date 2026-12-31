@@ -75,7 +75,7 @@ def test_remembered_claude_price_is_ignored_under_openai_compatible(flow, tmp_pa
 
 
 def test_stale_remembered_price_is_rechecked_against_the_list(flow, tmp_path):
-    prices.remember(MID, 1.0, 2.0, "user")
+    prices.remember(MID, 1.0, 2.0, "https://openrouter.ai/api/v1/models")
     data = json.loads((tmp_path / "home" / "model-prices.json").read_text())
     data[MID]["date"] = "2020-01-01"
     (tmp_path / "home" / "model-prices.json").write_text(json.dumps(data))

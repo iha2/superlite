@@ -195,7 +195,8 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
 def _price_lines(rows, host_only=False) -> list:  # O(models)
     note = "; for the per-task estimates only, the total is what the host reported" if host_only else ""
     return [f"prices used (USD per Mtok, input/output{note}):"] + [
-        f"  {r['model']} {r['input']:g}/{r['output']:g}, {'set ' + r['date'] if r.get('date') else 'no date'} ({r['source']})"
+        f"  {r['model']} {r['input']:g}/{r['output']:g}, {'set ' + r['date'] if r.get('date') else 'no date'}"
+        + (f", checked {r['checked']}" if r.get("date") and r.get("checked") else "") + f" ({r['source']})"
         + (" cache rates estimated" if r.get("estimated") else "") for r in rows] if rows else []
 
 

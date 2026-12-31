@@ -32,8 +32,8 @@ def _stale(model: str, days: int) -> str | None:
 
 
 def lines(plan: str = "", host: str = "") -> list:
-    """The instructions for the default models of the run's provider (`host`, else the plan's host, else claude-code): PRICE DEFAULTS looks up missing prices, PRICE CHECK compares
-    the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
+    """The instructions for the default models of the run's provider (`host`, else the plan's host, else claude-code):
+    PRICE DEFAULTS looks up missing prices, PRICE CHECK compares the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
     needs neither, and a skipped model is left alone."""
     ctx = forecast_lines.run_context(plan, host)
     profile = ctx["profile"]
@@ -50,7 +50,7 @@ def lines(plan: str = "", host: str = "") -> list:
     if old:
         out.append(f"PRICE CHECK: provider={ctx['name']} models={'; '.join(old)}: these prices are older than {ctx['days']} days. "
                    f"Before the first plan or build, {_LOOKUP}, cache rates included. Unchanged: run superlite-cli prices "
-                   "confirm <model> (it only refreshes the date) and say nothing. Changed: tell the user the old price, the "
+                   "confirm <model> (it only marks the price as checked) and say nothing. Changed: tell the user the old price, the "
                    "new price and the source, then go by superlite-cli orchestrator status. Human, or not set: ask whether to "
                    "update; on a yes run the set command, on a no superlite-cli prices skip <model>. AI: do not ask; a price "
                    "whose source is a url: run the set command; a price from any other source is the user's own: keep it and "

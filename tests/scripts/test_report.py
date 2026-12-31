@@ -150,6 +150,8 @@ def test_report_rechecks_read_the_cache_only_for_the_plans_harness(tmp_path, mon
 
 def test_report_saves_the_date_each_price_was_set(tmp_path, claude_prices):
     import prices
+    prices.confirm("sonnet")
+    checked = prices._read("model-prices.json")["sonnet"]["checked"]
     prices._update("model-prices.json", lambda d: [d[m].__setitem__("date", "2026-11-0%d" % i) for i, m in enumerate(d, 1)])
     dates = {m: r["date"] for m, r in prices._read("model-prices.json").items()}
     p = fixture(tmp_path)
@@ -160,7 +162,7 @@ def test_report_saves_the_date_each_price_was_set(tmp_path, claude_prices):
     cost_line = next(ln for ln in txt.splitlines() if "agent cost USD" in ln)
     assert "(prices set 2026-11-0" in cost_line
     full = go(tmp_path, p, "--full")
-    assert f"  sonnet 2/10, set {dates['sonnet']} (test)" in full
+    assert f"  sonnet 2/10, set {dates['sonnet']}, checked {checked} (test)" in full
 
 
 def test_project_price_has_no_date_and_unpriced_run_lists_none(tmp_path):
