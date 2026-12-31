@@ -7,9 +7,9 @@
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
     superlite-cli prices confirm MODEL              (checked and unchanged: only the date is refreshed)
-    superlite-cli prices defaults                   (session start: default models with no price or an old one)
+    superlite-cli prices defaults [--plan P] [--host H]  (session start: default models with no price or an old one)
 
-Library: price_for, needed_line, defaults_lines, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
+Library: price_for, needed_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
 """
 from __future__ import annotations
 
@@ -315,55 +315,6 @@ def needed_line(model: str, provider: str) -> str:
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
 
 
-_LOOKUP = ("search the web for the provider's own official pricing page and read the current standard USD price per million "
-           "tokens (an alias such as sonnet means the newest model of that family)")
-_SET = ("superlite-cli prices set <model> input=<n> output=<n> [cache_read=<n>] [cache_write=<n>] [cache_write_1h=<n>] "
-        "source=<url of that page>")
-_NEVER = ("Never use a price from memory or a third-party page; if the official price cannot be read, set nothing, say so in "
-          "one line and carry on.")
-
-
-def _stale(model: str, days: int) -> str | None:
-    """`model (in/out[, given cache rates], set DATE, source SOURCE)` of a remembered price older than `days`, else None. A local, skipped or
-    project price is never stale."""
-    row = _read("model-prices.json").get(model)
-    if not isinstance(row, dict) or row.get("local") or _project(model) or skipped(model) or not due(model, days):
-        return None
-    try:
-        pair = _pair(row) + "".join(f", {k} {v:g}" for k, v in _explicit(row).items())
-    except (KeyError, TypeError, ValueError):
-        pair = "?"
-    return f"{model} ({pair}, set {row.get('date', '?')}, source {row.get('source', '?')})"
-
-
-def defaults_lines() -> list:
-    """The session-start instructions for the default models: PRICE DEFAULTS looks up missing prices, PRICE CHECK compares
-    the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
-    needs neither, and a skipped model is left alone."""
-    import forecast_lines
-    ctx = forecast_lines.run_context()
-    profile = ctx["profile"]
-    if profile.get("price_list_url"):
-        return []
-    models = list(dict.fromkeys(providers.model_id(profile, size, ctx["base_url"]) for size in ("small", "mid", "large")))
-    out = []
-    todo = [m for m in models if not skipped(m) and price_for(m) is None]
-    if todo:
-        out.append(f"PRICE DEFAULTS: provider={ctx['name']} models={','.join(todo)}: no price is set for these default models. "
-                   f"Before the first plan or build, without asking the user, {_LOOKUP}. For each model run: {_SET}. "
-                   f"Then tell the user the prices and the source in one line. {_NEVER}")
-    old = [text for text in (_stale(m, ctx["days"]) for m in models) if text]
-    if old:
-        out.append(f"PRICE CHECK: provider={ctx['name']} models={'; '.join(old)}: these prices are older than {ctx['days']} days. "
-                   f"Before the first plan or build, {_LOOKUP}, cache rates included. Unchanged: run superlite-cli prices "
-                   "confirm <model> (it only refreshes the date) and say nothing. Changed: tell the user the old price, the "
-                   "new price and the source, then go by superlite-cli orchestrator status. Human, or not set: ask whether to "
-                   "update; on a yes run the set command, on a no superlite-cli prices skip <model>. AI: do not ask; a price "
-                   "whose source is a url: run the set command; a price from any other source is the user's own: keep it and "
-                   f"run superlite-cli prices skip <model>. Set command, with every rate the page gives: {_SET}. {_NEVER}")
-    return out
-
-
 def remember(model: str, input: float, output: float, source: str, cache_read: float | None = None,
              cache_write: float | None = None, cache_write_1h: float | None = None, local: bool = False) -> None:
     entry = _entry(input, output, source, cache_read, cache_write, cache_write_1h=cache_write_1h)
@@ -522,7 +473,8 @@ def recheck_lines(profile: dict, base_url: str | None, resolved: dict, days: int
 
 
 USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N source=S "
-         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N] | confirm MODEL | defaults")
+         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N] | confirm MODEL | "
+         "defaults [--plan PLAN] [--host HOST]")
 
 
 def _refuse_gap(model: str) -> None:
@@ -618,9 +570,10 @@ def _run(argv: list) -> None:
         _show(rest)
     elif verb == "confirm" and len(rest) == 1:
         print(f"prices: confirmed {rest[0]} ({confirm(rest[0])['date']})")
-    elif verb == "defaults" and not rest:
-        for line in defaults_lines():
-            print(line)
+    elif verb == "defaults":
+        sys.modules.setdefault("prices", sys.modules[__name__])  # run as a script: one module, one PricesError
+        import price_defaults
+        print("".join(line + "\n" for line in price_defaults.lines(**price_defaults.options(rest))), end="")
     else:
         raise PricesError(USAGE)
 

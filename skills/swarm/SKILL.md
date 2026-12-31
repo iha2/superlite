@@ -109,7 +109,7 @@ Stop and ask only for: an irreversible or destructive operation; a security-sens
 
 Never answer for the user. Per line, the next step (docs/providers.md):
 
-- `PRICE DEFAULTS:` (session start; where no session-start hook runs, get it with `superlite-cli prices defaults`) — if not done yet, follow it before the plan lint: official pricing page only, no question, report in one line. Same for either orchestrator.
+- `PRICE DEFAULTS:` (session start; where no session-start hook runs, get it with `superlite-cli prices defaults --plan PLAN --host HOST`, HOST being this harness: codex, gemini, antigravity, opencode, pi, hermes or kimi) — if not done yet, follow it before the plan lint: official pricing page only, no question, report in one line. Same for either orchestrator.
 - `PRICE CHECK:` (same place) — compare the old prices with the official pricing page. Unchanged: `superlite-cli prices confirm MODEL`. Changed: tell the user old, new and source, and update on their yes.
 - `PRICE NEEDED` or `PRICE RECHECK:` — ask the user in the chat: they give the price, or you web-search and show the source and they confirm, or they skip (`superlite-cli prices skip MODEL`).
 - `PRICE SKIPPED` — report only; no question.

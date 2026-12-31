@@ -11,11 +11,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "swarm" / "scripts"))
 
+import price_defaults  # noqa: E402
 import prices  # noqa: E402
 
 
 def _line():
-    lines = prices.defaults_lines()
+    lines = price_defaults.lines()
     assert len(lines) == 1, lines
     return lines[0]
 
@@ -68,7 +69,7 @@ def test_other_provider_names_its_real_ids(project):
 
 def test_live_price_list_needs_no_lookup(project):
     _provider(project, "openai-compatible")
-    assert prices.defaults_lines() == []
+    assert price_defaults.lines() == []
 
 
 def test_old_price_is_checked_and_fresh_ones_are_not(claude_prices):
@@ -80,7 +81,7 @@ def test_old_price_is_checked_and_fresh_ones_are_not(claude_prices):
     assert "AI: do not ask; a price whose source is a url: run the set command" in line
     assert "the user's own: keep it" in line
     assert prices.main(["confirm", "sonnet"]) == 0
-    assert prices.defaults_lines() == []
+    assert price_defaults.lines() == []
 
 
 def test_old_price_that_is_skipped_or_local_is_left_alone(claude_prices):
@@ -89,13 +90,13 @@ def test_old_price_that_is_skipped_or_local_is_left_alone(claude_prices):
     prices.skip("sonnet")
     prices.remember("haiku", 0, 0, "user", 0, 0, local=True)
     _age("haiku")
-    assert prices.defaults_lines() == []
+    assert price_defaults.lines() == []
 
 
 def test_recheck_interval_is_the_provider_setting(project, claude_prices):
     from datetime import date, timedelta
     _age("opus", (date.today() - timedelta(days=10)).isoformat())
-    assert prices.defaults_lines() == []
+    assert price_defaults.lines() == []
     (project / ".superlite" / "agents.json").write_text(
         json.dumps({"provider": {"name": "anthropic", "recheck_days": 7}}), encoding="utf-8")
     assert "models=opus (" in _line() and "older than 7 days" in _line()
@@ -137,7 +138,7 @@ def test_confirm_refreshes_only_the_date():
     prices.remember("sonnet", 2.0, 10.0, "user", 0.3, 2.6, 4.1)
     before = prices._read("model-prices.json")["sonnet"]
     _age("sonnet")
-    assert "sonnet (2/10, cache_read 0.3, cache_write 2.6, cache_write_1h 4.1, set 2020-01-01, source user)" in "".join(prices.defaults_lines())
+    assert "sonnet (2/10, cache_read 0.3, cache_write 2.6, cache_write_1h 4.1, set 2020-01-01, source user)" in "".join(price_defaults.lines())
     assert prices.main(["confirm", "sonnet"]) == 0
     assert prices._read("model-prices.json")["sonnet"] == dict(before, date=date.today().isoformat())
     assert prices.main(["confirm", "nope"]) == 2
@@ -147,3 +148,26 @@ def test_unusable_provider_settings_are_an_error_line_not_a_traceback(project, c
     _provider(project, "nope")
     assert prices.main(["defaults"]) == 2
     assert capsys.readouterr().err.startswith("prices: ")
+
+
+def test_plan_or_host_names_the_provider(project, monkeypatch, capsys):
+    monkeypatch.delenv("SUPERLITE_HOST")
+    plan = project / "p.md"
+    plan.write_text("# P\n\n**Execution:** host=codex\n", encoding="utf-8")
+    for args in (["--plan", str(plan)], ["--host", "codex"]):
+        assert prices.main(["defaults", *args]) == 0
+        assert capsys.readouterr().out.startswith("PRICE DEFAULTS: provider=openai models=gpt-")
+    assert prices.main(["defaults", "--host", "gemini", "--plan", str(plan)]) == 0  # the named host wins
+    assert "provider=google" in capsys.readouterr().out
+    for bad in (["--plan"], ["--plan", "missing.md"], ["x"]):
+        assert prices.main(["defaults", *bad]) == 2
+
+
+def test_broken_price_store_is_one_error_line_from_the_script(project):
+    home = Path(os.environ["SUPERLITE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "model-prices.json").write_text("{", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(ROOT / "skills/swarm/scripts/prices.py"), "defaults"], cwd=project,
+                       capture_output=True, text=True, timeout=60)
+    assert "Traceback" not in r.stderr
+    assert r.returncode in (0, 2)
