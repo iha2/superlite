@@ -109,6 +109,7 @@ Stop and ask only for: an irreversible or destructive operation; a security-sens
 
 Never answer for the user. Per line, the next step (docs/providers.md):
 
+- `PRICE DEFAULTS:` (session start; where no session-start hook runs, get it with `superlite-cli prices defaults`) — if not done yet, follow it before the plan lint: official pricing page only, no question, report in one line. Same for either orchestrator.
 - `PRICE NEEDED` or `PRICE RECHECK:` — ask the user in the chat: they give the price, or you web-search and show the source and they confirm, or they skip (`superlite-cli prices skip MODEL`).
 - `PRICE SKIPPED` — report only; no question.
 - `COORDINATOR USAGE UNKNOWN` (a `coordinator (<host> session)` name in an unpriced list) — report only; no question, and `prices set` / `prices skip` refuse it. The spend is a floor until the host reports the session total; list it in the closing report.

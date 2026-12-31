@@ -6,8 +6,9 @@
     superlite-cli prices set MODEL local=true       (the model runs on your machine: costs 0)
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
+    superlite-cli prices defaults                   (session start: the default models still without a price)
 
-Library: price_for, needed_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
+Library: price_for, needed_line, defaults_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
 """
 from __future__ import annotations
 
@@ -311,6 +312,27 @@ def needed_line(model: str, provider: str) -> str:
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
 
 
+def defaults_line() -> str | None:
+    """The session-start instruction to look up the default models' missing prices, else None. Never fetches: a provider
+    with a live price list needs no lookup, and a price that is set (or skipped) is left alone."""
+    import forecast_lines
+    ctx = forecast_lines.run_context()
+    profile = ctx["profile"]
+    if profile.get("price_list_url"):
+        return None
+    models = dict.fromkeys(providers.model_id(profile, size, ctx["base_url"]) for size in ("small", "mid", "large"))
+    todo = [m for m in models if not skipped(m) and price_for(m) is None]
+    if not todo:
+        return None
+    return (f"PRICE DEFAULTS: provider={ctx['name']} models={','.join(todo)}: no price is set for these default models. "
+            "Before the first plan or build, without asking the user, search the web for the provider's own official pricing "
+            "page and read the current standard USD price per million tokens (an alias such as sonnet means the newest model "
+            "of that family). For each model run: superlite-cli prices set <model> input=<n> output=<n> [cache_read=<n>] "
+            "[cache_write=<n>] [cache_write_1h=<n>] source=<url of that page>. Then tell the user the prices and the source in one line. Never "
+            "use a price from memory or a third-party page; if the official price cannot be read, set nothing, say so in "
+            "one line and carry on.")
+
+
 def remember(model: str, input: float, output: float, source: str, cache_read: float | None = None,
              cache_write: float | None = None, cache_write_1h: float | None = None, local: bool = False) -> None:
     entry = _entry(input, output, source, cache_read, cache_write, cache_write_1h=cache_write_1h)
@@ -456,7 +478,7 @@ def recheck_lines(profile: dict, base_url: str | None, resolved: dict, days: int
 
 
 USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N source=S "
-         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N]")
+         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N] | defaults")
 
 
 def _refuse_gap(model: str) -> None:
@@ -550,6 +572,10 @@ def _run(argv: list) -> None:
         _skip_cmd(rest)
     elif verb == "show":
         _show(rest)
+    elif verb == "defaults" and not rest:
+        line = defaults_line()
+        if line:
+            print(line)
     else:
         raise PricesError(USAGE)
 

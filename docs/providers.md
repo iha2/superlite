@@ -44,7 +44,11 @@ The setting only changes which model IDs superlite passes. Pointing the harness 
 
 ## Cost
 
-Cost never comes from a shipped price file. Prices come from, in order: a price you set (project `superlite.json` first, then your home folder), then a live provider price list (OpenRouter publishes per-token pricing in `/models`), cached in the home folder. Anthropic, OpenAI and Google model lists carry no prices. When a model has no price, cost and forecasts say so instead of guessing, and print:
+Cost never comes from a shipped price file. Prices come from, in order: a price you set (project `superlite.json` first, then your home folder), then a live provider price list (OpenRouter publishes per-token pricing in `/models`), cached in the home folder. Anthropic, OpenAI and Google model lists carry no prices.
+
+At session start superlite checks the provider's three default models. For any without a price it injects a `PRICE DEFAULTS` line: the model looks up the provider's official pricing page, stores each price with that page as its source, and tells you in one line. It does not ask first, never replaces a price you set, and never uses a price from memory. This happens once, since prices are kept in your home folder. If the page cannot be read, nothing is stored and the next session tries again; `prices skip MODEL` stops it. The check runs in the shared session-start hook (Claude Code, Cursor, Copilot CLI, Muse); on other harnesses the build skill runs `superlite-cli prices defaults` before the plan lint.
+
+When a model still has no price, cost and forecasts say so instead of guessing, and print:
 
 `PRICE NEEDED: model=<id> provider=<p>: ask the user in the chat: ...`
 
@@ -56,6 +60,7 @@ superlite-cli prices set MODEL input=<usd/Mtok> output=<usd/Mtok> [cache_read=<u
 superlite-cli prices set MODEL local=true
 superlite-cli prices unset MODEL
 superlite-cli prices skip MODEL [--days N]
+superlite-cli prices defaults
 ```
 
 A localhost `base_url` alone does not make a model free: it may be a proxy (such as LiteLLM) to a paid model. Only the profile's own local ids (`qwen3.8:27b`) cost $0 there; for another model you run yourself, mark it with `prices set MODEL local=true` (stored as $0, source user, never rechecked).
