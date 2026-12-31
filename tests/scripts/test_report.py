@@ -146,3 +146,26 @@ def test_report_rechecks_read_the_cache_only_for_the_plans_harness(tmp_path, mon
     assert "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)" in lines
     assert any(l.startswith("PRICE RECHECK: model=gpt-6.2-sol") for l in lines)
     assert {p.name: p.read_bytes() for p in home.iterdir()} == before
+
+
+def test_report_saves_the_date_each_price_was_set(tmp_path, claude_prices):
+    import prices
+    prices._update("model-prices.json", lambda d: [d[m].__setitem__("date", "2026-11-0%d" % i) for i, m in enumerate(d, 1)])
+    dates = {m: r["date"] for m, r in prices._read("model-prices.json").items()}
+    p = fixture(tmp_path)
+    txt = go(tmp_path, p)
+    saved = json.loads((tmp_path / ".superlite" / "report.json").read_text(encoding="utf-8"))["prices_used"]
+    assert saved and all(r["date"] == dates[r["model"]] and r["source"] == "test" for r in saved)
+    assert set(r["model"] for r in saved) >= {"sonnet"}
+    cost_line = next(ln for ln in txt.splitlines() if "agent cost USD" in ln)
+    assert "(prices set 2026-11-0" in cost_line
+    full = go(tmp_path, p, "--full")
+    assert f"  sonnet 2/10, set {dates['sonnet']} (test)" in full
+
+
+def test_project_price_has_no_date_and_unpriced_run_lists_none(tmp_path):
+    p = fixture(tmp_path)
+    assert json.loads(go(tmp_path, p, "--json"))["prices_used"] == []
+    assert "prices used" not in go(tmp_path, p, "--full")
+    (tmp_path / "superlite.json").write_text(json.dumps({"version": 1, "models": {"sonnet": {"input": 3, "output": 4}}}), encoding="utf-8")
+    assert "  sonnet 3/4, no date (project)" in go(tmp_path, p, "--full")

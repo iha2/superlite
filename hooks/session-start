@@ -112,7 +112,7 @@ if [ "${need_prefer:-0}" = 1 ]; then
 '"Ask once (plain text, one question): does the user want pre-implementation specs on by default? Specs define what done looks like and why; plans choose how. Default stays off until they choose. After they answer, run: bash ${PLUGIN_ROOT}/skills/swarm/scripts/superlite-cli agent_specs prefer on|off. Do not ask again after prefer is recorded."
 fi
 
-# Default models without a price: the model looks them up once (prices are kept in the user's home). Never fetches here.
+# Default models with no price, or one past the recheck interval: the model looks them up. Never fetches here.
 price_line="$("$py" "${PLUGIN_ROOT}/skills/swarm/scripts/prices.py" defaults 2>/dev/null || true)"
 if [ -n "$price_line" ]; then
   content="${content}"$'\n\n'"${price_line} (superlite-cli is: bash ${PLUGIN_ROOT}/skills/swarm/scripts/superlite-cli)"

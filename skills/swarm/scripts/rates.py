@@ -2,9 +2,51 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+_USED: dict | None = None  # {model id: (host, run folder)} of the lookups while record_used is open
+
+
+@contextmanager
+def record_used():
+    """Collect the models price_of is asked about; the yielded function lists their price rows (used_rows)."""
+    global _USED
+    outer, _USED = _USED, {}
+    used = _USED
+    try:
+        yield lambda: used_rows(used)
+    finally:
+        _USED = outer
+
+
+def _stored(mid: str, host: str, sl_dir) -> tuple:
+    """(name, stored price row | None) behind price_of's answer: the model's own price, else its family's."""
+    import metrics
+    import prices as price_store
+    if mid not in metrics.FAMILIES:
+        _, profile, burl = provider_ctx(host, sl_dir)
+        row = price_store.price_for(mid, profile, burl)
+        if row:
+            return mid, row
+    fam = metrics.family(mid)
+    return (fam, price_store.price_for(fam)) if fam else (mid, None)
+
+
+def used_rows(used: dict) -> list:
+    """[{model, input, output, date, source, estimated}] of the priced models, by name: `date` is the day the price was
+    set (or its list read), None for a superlite.json price, which carries no date."""
+    out = {}
+    for mid, (host, sl_dir) in used.items():
+        name, row = _stored(mid, host, sl_dir)
+        if row and row.get("input") is not None and row.get("output") is not None:
+            out[name] = {"model": name, "input": row["input"], "output": row["output"], "source": row.get("source"),
+                         "date": None if row.get("source") == "project" else row.get("date"),
+                         "estimated": bool(row.get("estimated"))}
+    return [out[k] for k in sorted(out)]
 
 
 def _current_ctx(host: str) -> tuple:
@@ -50,6 +92,8 @@ def price_of(prices: dict, model, host: str = "claude-code", sl_dir=None) -> tup
     mid = str(model or "")
     if not mid:
         return None
+    if _USED is not None:
+        _USED[mid] = (host, sl_dir)
     if mid in prices:
         return prices[mid]
     got = None

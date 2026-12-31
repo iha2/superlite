@@ -14,6 +14,16 @@ sys.path.insert(0, str(ROOT / "skills" / "swarm" / "scripts"))
 import prices  # noqa: E402
 
 
+def _line():
+    lines = prices.defaults_lines()
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def _age(model, day="2020-01-01"):
+    prices._update("model-prices.json", lambda data: data[model].__setitem__("date", day))
+
+
 @pytest.fixture(autouse=True)
 def project(tmp_path, monkeypatch):
     cwd = tmp_path / "project"
@@ -29,7 +39,7 @@ def _provider(cwd, name):
 
 
 def test_names_every_unpriced_default_model():
-    line = prices.defaults_line()
+    line = _line()
     assert line.startswith("PRICE DEFAULTS: provider=anthropic models=haiku,sonnet,opus:")
     assert "without asking the user" in line and "official pricing page" in line and "source=<url" in line
 
@@ -37,7 +47,7 @@ def test_names_every_unpriced_default_model():
 def test_set_and_skipped_models_are_left_alone():
     prices.remember("sonnet", 1.0, 2.0, "user")
     prices.skip("opus")
-    assert " models=haiku:" in prices.defaults_line()
+    assert " models=haiku:" in _line()
 
 
 def test_silent_when_all_are_priced(claude_prices, capsys):
@@ -47,18 +57,48 @@ def test_silent_when_all_are_priced(claude_prices, capsys):
 
 def test_project_price_counts(project):
     (project / "superlite.json").write_text(json.dumps({"version": 1, "models": {"haiku": {"input": 1, "output": 2}}}), encoding="utf-8")
-    assert " models=sonnet,opus:" in prices.defaults_line()
+    assert " models=sonnet,opus:" in _line()
 
 
 def test_other_provider_names_its_real_ids(project):
     _provider(project, "openai")
     want = json.loads((ROOT / "skills/swarm/config/providers/openai.json").read_text(encoding="utf-8"))["sizes"]
-    assert f"provider=openai models={want['small']},{want['mid']},{want['large']}:" in prices.defaults_line()
+    assert f"provider=openai models={want['small']},{want['mid']},{want['large']}:" in _line()
 
 
 def test_live_price_list_needs_no_lookup(project):
     _provider(project, "openai-compatible")
-    assert prices.defaults_line() is None
+    assert prices.defaults_lines() == []
+
+
+def test_old_price_is_checked_and_fresh_ones_are_not(claude_prices):
+    prices.remember("sonnet", 2.0, 10.0, "https://example.test/pricing")
+    _age("sonnet")
+    line = _line()
+    assert line.startswith("PRICE CHECK: provider=anthropic models=sonnet (2/10, set 2020-01-01 by https://example.test/pricing):")
+    assert "Human orchestrator: ask whether to update" in line
+    assert "AI orchestrator (superlite-cli orchestrator): run the set command without asking" in line
+    assert "the user's own: keep it" in line
+    prices.remember("sonnet", 2.0, 10.0, "https://example.test/pricing")  # the same numbers again: a fresh date
+    assert prices.defaults_lines() == []
+
+
+def test_old_price_that_is_skipped_or_local_is_left_alone(claude_prices):
+    for m in ("sonnet", "haiku"):
+        _age(m)
+    prices.skip("sonnet")
+    prices.remember("haiku", 0, 0, "user", 0, 0, local=True)
+    _age("haiku")
+    assert prices.defaults_lines() == []
+
+
+def test_recheck_interval_is_the_provider_setting(project, claude_prices):
+    from datetime import date, timedelta
+    _age("opus", (date.today() - timedelta(days=10)).isoformat())
+    assert prices.defaults_lines() == []
+    (project / ".superlite" / "agents.json").write_text(
+        json.dumps({"provider": {"name": "anthropic", "recheck_days": 7}}), encoding="utf-8")
+    assert "models=opus (" in _line() and "older than 7 days" in _line()
 
 
 def test_a_price_set_by_alias_prices_the_full_model_id():
@@ -88,3 +128,5 @@ def test_session_start_injects_the_line_until_priced(project, request, host):
     assert "PRICE DEFAULTS: provider=anthropic models=haiku,sonnet,opus:" in _hook(project, host)
     request.getfixturevalue("claude_prices")
     assert "PRICE DEFAULTS" not in _hook(project, host)
+    _age("opus")
+    assert "PRICE CHECK: provider=anthropic models=opus (4/20, set 2020-01-01 by test):" in _hook(project, host)
