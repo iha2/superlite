@@ -6,6 +6,7 @@
     superlite-cli prices set MODEL local=true       (the model runs on your machine: costs 0)
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
+    superlite-cli prices confirm MODEL              (checked and unchanged: only the date is refreshed)
     superlite-cli prices defaults                   (session start: default models with no price or an old one)
 
 Library: price_for, needed_line, defaults_lines, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
@@ -323,16 +324,16 @@ _NEVER = ("Never use a price from memory or a third-party page; if the official 
 
 
 def _stale(model: str, days: int) -> str | None:
-    """`model (in/out, set DATE by SOURCE)` of a remembered price older than `days`, else None. A local, skipped or
+    """`model (in/out[, given cache rates], set DATE, source SOURCE)` of a remembered price older than `days`, else None. A local, skipped or
     project price is never stale."""
     row = _read("model-prices.json").get(model)
     if not isinstance(row, dict) or row.get("local") or _project(model) or skipped(model) or not due(model, days):
         return None
     try:
-        pair = _pair(row)
+        pair = _pair(row) + "".join(f", {k} {v:g}" for k, v in _explicit(row).items())
     except (KeyError, TypeError, ValueError):
         pair = "?"
-    return f"{model} ({pair}, set {row.get('date', '?')} by {row.get('source', '?')})"
+    return f"{model} ({pair}, set {row.get('date', '?')}, source {row.get('source', '?')})"
 
 
 def defaults_lines() -> list:
@@ -354,13 +355,12 @@ def defaults_lines() -> list:
     old = [text for text in (_stale(m, ctx["days"]) for m in models) if text]
     if old:
         out.append(f"PRICE CHECK: provider={ctx['name']} models={'; '.join(old)}: these prices are older than {ctx['days']} days. "
-                   f"Before the first plan or build, {_LOOKUP}. Unchanged: run the set command with the same numbers (it "
-                   "refreshes the date) and say nothing. Changed: tell the user the old price, the new price and the source. "
-                   "Human orchestrator: ask whether to update, then run the set command on a yes, or superlite-cli prices "
-                   "skip <model> on a no. AI orchestrator (superlite-cli orchestrator): run the set command without asking and "
-                   "report the change in one line; but a price set by `user` or by anything other than a url is the user's own: "
-                   "keep it, run superlite-cli prices skip <model>, and report the difference. "
-                   f"Set command: {_SET}. {_NEVER}")
+                   f"Before the first plan or build, {_LOOKUP}, cache rates included. Unchanged: run superlite-cli prices "
+                   "confirm <model> (it only refreshes the date) and say nothing. Changed: tell the user the old price, the "
+                   "new price and the source, then go by superlite-cli orchestrator status. Human, or not set: ask whether to "
+                   "update; on a yes run the set command, on a no superlite-cli prices skip <model>. AI: do not ask; a price "
+                   "whose source is a url: run the set command; a price from any other source is the user's own: keep it and "
+                   f"run superlite-cli prices skip <model>. Set command, with every rate the page gives: {_SET}. {_NEVER}")
     return out
 
 
@@ -370,6 +370,19 @@ def remember(model: str, input: float, output: float, source: str, cache_read: f
     if local:
         entry["local"] = True  # the user's word that this model runs on their machine: never rechecked
     _update("model-prices.json", lambda data: data.__setitem__(model, entry))
+
+
+def confirm(model: str) -> dict:
+    """Give a remembered price today's date, its rates and source untouched (the price was checked and still holds)."""
+    row = {}
+
+    def apply(data):
+        if not isinstance(data.get(model), dict):
+            raise PricesError(f"confirm: no remembered price for {model}")
+        data[model]["date"] = date.today().isoformat()
+        row.update(data[model])
+    _update("model-prices.json", apply)
+    return row
 
 
 def due(model: str, days: int = RECHECK_DAYS) -> bool:
@@ -509,7 +522,7 @@ def recheck_lines(profile: dict, base_url: str | None, resolved: dict, days: int
 
 
 USAGE = ("usage: superlite-cli prices show [MODEL] | set MODEL input=N output=N source=S "
-         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N] | defaults")
+         "[cache_read=N cache_write=N cache_write_1h=N] | set MODEL local=true | unset MODEL | skip MODEL [--days N] | confirm MODEL | defaults")
 
 
 def _refuse_gap(model: str) -> None:
@@ -603,6 +616,8 @@ def _run(argv: list) -> None:
         _skip_cmd(rest)
     elif verb == "show":
         _show(rest)
+    elif verb == "confirm" and len(rest) == 1:
+        print(f"prices: confirmed {rest[0]} ({confirm(rest[0])['date']})")
     elif verb == "defaults" and not rest:
         for line in defaults_lines():
             print(line)
@@ -613,7 +628,7 @@ def _run(argv: list) -> None:
 def main(argv: list | None = None) -> int:
     try:
         _run(list(sys.argv[1:] if argv is None else argv))
-    except (PricesError, OSError) as exc:
+    except (PricesError, OSError, ValueError) as exc:  # ValueError: unusable provider settings
         print(f"prices: {exc}", file=sys.stderr)
         return 2
     return 0

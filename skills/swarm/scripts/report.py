@@ -192,8 +192,9 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     return data
 
 
-def _price_lines(rows) -> list:  # O(models)
-    return ["prices used (USD per Mtok, input/output):"] + [
+def _price_lines(rows, host_only=False) -> list:  # O(models)
+    note = "; for the per-task estimates only, the total is what the host reported" if host_only else ""
+    return [f"prices used (USD per Mtok, input/output{note}):"] + [
         f"  {r['model']} {r['input']:g}/{r['output']:g}, {'set ' + r['date'] if r.get('date') else 'no date'} ({r['source']})"
         + (" cache rates estimated" if r.get("estimated") else "") for r in rows] if rows else []
 
@@ -269,6 +270,7 @@ def _collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
         "cost_split": {"agents_usd": None if agents_usd is None else round(agents_usd, 6), "rework_usd": None if rework_usd is None else round(rework_usd, 6),
                        "coordinator_usd": coord_usd, "unpriced": unpriced,
                        "total_usd": total_usd},
+        "cost_source": hs["source"] if hs else "est",  # host: every headline dollar is the host's own figure
         "price_needed": price_needed(unpriced, sl_dir),
         "recheck": recheck_lines(plan_harness(plan_path)),
         "concurrency": {"peak": peak_concurrency(rows), "projected_peak": (proj or {}).get("peak_width")},
@@ -389,7 +391,7 @@ def render(c) -> str:  # O(n)
                f"{'n/a' if cs['coordinator_usd'] is None else '$%.2f' % cs['coordinator_usd']}, total {_money(cs['total_usd'], miss)}"
                + (f" (partial: no price for {miss})" if miss and cs["total_usd"] is not None else ""))
     out += c.get("price_needed") or []
-    out += _price_lines(c.get("prices_used"))
+    out += _price_lines(c.get("prices_used"), c.get("cost_source") == "host")
     cp = c["critical_path"]
     out.append(f"concurrency: peak {c['concurrency']['peak']} at once (projected {_num(c['concurrency']['projected_peak'], 'd')}); "
                f"critical path actual {' '.join(cp['actual']) or 'n/a'}; projected {' > '.join(cp['projected'] or []) or 'n/a'}"
@@ -431,7 +433,7 @@ def summary(c, path) -> str:  # O(n)
         v = h[key]
         out.append(f"  {label:15}{_num(v['projected'], fmt):>7} -> {_num(v['actual'], fmt):>7}  {_delta(delta(v['projected'], v['actual']), '', d)}"
                    + (f" (no price: {', '.join(c['cost_split']['unpriced'])})" if key == "cost_usd_agents" and (c.get("cost_split") or {}).get("unpriced") else "")
-                   + (_price_dates(c.get("prices_used")) if key == "cost_usd_agents" else ""))
+                   + (_price_dates(c.get("prices_used")) if key == "cost_usd_agents" and c.get("cost_source") != "host" else ""))
     if c.get("feature"):
         out += feature_lines(c["feature"], "  ")
     t = q["tests"]

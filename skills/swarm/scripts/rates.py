@@ -33,18 +33,28 @@ def _stored(mid: str, host: str, sl_dir) -> tuple:
         if row:
             return mid, row
     fam = metrics.family(mid)
-    return (fam, price_store.price_for(fam)) if fam else (mid, None)
+    return (fam, _overlaid(fam, price_store.price_for(fam))) if fam else (mid, None)
+
+
+def _overlaid(fam: str, row):
+    """A family's row with the rates superlite.json changes on it, as the rate card has them (apply_project_prices)."""
+    import project_config
+    if not row or row.get("source") == "project":
+        return row
+    card = project_config.apply_project_prices({"models": {fam: row}}, Path(".").resolve())["models"][fam]
+    return dict(card, source=f"project over {row.get('source')}", undated=True) if card.get("source") == "project" else row
 
 
 def used_rows(used: dict) -> list:
     """[{model, input, output, date, source, estimated}] of the priced models, by name: `date` is the day the price was
-    set (or its list read), None for a superlite.json price, which carries no date."""
+    set (or its list read), None for a superlite.json price (or one
+    it changes) and a built-in local model, which carry no date."""
     out = {}
     for mid, (host, sl_dir) in used.items():
         name, row = _stored(mid, host, sl_dir)
         if row and row.get("input") is not None and row.get("output") is not None:
             out[name] = {"model": name, "input": row["input"], "output": row["output"], "source": row.get("source"),
-                         "date": None if row.get("source") == "project" else row.get("date"),
+                         "date": None if row.get("undated") or row.get("source") in ("project", "local") else row.get("date"),
                          "estimated": bool(row.get("estimated"))}
     return [out[k] for k in sorted(out)]
 

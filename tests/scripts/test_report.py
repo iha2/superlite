@@ -169,3 +169,31 @@ def test_project_price_has_no_date_and_unpriced_run_lists_none(tmp_path):
     assert "prices used" not in go(tmp_path, p, "--full")
     (tmp_path / "superlite.json").write_text(json.dumps({"version": 1, "models": {"sonnet": {"input": 3, "output": 4}}}), encoding="utf-8")
     assert "  sonnet 3/4, no date (project)" in go(tmp_path, p, "--full")
+
+
+def test_partly_overridden_price_is_shown_as_billed_and_undated(tmp_path, monkeypatch, claude_prices):
+    import metrics
+    import rates
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "superlite.json").write_text(json.dumps({"version": 1, "models": {"sonnet": {"input": 3}}}), encoding="utf-8")
+    with rates.record_used() as used:
+        usd, _ = metrics.spend(dict(metrics._empty(), input=1_000_000), metrics.load_prices(), "claude-sonnet-5-6")
+    row, = used()
+    assert usd == row["input"] == 3 and row["output"] == 10 and row["date"] is None and row["source"] == "project over test"
+
+
+def test_built_in_local_model_has_no_set_date(monkeypatch):
+    import prices
+    import rates
+    monkeypatch.setattr(prices, "price_for", lambda *a, **k: prices._entry(0, 0, "local", 0, 0))
+    assert rates.used_rows({"qwen3.8:27b": ("claude-code", None)})[0]["date"] is None
+
+
+def test_host_reported_dollars_are_not_dated_by_our_prices(tmp_path, claude_prices):
+    p = fixture(tmp_path)
+    with open(tmp_path / ".superlite" / "metrics.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ev": "host_usage", "host": "claude-code", "session_id": "s1", "usd": 9.0}) + "\n")
+    txt = go(tmp_path, p)
+    assert json.loads((tmp_path / ".superlite" / "report.json").read_text(encoding="utf-8"))["cost_source"] == "host"
+    assert "prices set" not in txt
+    assert "for the per-task estimates only" in go(tmp_path, p, "--full")

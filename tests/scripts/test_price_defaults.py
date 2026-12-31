@@ -75,11 +75,11 @@ def test_old_price_is_checked_and_fresh_ones_are_not(claude_prices):
     prices.remember("sonnet", 2.0, 10.0, "https://example.test/pricing")
     _age("sonnet")
     line = _line()
-    assert line.startswith("PRICE CHECK: provider=anthropic models=sonnet (2/10, set 2020-01-01 by https://example.test/pricing):")
-    assert "Human orchestrator: ask whether to update" in line
-    assert "AI orchestrator (superlite-cli orchestrator): run the set command without asking" in line
+    assert line.startswith("PRICE CHECK: provider=anthropic models=sonnet (2/10, set 2020-01-01, source https://example.test/pricing):")
+    assert "go by superlite-cli orchestrator status. Human, or not set: ask whether to update" in line
+    assert "AI: do not ask; a price whose source is a url: run the set command" in line
     assert "the user's own: keep it" in line
-    prices.remember("sonnet", 2.0, 10.0, "https://example.test/pricing")  # the same numbers again: a fresh date
+    assert prices.main(["confirm", "sonnet"]) == 0
     assert prices.defaults_lines() == []
 
 
@@ -129,4 +129,21 @@ def test_session_start_injects_the_line_until_priced(project, request, host):
     request.getfixturevalue("claude_prices")
     assert "PRICE DEFAULTS" not in _hook(project, host)
     _age("opus")
-    assert "PRICE CHECK: provider=anthropic models=opus (4/20, set 2020-01-01 by test):" in _hook(project, host)
+    assert "PRICE CHECK: provider=anthropic models=opus (4/20, cache_read 0.2, set 2020-01-01, source test):" in _hook(project, host)
+
+
+def test_confirm_refreshes_only_the_date():
+    from datetime import date
+    prices.remember("sonnet", 2.0, 10.0, "user", 0.3, 2.6, 4.1)
+    before = prices._read("model-prices.json")["sonnet"]
+    _age("sonnet")
+    assert "sonnet (2/10, cache_read 0.3, cache_write 2.6, cache_write_1h 4.1, set 2020-01-01, source user)" in "".join(prices.defaults_lines())
+    assert prices.main(["confirm", "sonnet"]) == 0
+    assert prices._read("model-prices.json")["sonnet"] == dict(before, date=date.today().isoformat())
+    assert prices.main(["confirm", "nope"]) == 2
+
+
+def test_unusable_provider_settings_are_an_error_line_not_a_traceback(project, capsys):
+    _provider(project, "nope")
+    assert prices.main(["defaults"]) == 2
+    assert capsys.readouterr().err.startswith("prices: ")

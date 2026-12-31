@@ -48,9 +48,9 @@ Cost never comes from a shipped price file. Prices come from, in order: a price 
 
 At session start superlite checks the provider's three default models. For any without a price it injects a `PRICE DEFAULTS` line: the model looks up the provider's official pricing page, stores each price with that page as its source, and tells you in one line. It does not ask first, never replaces a price you set, and never uses a price from memory. Prices are kept in your home folder, so this happens once. If the page cannot be read, nothing is stored and the next session tries again; `prices skip MODEL` stops it. The check runs in the shared session-start hook (Claude Code, Cursor, Copilot CLI, Muse); on other harnesses the build skill runs `superlite-cli prices defaults` before the plan lint.
 
-The same check finds default prices older than the recheck interval (`recheck_days`, default 30) and injects a `PRICE CHECK` line: the model compares them with the official page. If a price changed, it tells you the old price, the new price and the source. With the human orchestrator it updates on your yes; with the AI orchestrator it updates and reports the change. A price you gave yourself is never replaced without your yes: the AI orchestrator keeps it and reports the difference.
+The same check finds default prices older than the recheck interval (`recheck_days`, default 30) and injects a `PRICE CHECK` line: the model compares them with the official page. An unchanged price only gets a fresh date (`prices confirm MODEL`). If a price changed, it tells you the old price, the new price and the source. With the human orchestrator, or none chosen yet, it updates on your yes; with the AI orchestrator it updates and reports the change. A price you gave yourself is never replaced without your yes: the AI orchestrator keeps it and reports the difference.
 
-Every stored price keeps the date it was set and its source. A build report saves the prices behind its dollars with those dates (`prices used` in the full report, `prices_used` in the json), and the short summary shows the date on the cost line. A `superlite.json` price has no date and says so.
+Every stored price keeps the date it was set and its source. A build report saves the prices behind its dollars with those dates (`prices used` in the full report, `prices_used` in the json), and the short summary shows the date on the cost line. A `superlite.json` price has no date and says so. When the host reported all the dollars, the prices are marked as used for the per-task estimates only.
 
 When a model still has no price, cost and forecasts say so instead of guessing, and print:
 
@@ -64,6 +64,7 @@ superlite-cli prices set MODEL input=<usd/Mtok> output=<usd/Mtok> [cache_read=<u
 superlite-cli prices set MODEL local=true
 superlite-cli prices unset MODEL
 superlite-cli prices skip MODEL [--days N]
+superlite-cli prices confirm MODEL
 superlite-cli prices defaults
 ```
 
