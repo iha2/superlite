@@ -697,3 +697,9 @@ def test_live_price_is_dated_the_day_its_list_was_read(monkeypatch, home):
     with rates.record_used() as used:
         rates.price_of({}, m)
     assert [(r["date"], r["source"]) for r in used()] == [(want, url)]
+
+
+@pytest.mark.parametrize("source", ["project", "Local"])
+def test_set_refuses_the_reserved_sources(capsys, source):
+    assert prices.main(["set", "m", "input=1", "output=2", f"source={source}"]) == 2
+    assert "source= is user or a url" in capsys.readouterr().err and prices.price_for("m") is None

@@ -512,6 +512,8 @@ def _set(args: list) -> None:
         raise PricesError("set needs input=, output= and source=")
     if not fields["source"].strip():
         raise PricesError("source= must not be empty (say where the price comes from: user or a url)")
+    if fields["source"].strip().lower() in ("project", "local"):  # superlite's own names for undated prices
+        raise PricesError("source= is user or a url (a model on your machine: local=true)")
     try:
         nums = {k: float(v) for k, v in fields.items() if k != "source"}
         remember(args[0], nums["input"], nums["output"], fields["source"].strip(), nums.get("cache_read"),
