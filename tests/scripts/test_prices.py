@@ -669,3 +669,31 @@ def test_users_own_price_is_never_replaced_by_the_live_list(monkeypatch, home):
     assert line.startswith(f"PRICE RECHECK: model={m} old=1/2 (set 2020-01-01, older than 30 days, now 0.3/1.2 at "
                            "https://openrouter.ai/api/v1/models, changed=input,output): ask the user")
     assert _row_of(home, m) == before
+
+
+def test_price_from_another_page_is_not_replaced_by_the_live_list(monkeypatch, home):
+    m = "deepseek/deepseek-v4.1-flash"
+    prices.remember(m, 1.0, 2.0, "https://vendor.example/pricing")
+    _stale(home, m)
+    _fake(monkeypatch, LIST, [])
+    before = _row_of(home, m)
+    line = prices.recheck_line(m, OR, None, 30)
+    assert line.startswith("PRICE RECHECK:") and "now 0.3/1.2 at https://openrouter.ai/api/v1/models" in line
+    assert _row_of(home, m) == before
+
+
+def test_live_price_is_dated_the_day_its_list_was_read(monkeypatch, home):
+    import rates
+    from datetime import date
+    m, url, now = "deepseek/deepseek-v4.1-flash", "https://openrouter.ai/api/v1/models", 1_800_000_000
+    read = now - 20 * 3600  # the cached list is still fresh
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "price-cache.json").write_text(json.dumps({url: {"fetched": read, "prices": {m: {"input": 0.3, "output": 1.2}}}}))
+    _patch(monkeypatch, _boom)
+    monkeypatch.setattr(prices.time, "time", lambda: now)
+    want = date.fromtimestamp(read).isoformat()
+    assert prices.price_for(m, OR)["date"] == want
+    monkeypatch.setattr(rates, "provider_ctx", lambda *a: ("openai-compatible", OR, None))
+    with rates.record_used() as used:
+        rates.price_of({}, m)
+    assert [(r["date"], r["source"]) for r in used()] == [(want, url)]

@@ -336,11 +336,6 @@ def confirm(model: str) -> dict:
     return row
 
 
-def owned(row: dict) -> bool:
-    """The user's own price: its source is not a url, so it is never replaced without their yes."""
-    return not str(row.get("source") or "").startswith(("http://", "https://"))
-
-
 def due(model: str, days: int = RECHECK_DAYS) -> bool:
     row = _read("model-prices.json").get(model)
     try:
@@ -415,7 +410,7 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
                  days: int = RECHECK_DAYS, cached_only: bool = False) -> str | None:
     """A remembered price older than `days` is checked on its next use. Where the provider has a live list the
     list is re-read: an unchanged price is only marked as checked, a changed one is stored and reported as
-    `PRICE CHANGED` (the user's own price is kept and asked about, with the list's). Without a list (or without the model in it) the user is asked again: `PRICE RECHECK`.
+    `PRICE CHANGED` (a price with another source is kept and asked about, with the list's). Without a list (or without the model in it) the user is asked again: `PRICE RECHECK`.
     None when nothing is remembered, the price is fresh or skipped, or a project price wins.
     `cached_only` (the run report): reads only the cached list, never fetches and never stores a price; a price the
     cache shows unchanged gives None, anything else the `PRICE RECHECK` ask."""
@@ -440,7 +435,7 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
         elif not changed:
             confirm(model)
             return None
-        elif owned(row):
+        elif row.get("source") != live["source"]:  # not this list's price: never replaced without a yes
             listed, live = f", now {new} at {live['source']}, changed={','.join(changed)}", None
     if live:
         remember(model, *args, cache_write_1h=keep.get("cache_write_1h"))
