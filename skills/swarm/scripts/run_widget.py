@@ -57,6 +57,15 @@ def num(v, fmt, prefix="", suffix="") -> str:
     return f"{prefix}{format(round(v) if fmt.endswith('d') else v, fmt)}{suffix}"
 
 
+def money(v, unpriced, partial=False) -> str:
+    """`$1.23`; with unpriced models the figure is `partial: $1.23 (no price: m)` or `n/a (no price: m)`, never a bare sum."""
+    miss = ", ".join(str(m) for m in unpriced) if isinstance(unpriced, list) else ""
+    base = num(v, ".2f", "$")
+    if not miss:
+        return base
+    return f"{'partial: ' if partial and is_num(v) else ''}{base} (no price: {miss})"
+
+
 def diff(proj, act, fmt) -> str:
     """`proj 12.0 · +2.2`; n/a where either side is missing."""
     if not is_num(proj) or not is_num(act):
@@ -90,7 +99,7 @@ def line(*parts) -> str:  # O(k)
 
 
 def bar(name, usd, scale, tasks, fill) -> str:
-    pct = round(100 * usd / scale) if scale else 0
+    pct = round(100 * usd / scale) if scale and is_num(usd) else 0
     count = plural(tasks, "task") if tasks is not None else ""
     return (f'<div data-bar="{esc(name)}" style="display: grid; grid-template-columns: minmax(0, 7rem) minmax(0, 1fr) 4rem 4rem; '
             'gap: 8px; align-items: center; margin: 4px 0;">'
@@ -105,7 +114,7 @@ def bars(rows) -> list[str]:  # O(m)
     """rows: (name, usd, tasks or None, fill), drawn on one shared scale."""
     if not rows:
         return [f"<div>{NA}</div>"]
-    scale = max(r[1] for r in rows)
+    scale = max([r[1] for r in rows if is_num(r[1])] or [0])
     return [bar(n, usd, scale, t, fill) for n, usd, t, fill in rows]
 
 
@@ -170,13 +179,13 @@ def render(rep, rulings, checkpoints, title="", mode="") -> str:  # O(m log m + 
     """The after card for one report.json dict, the ledger's rulings and the hidden checkpoint count."""
     h, cs = obj(rep.get("headline")), obj(rep.get("cost_split"))
     w, k, a = (obj(h.get(x)) for x in ("wall_min", "cost_usd_agents", "agents"))
-    summary = (f"superlite run: {num(w.get('actual'), '.1f')} minutes, total cost {num(cs.get('total_usd'), '.2f', '$')}, "
+    summary = (f"superlite run: {num(w.get('actual'), '.1f')} minutes, total cost {money(cs.get('total_usd'), cs.get('unpriced'), True)}, "
                f"{plural(len(rulings), 'ruling')}")
     head = " · ".join(p for p in ("superlite run", title, mode) if p)
     return card(summary, head, [
         tiles([("Wall time", num(w.get("actual"), ".1f", suffix=" min"), diff(w.get("projected"), w.get("actual"), ".1f")),
-               ("Agent cost", num(k.get("actual"), ".2f", "$"), diff(k.get("projected"), k.get("actual"), ".2f")),
-               ("Total cost", num(cs.get("total_usd"), ".2f", "$"), "coord " + num(cs.get("coordinator_usd"), ".2f", "$")),
+               ("Agent cost", money(k.get("actual"), cs.get("unpriced"), True), diff(k.get("projected"), k.get("actual"), ".2f")),
+               ("Total cost", money(cs.get("total_usd"), cs.get("unpriced"), True), "coord " + num(cs.get("coordinator_usd"), ".2f", "$")),
                ("Agents", num(a.get("actual"), "d"), diff(a.get("projected"), a.get("actual"), "d"))]),
         section("Tasks and tests", quality_rows(rep)),
         section("Cost by model", actual_model_rows(rep)),
@@ -195,17 +204,19 @@ def cap_sub(cost, cap) -> str:
 
 
 def projected_model_rows(proj) -> list[str]:  # O(n + m log m)
-    """Projected cost per model, summed from the per-task forecast; an "other" bar for the part of the headline cost
-    no task owns, so the bars add up to the headline."""
+    """Projected cost per model, summed from the per-task forecast (a model with an unpriced task is n/a, never a bare
+    sum or $0.00); an "other" bar for the part of the headline cost no task owns, so the bars add up to the headline."""
     mix: dict[str, dict] = {}
     for t in obj(proj.get("tasks")).values():
         t = obj(t)
         m = mix.setdefault(str(t.get("model") or "unknown"), {"tasks": 0, "cost_usd": 0.0})
         m["tasks"] += 1
-        m["cost_usd"] += t.get("cost_usd") if is_num(t.get("cost_usd")) else 0.0
+        m["cost_usd"] = m["cost_usd"] + t["cost_usd"] if is_num(m["cost_usd"]) and is_num(t.get("cost_usd")) and not t.get("unpriced") else None
     rows = [(m, v["cost_usd"], v["tasks"], MODEL_FILL) for m, v in by_cost(mix)]
+    rows += [(str(m), None, v["tasks"], MODEL_FILL) for m, v in sorted(mix.items()) if v["cost_usd"] is None]
     total = proj.get("cost_usd")
-    gap = total - sum(r[1] for r in rows) if is_num(total) else 0.0
+    known = [r[1] for r in rows if is_num(r[1])]
+    gap = total - sum(known) if is_num(total) and len(known) == len(rows) else 0.0  # an n/a bar hides its share
     if gap >= CENT:
         rows.append(("other", gap, None, CONTEXT_FILL))
     return bars(rows)

@@ -29,6 +29,7 @@ if str(HERE) not in sys.path:
 
 import base  # noqa: E402
 import cost  # noqa: E402
+import host_spend  # noqa: E402
 import metrics  # noqa: E402
 import plan_tools as pt  # noqa: E402
 import planfile  # noqa: E402
@@ -51,14 +52,15 @@ def build_projection(plan_path) -> dict:  # O(n*(n + e) + n*M)
     """The forecast: per-task minutes and cost, run totals, wall-clock (CPM build minutes) and the critical path."""
     plan = pt.Plan.load(str(plan_path))
     rep = pt.schedule_report(plan, pt.build_parser().parse_args(["schedule", "--plan", "x"]))
-    pred = predict.predict_plan(plan, predict.load_models(), predict.load_coef())
+    pred = predict.predict_plan(plan, predict.load_models(plan_path=str(plan_path)), predict.load_coef())
     times = rep["times"]
     tasks = {t: {"pred_min": round(times[t], 3), "model": (pred["tasks"].get(t) or {}).get("model"),
-                 "cost_usd": ((pred["tasks"].get(t) or {}).get("cost") or {}).get("total")} for t in times}
+                 "cost_usd": ((pred["tasks"].get(t) or {}).get("cost") or {}).get("total"),
+                 "unpriced": list((pred["tasks"].get(t) or {}).get("unpriced") or [])} for t in times}
     return {"v": 1, "saved": datetime.now().isoformat(timespec="seconds"), "plan_sha": _sha(plan_path),
             "wall_min": round(rep["build_min"], 3), "critical_path": list(rep["critical_path"]),
             "critical_path_min": round(rep["critical_path_min"], 3), "peak_width": rep["peak_width"],
-            "sum_task_min": round(sum(times.values()), 3), "cost_usd": pred["totals"]["cost_usd"]["total"],
+            "sum_task_min": round(sum(times.values()), 3), "cost_usd": None if pred["totals"].get("unpriced") else pred["totals"]["cost_usd"]["total"],
             "agents": len(times), "tasks": tasks}
 
 
@@ -142,23 +144,110 @@ def feature_lines(f, indent="") -> list[str]:
     return out
 
 
+def price_needed(models, sl_dir=None) -> list[str]:  # O(models)
+    """One PRICE NEEDED line per unpriced model (`unknown` names no model and has none)."""
+    names = [m for m in models if m != "unknown"]
+    provider = metrics.provider_ctx(sl_dir=sl_dir)[0] if names else ""
+    return host_spend.needed_lines(names, provider)
+
+
+def recheck_lines(harness: str = "claude-code") -> list[str]:  # O(slots)
+    """The RECHECK findings for the models in use and the due price rechecks of their remembered prices, from the
+    cached results only (recheck.findings cached_only): nothing is fetched or stored, so a report never waits on a
+    provider. [] when nothing is configured or unreadable."""
+    try:
+        import prices
+        import providers
+        import recheck
+        import roles
+        cwd = Path.cwd()
+        prov = roles.provider(cwd, harness)
+        every = roles.resolve_all(cwd, harness)
+        profile = prices.keyed_profile(providers.load(prov["name"]), prov)
+        days = prov.get("recheck_days", 30)
+        slots = prices.model_slots(prov["name"], every)
+        out = list(recheck.findings(prov["name"], profile, slots, prov.get("base_url"), days, cached_only=True)) if slots else []
+        return out + prices.recheck_lines(profile, prov.get("base_url"), every, days, cached_only=True)
+    except (ImportError, ValueError, OSError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def plan_harness(plan_path) -> str:  # O(plan)
+    """The harness of the plan (its Execution header or $SUPERLITE_HOST), else claude-code; touches no module state."""
+    try:
+        import host_models
+        import roles
+        host = (host_models.detect_host(str(plan_path) if plan_path else None) or "").strip().lower()
+    except (ImportError, OSError, ValueError):
+        return "claude-code"
+    return host if host in roles.HARNESSES else "claude-code"
+
+
 def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
+    """The report's data, with `prices_used`: each price behind its dollars and the day that price was set."""
+    import rates
+    with rates.record_used() as used:
+        data = _collect(plan_path, sl_dir)
+        data["prices_used"] = used()
+    return data
+
+
+def _price_lines(rows, host_only=False) -> list:  # O(models)
+    note = "; for the per-task estimates only, the total is what the host reported" if host_only else ""
+    return [f"prices used (USD per Mtok, input/output{note}):"] + [
+        f"  {r['model']} {r['input']:g}/{r['output']:g}, cache read {r['cache_read']:g}, write {r['cache_write']:g} (5m) "
+        f"{r['cache_write_1h']:g} (1h), {'set ' + r['date'] if r.get('date') else 'no date'}"
+        + (f", checked {r['checked']}" if r.get("date") and r.get("checked") else "") + f" ({r['source'] or 'rate file'})"
+        + (" cache rates estimated" if r.get("estimated") else "") for r in rows] if rows else []
+
+
+def _price_dates(rows) -> str:  # O(models) ` (prices set D)`, or the oldest and newest day; says when some have none
+    days = sorted({r["date"] for r in rows or [] if r.get("date")})
+    some = ", some without a date" if any(not r.get("date") for r in rows or []) else ""
+    return f" (prices set {days[0]}{' to ' + days[-1] if len(days) > 1 else ''}{some})" if days else ""
+
+
+def _collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     sl = Path(sl_dir)
     rows = metrics.task_records(sl, plan_path)
     co = metrics.coordinator_record(sl)
+    cost_table = cost.est_summary(sl)  # additive: est agent table / cost-summary.json
     proj, note = load_projection(plan_path, sl)
     ptasks = (proj or {}).get("tasks") or {}
     mins = lambda r: (r["duration_s"] or 0) / 60.0  # noqa: E731
     done = [r["done_s"] for r in rows if r["done_s"] is not None]
     wall = round(max(done) / 60.0, 3) if done else None  # t0 is the first agent launch
-    agents_usd = sum(r["cost_usd"] for r in rows)
-    rework_usd = sum(r["rework_cost"] or 0 for r in rows)
-    coord_usd = co["cost_usd"] if co else None
+    total = lambda r: None if r["cost_usd"] is None or r["rework_cost"] is None else r["cost_usd"] + r["rework_cost"]  # noqa: E731
+    priced = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
+    unpriced = sorted({m for r in rows for m in r.get("unpriced") or []} | set((co or {}).get("unpriced") or [])
+                      | set((cost_table.get("unpriced") or [])))
+    agent_miss = any(total(r) is None for r in rows)  # a task with an unpriced model has no cost to add up
+    agents_usd = None if agent_miss and not priced else sum(priced)
+    rework_miss = any(r["rework_cost"] is None for r in rows)  # unpriced rework is unknown, not $0
+    rework_usd = None if rework_miss else sum(r["rework_cost"] for r in rows)
+    rework_part = sum(r["rework_cost"] or 0 for r in rows)  # the priced part, for a partial total only
+    coord_usd = None if not co or (co["unpriced"] and not co["cost_usd"]) else co["cost_usd"]  # nothing priced: n/a, not $0
+    actual_agents = None if agent_miss else round((agents_usd or 0.0) + rework_part, 6)
+    total_usd = None if agents_usd is None else round(agents_usd + rework_part + (coord_usd or 0.0), 6)
+    hs = host_spend.compute(sl, co)
+    if hs:  # host-reported dollars are the actual for the usage they cover; only the rest is estimated, never twice
+        unpriced = hs["unpriced"]
+        agents_usd = None if hs["agents_unpriced"] or hs["agents"] is None else round(hs["agents"], 6)  # None: split unknown
+        actual_agents = agents_usd  # includes the rework, as the headline says
+        if hs["coordinator"] is None:
+            coord_usd = None
+        else:
+            coord_usd = round(hs["coordinator"], 6) if hs["coordinator_priced"] else None  # nothing priced: n/a
+        if agents_usd is not None and rework_usd is not None:  # the host's and the estimates' agent dollars hold the rework: split it out
+            rework_usd = min(rework_usd, agents_usd)
+            agents_usd = round(agents_usd - rework_usd, 6)
+        total_usd = None if hs["unpriced"] and not hs["priced"] else round(hs["total"], 6)  # nothing priced: n/a, not $0
     mix: dict[str, dict] = {}
     for r in rows:
-        m = mix.setdefault(r["model"] or "unknown", {"tasks": 0, "cost_usd": 0.0})
+        m = mix.setdefault(r["model"] or "unknown", {"tasks": 0, "cost_usd": 0.0, "unpriced": []})
         m["tasks"] += 1
-        m["cost_usd"] += r["cost_usd"] + (r["rework_cost"] or 0)
+        m["unpriced"] = sorted(set(m["unpriced"]) | set(r.get("unpriced") or []))
+        m["cost_usd"] = None if m["cost_usd"] is None or total(r) is None else m["cost_usd"] + total(r)
     tests = read_tests(sl)
     import finish
     incidents = finish.open_incidents(sl / "incidents.jsonl")
@@ -167,12 +256,13 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
     for r in rows:
         p = (ptasks.get(r["task"]) or {}).get("pred_min")
         per.append({"task": r["task"], "model": r["model"], "pred_min": p, "actual_min": round(mins(r), 3),
-                    "delta": delta(p, mins(r)), "cost_usd": round(r["cost_usd"] + (r["rework_cost"] or 0), 6),
-                    "first_time_pass": r["first_time_pass"]})
+                    "delta": delta(p, mins(r)), "cost_usd": None if total(r) is None else round(total(r), 6),
+                    "unpriced": r.get("unpriced") or [], "first_time_pass": r["first_time_pass"]})
     per.sort(key=lambda x: (x["delta"]["abs"] is None, -abs(x["delta"]["abs"] or 0.0), x["task"]))  # biggest misses first
     headline = {
         "wall_min": {"projected": (proj or {}).get("wall_min"), "actual": wall},
-        "cost_usd_agents": {"projected": (proj or {}).get("cost_usd"), "actual": round(agents_usd + rework_usd, 6)},
+        "cost_usd_agents": {"projected": (proj or {}).get("cost_usd"),
+                            "actual": actual_agents},  # a partial sum is no actual
         "task_min": {"projected": (proj or {}).get("sum_task_min"), "actual": round(sum(mins(r) for r in rows), 3)},
         "agents": {"projected": (proj or {}).get("agents"), "actual": len(metrics.agent_records(sl))},
     }
@@ -180,8 +270,12 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
         "projection_note": note,
         "headline": headline,
         "feature": feature_parts(sl, headline),
-        "cost_split": {"agents_usd": round(agents_usd, 6), "rework_usd": round(rework_usd, 6), "coordinator_usd": coord_usd,
-                       "total_usd": round(agents_usd + rework_usd + (coord_usd or 0.0), 6)},
+        "cost_split": {"agents_usd": None if agents_usd is None else round(agents_usd, 6), "rework_usd": None if rework_usd is None else round(rework_usd, 6),
+                       "coordinator_usd": coord_usd, "unpriced": unpriced,
+                       "total_usd": total_usd},
+        "cost_source": hs["source"] if hs else "est",  # host: every headline dollar is the host's own figure
+        "price_needed": price_needed(unpriced, sl_dir),
+        "recheck": recheck_lines(plan_harness(plan_path)),
         "concurrency": {"peak": peak_concurrency(rows), "projected_peak": (proj or {}).get("peak_width")},
         "critical_path": {"actual": [r["task"] for r in rows if r.get("on_critical_path")],
                           "projected": (proj or {}).get("critical_path"), "projected_min": (proj or {}).get("critical_path_min")},
@@ -190,7 +284,7 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
                     "rework_dispatches": sum(r["rework_dispatches"] for r in rows), "open_incidents": len(incidents)},
         "tasks": per,
         "trend": trend_for(sl), "lessons": lessons_for(sl),
-        "cost_table": cost.est_summary(sl),  # additive: est agent table / cost-summary.json
+        "cost_table": cost_table,
     }
 
 
@@ -200,6 +294,14 @@ def read_tests(sl):  # O(file) the run folder's test summary (new tests folder, 
 
 def _pct(num, den) -> int | None:  # O(1)
     return round(100 * num / den) if den else None
+
+
+def _cost_unknown(r: dict) -> bool:  # O(1) a missing cost with work behind it (tokens, rework, fixer) is unpriced
+    tk = r.get("tokens") if isinstance(r.get("tokens"), dict) else {}
+    used = any(isinstance(v, (int, float)) and v > 0 for v in tk.values())
+    reworked = bool(r.get("rework_dispatches") or r.get("rework_s"))
+    return ((r.get("cost_usd") is None and used) or (r.get("rework_cost") is None and reworked)
+            or ("fixer_cost" in r and r["fixer_cost"] is None))
 
 
 def trend_line(rows: list, last_n: int = 10) -> str:  # O(R)
@@ -216,12 +318,15 @@ def trend_line(rows: list, last_n: int = 10) -> str:  # O(R)
         known = [r["first_time_pass"] for r in rs if r.get("first_time_pass") is not None]
         ftp.append(_pct(sum(1 for x in known if x), len(known)))
         fnd.append(sum(r["findings"] for r in rs if isinstance(r.get("findings"), (int, float))))
+        if any(_cost_unknown(r) for r in rs):  # unpriced spend is unknown, not 0%
+            rw.append(None)
+            continue
         extra = sum((r.get("rework_cost") or 0) + (r.get("fixer_cost") or 0) for r in rs)
         rw.append(_pct(extra, extra + sum((r.get("cost_usd") or 0) for r in rs)))
-    chain = lambda xs, u="": " -> ".join("n/a" if x is None else f"{x}{u}" for x in xs)  # noqa: E731
+    chain = lambda xs, u="", na="n/a": " -> ".join(na if x is None else f"{x}{u}" for x in xs)  # noqa: E731
     n = len(runs)
     return (f"trend (last {n} run{'s' if n != 1 else ''}): first-time pass {chain(ftp, '%')}; "
-            f"findings {chain(fnd)}; rework+fixer cost {chain(rw, '%')}")
+            f"findings {chain(fnd)}; rework+fixer cost {chain(rw, '%', 'n/a (no price)')}")
 
 
 def lessons_line(store: dict) -> str:  # O(n) "lessons: N cached, M proven", "" when none are cached
@@ -242,6 +347,11 @@ def lessons_for(sl) -> str:  # O(n) advisory
         return lessons_line(lessons_store.load(lessons_store.hub_dir(Path(sl).resolve().parent)))
     except base.advisory_errors():
         return ""
+
+
+def _money(v, unpriced="") -> str:
+    """`$1.23`, or `n/a (no price: X)` when the amount is unknown because a model has no price."""
+    return f"${v:.2f}" if v is not None else f"n/a (no price: {unpriced})" if unpriced else "n/a"
 
 
 def _num(v, fmt) -> str:
@@ -279,14 +389,19 @@ def render(c) -> str:  # O(n)
                    + _delta(delta(v["projected"], v["actual"]), unit, "+.2f" if key == "cost_usd_agents" else "+.1f" if fmt != "d" else "+d"))
     if c.get("feature"):
         out += [f"feature flow ({c['feature']['topic']}): two builds"] + feature_lines(c["feature"], "  ")
-    out.append(f"cost split: agents ${cs['agents_usd']:.2f}, rework ${cs['rework_usd']:.2f}, coordinator "
-               f"{'n/a' if cs['coordinator_usd'] is None else '$%.2f' % cs['coordinator_usd']}, total ${cs['total_usd']:.2f}")
+    miss = ", ".join(cs.get("unpriced") or [])
+    out.append(f"cost split: agents {_money(cs['agents_usd'], miss)}, rework {_money(cs['rework_usd'], miss)}, coordinator "
+               f"{'n/a' if cs['coordinator_usd'] is None else '$%.2f' % cs['coordinator_usd']}, total {_money(cs['total_usd'], miss)}"
+               + (f" (partial: no price for {miss})" if miss and cs["total_usd"] is not None else ""))
+    out += c.get("price_needed") or []
+    out += _price_lines(c.get("prices_used"), c.get("cost_source") == "host")
     cp = c["critical_path"]
     out.append(f"concurrency: peak {c['concurrency']['peak']} at once (projected {_num(c['concurrency']['projected_peak'], 'd')}); "
                f"critical path actual {' '.join(cp['actual']) or 'n/a'}; projected {' > '.join(cp['projected'] or []) or 'n/a'}"
                + (f" ({cp['projected_min']:.1f} min)" if cp["projected_min"] is not None else ""))
-    out.append("model mix: " + (", ".join(f"{m} {v['tasks']} tasks ${v['cost_usd']:.2f}" for m, v in sorted(c["model_mix"].items())) or "n/a")
-               + "".join(f", coordinator {m} ${v:.2f}" for m, v in (c["coordinator_cost_by_model"] or {}).items()))
+    out.append("model mix: " + (", ".join(f"{m} {v['tasks']} tasks {_money(v['cost_usd'], ', '.join(v.get('unpriced') or []))}"
+                                         for m, v in sorted(c["model_mix"].items())) or "n/a")
+               + "".join(f", coordinator {m} {_money(v, m)}" for m, v in (c["coordinator_cost_by_model"] or {}).items()))
     t = q["tests"]
     tline = f"tests {t.get('passed', '?')} passed, {t.get('failed', '?')} failed" if isinstance(t, dict) else "tests n/a (no test-summary.json)"
     out.append(f"quality: {tline}; first-time pass "
@@ -295,7 +410,7 @@ def render(c) -> str:  # O(n)
     out += ["", f"{'task':6}{'model':8}{'pred':>7}{'actual':>8}  {'delta':14}{'cost':>8}"]
     for r in c["tasks"][:TOP_MISSES]:
         out.append(f"{r['task']:6}{(r['model'] or '?'):8}{_num(r['pred_min'], '.1f'):>7}{r['actual_min']:>8.1f}  "
-                   f"{_delta(r['delta']):14}{'$%.3f' % r['cost_usd']:>8}" + ("  first-time miss" if r["first_time_pass"] is False else ""))
+                   f"{_delta(r['delta']):14}{('$%.3f' % r['cost_usd']) if r['cost_usd'] is not None else 'n/a':>8}" + ("  first-time miss" if r["first_time_pass"] is False else ""))
     if len(c["tasks"]) > TOP_MISSES:
         out.append(f"(+{len(c['tasks']) - TOP_MISSES} smaller misses; `superlite-cli report --json` lists all)")
     if c.get("cost_table"):  # additive agent cost table
@@ -303,10 +418,12 @@ def render(c) -> str:  # O(n)
         out += ["", "agent cost table:", "| agent | model | wall_min | tokens | usd |",
                 "| --- | --- | --- | --- | --- |"]
         for r in ct.get("rows") or []:
-            out.append(f"| {r['agent']} | {r['model']} | {r['wall_min']} | {r['tokens']} | {r['usd']} |")
-        out.append(f"| totals |  | {ct.get('wall_min')} | {ct.get('tokens')} | {ct.get('usd')} |")
+            out.append(f"| {r['agent']} | {r['model']} | {r['wall_min']} | {r['tokens']} | {'n/a' if r['usd'] is None else r['usd']} |")
+        out.append(f"| totals |  | {ct.get('wall_min')} | {ct.get('tokens')} | "
+                   f"{cost._headline_usd(ct.get('usd'), ct['unpriced']) if ct.get('unpriced') else ct.get('usd')} |")
         out.append(f"cost source: {ct.get('source', 'est')}")
-    out += [""] + [x for x in (c.get("trend"), c.get("lessons")) if x] + ["takeaway: " + takeaway(c)]
+    out += [""] + [f"recheck: {x}" for x in c.get("recheck") or []]
+    out += [x for x in (c.get("trend"), c.get("lessons")) if x] + ["takeaway: " + takeaway(c)]
     return "\n".join(out) + "\n"
 
 
@@ -317,7 +434,9 @@ def summary(c, path) -> str:  # O(n)
     for label, key, fmt, d in (("wall-clock min", "wall_min", ".1f", "+.1f"), ("agent cost USD", "cost_usd_agents", ".2f", "+.2f"),
                                ("agents", "agents", "d", "+d")):
         v = h[key]
-        out.append(f"  {label:15}{_num(v['projected'], fmt):>7} -> {_num(v['actual'], fmt):>7}  {_delta(delta(v['projected'], v['actual']), '', d)}")
+        out.append(f"  {label:15}{_num(v['projected'], fmt):>7} -> {_num(v['actual'], fmt):>7}  {_delta(delta(v['projected'], v['actual']), '', d)}"
+                   + (f" (no price: {', '.join(c['cost_split']['unpriced'])})" if key == "cost_usd_agents" and (c.get("cost_split") or {}).get("unpriced") else "")
+                   + (_price_dates(c.get("prices_used")) if key == "cost_usd_agents" and c.get("cost_source") != "host" else ""))
     if c.get("feature"):
         out += feature_lines(c["feature"], "  ")
     t = q["tests"]
@@ -327,6 +446,7 @@ def summary(c, path) -> str:  # O(n)
     miss = next((r for r in c["tasks"] if r["delta"]["abs"] is not None), None)
     if miss:
         out.append(f"  biggest miss {miss['task']}: predicted {_num(miss['pred_min'], '.1f')} actual {miss['actual_min']:.1f} min {_delta(miss['delta'])}")
+    out += [f"  {x}" for x in c.get("recheck") or []]
     out += [f"  {x}" for x in (c.get("trend"), c.get("lessons")) if x]
     out += ["  takeaway: " + takeaway(c), f"Full report: {path}"]
     return "\n".join(out) + "\n"

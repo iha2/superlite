@@ -1,0 +1,35 @@
+{
+  "name": "openai-compatible",
+  "checked": "2026-12-27",
+  "sources": [
+    "https://openrouter.ai/api/v1/models",
+    "https://huggingface.co/Qwen/Qwen3.8-27B",
+    "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
+    "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-0813",
+    "https://ollama.com/library/qwen3.8",
+    "https://docs.vllm.ai/en/latest/features/tool_calling/"
+  ],
+  "sizes": {
+    "small": "qwen/qwen3.8-27b",
+    "mid": "deepseek/deepseek-v4.1-flash",
+    "large": "deepseek/deepseek-v4-pro-0813"
+  },
+  "sizes_local": {
+    "small": "qwen3.8:27b",
+    "mid": "deepseek-v4.1-flash:cloud",
+    "large": "deepseek-v4-pro:0813-cloud"
+  },
+  "effort": {
+    "low": null,
+    "medium": null,
+    "high": null,
+    "xhigh": null,
+    "max": null
+  },
+  "models_url": "/models",
+  "price_list_url": "/models",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": "https://openrouter.ai/api/v1",
+  "local": false,
+  "notes": "In sizes_local only qwen3.8:27b runs on your own machine; the mid and large tags (:cloud) are Ollama Cloud models, billed and not local. Picked for tool calling, vendor-reported evidence only. Price list is OpenRouter pricing per token."
+}

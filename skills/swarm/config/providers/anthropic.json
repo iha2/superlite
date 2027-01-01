@@ -1,0 +1,26 @@
+{
+  "name": "anthropic",
+  "checked": "2026-12-27",
+  "sources": [
+    "https://platform.claude.com/docs/en/api/models-list",
+    "https://code.claude.com/docs/en/llm-gateway"
+  ],
+  "sizes": {
+    "small": "haiku",
+    "mid": "sonnet",
+    "large": "opus"
+  },
+  "effort": {
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "max": "max"
+  },
+  "models_url": "https://api.anthropic.com/v1/models",
+  "price_list_url": null,
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "base_url": null,
+  "local": false,
+  "notes": "Tier names are passed as today."
+}

@@ -1,0 +1,27 @@
+{
+  "name": "openai",
+  "checked": "2026-12-27",
+  "sources": [
+    "https://developers.openai.com/api/docs/models",
+    "https://learn.chatgpt.com/docs/models",
+    "https://developers.openai.com/api/docs/guides/reasoning"
+  ],
+  "sizes": {
+    "small": "gpt-6-luna",
+    "mid": "gpt-6.2-sol",
+    "large": "gpt-6.3-astra"
+  },
+  "effort": {
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "max": "max"
+  },
+  "models_url": "https://api.openai.com/v1/models",
+  "price_list_url": null,
+  "api_key_env": "OPENAI_API_KEY",
+  "base_url": null,
+  "local": false,
+  "notes": ""
+}
