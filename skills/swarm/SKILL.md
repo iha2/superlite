@@ -120,7 +120,7 @@ Never answer for the user. Per line, the next step (docs/providers.md):
 - `RECHECK ASK` — ask the user in the chat, then run `superlite-cli agent_roles recheck confirm <provider>`.
 - `PROBE NEEDED` — offer `superlite-cli agent_roles probe <slot>`.
 
-AI orchestrator mode: never wait for an answer. `PRICE CHECK:` and `PRICE RECHECK:`: update from the official pricing page without asking and report the change; a price the user gave (its source is not a url) is kept (`prices skip MODEL`) and the difference reported. `PRICE NEEDED`: skip the forecast (`superlite-cli prices skip MODEL`), carry on, and list what was skipped in the closing report, with any `COORDINATOR USAGE UNKNOWN`. `RECHECK ASK` and `PROBE NEEDED`: do not wait, note them in the closing report, ask nothing.
+AI orchestrator mode: never wait for an answer. `PRICE CHECK:` and `PRICE RECHECK:`: update from the official pricing page without asking and report the change; a price the user gave (its source is not a url) is kept (`prices skip MODEL`) and the difference reported. `PRICE NEEDED`: look it up on the provider's official pricing page, `superlite-cli prices set` it with that url as source and report it; if the page cannot be read, `superlite-cli prices skip MODEL`. Carry on, and list what was skipped in the closing report, with any `COORDINATOR USAGE UNKNOWN`. `RECHECK ASK` and `PROBE NEEDED`: do not wait, note them in the closing report, ask nothing.
 
 ## Red flags
 

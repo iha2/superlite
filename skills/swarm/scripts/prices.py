@@ -7,7 +7,7 @@
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
     superlite-cli prices confirm MODEL              (checked and unchanged: the rates and the set date stay)
-    superlite-cli prices defaults [--plan P] [--host H]  (session start: default models with no price or an old one)
+    superlite-cli prices defaults [--plan P] [--host H]  (session start: models with no price or an old one)
 
 Library: price_for, needed_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
 """
@@ -17,6 +17,7 @@ import http.client
 import json
 import math
 import os
+import shlex
 import sys
 import time
 import urllib.parse
@@ -312,7 +313,7 @@ def needed_line(model: str, provider: str) -> str:
         return f"PRICE SKIPPED: model={model} provider={provider} (skipped by the user until {until})"
     return (f"PRICE NEEDED: model={model} provider={provider}: ask the user in the chat: give the price, "
             "search the web (show the source, they confirm) or skip; then: "
-            f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
+            f"superlite-cli prices set {shlex.quote(model)} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>")
 
 
 def remember(model: str, input: float, output: float, source: str, cache_read: float | None = None,
@@ -446,9 +447,9 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
     except (KeyError, TypeError, ValueError):
         old = "?"
     return (f"PRICE RECHECK: model={model} old={old} (set {row.get('date', '?')}, older than {days} days{listed}): "
-            f"ask the user in the chat: unchanged: superlite-cli prices confirm {model}; changed: "
-            f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>"
-            f" (or superlite-cli prices skip {model})")
+            f"ask the user in the chat: unchanged: superlite-cli prices confirm {shlex.quote(model)}; changed: "
+            f"superlite-cli prices set {shlex.quote(model)} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>"
+            f" (or superlite-cli prices skip {shlex.quote(model)})")
 
 
 def model_slots(provider: str, resolved: dict) -> dict:

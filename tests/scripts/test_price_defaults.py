@@ -202,3 +202,136 @@ def test_session_start_survives_a_failing_price_check(project, broken):
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
 def test_session_start_on_an_unnamed_host_does_not_guess_the_provider(project):
     assert "PRICE DEFAULTS" not in _hook(project, None)
+
+
+def _roles(cwd, provider, **models):
+    (cwd / ".superlite" / "agents.json").write_text(json.dumps({
+        "provider": {"name": provider}, "agents": {s.replace("_", ".", 1): {"model": m} for s, m in models.items()}}), encoding="utf-8")
+
+
+def test_models_set_for_agent_roles_are_looked_up_too(project, claude_prices):
+    _roles(project, "anthropic", review="claude-test-9", fix_tier3="claude-test-9", research="opus")
+    assert _line().startswith("PRICE DEFAULTS: provider=anthropic models=claude-test-9:")  # once; opus is priced
+    prices.remember("claude-test-9", 3.0, 9.0, "https://example.test/pricing")
+    assert price_defaults.lines() == []
+    _age("claude-test-9")
+    assert _line().startswith("PRICE CHECK: provider=anthropic models=claude-test-9 (3/9, set 2020-01-01,")
+    prices.skip("claude-test-9")
+    assert price_defaults.lines() == []
+
+
+def test_configured_model_of_another_provider_follows_its_defaults(project):
+    _roles(project, "openai", review="gpt-test-9")
+    names = _line().split(" models=")[1].split(":")[0].split(",")
+    assert len(names) == 4 and names[-1] == "gpt-test-9"
+
+
+@pytest.mark.parametrize("bad", ["claude-x;rm${IFS}-rf", "claude-`id`", "claude-$(id)", "claude-" + "x" * 200])
+def test_an_id_that_is_not_a_plain_model_name_never_reaches_the_session(project, bad):
+    _roles(project, "anthropic", review=bad, research="claude-test-9")
+    line = _line()
+    assert " models=haiku,sonnet,opus,claude-test-9:" in line and bad not in line
+
+
+@pytest.mark.parametrize("review", [{"effort": "ultra"}, {"agent": "no-such-agent"}, {"tools": "Read"}, {"model": 7},
+                                    {"model": "not-a-claude-model"}, "text"])
+def test_a_broken_role_does_not_hide_the_other_models(project, review):
+    (project / ".superlite" / "agents.json").write_text(json.dumps({"provider": {"name": "anthropic"}, "agents": {
+        "review": review, "no-such-role": {"model": "claude-test-7"}, "research": {"model": "claude-test-9"}}}), encoding="utf-8")
+    assert " models=haiku,sonnet,opus,claude-test-9:" in _line()
+
+
+def test_role_models_follow_the_settings_order_and_aliases(project, tmp_path, monkeypatch):
+    import agent_specs
+    prefs = agent_specs.preferences_path()
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text(json.dumps({"agents": {"research": {"model": "claude-global"}, "review": {"model": "claude-low"}}}), encoding="utf-8")
+    _roles(project, "anthropic", review="claude-project", fix_tier1="claude-low")
+    assert " models=haiku,sonnet,opus,claude-low,claude-project,claude-global:" in _line()
+    env = tmp_path / "env.json"
+    env.write_text(json.dumps({"agents": {"package-reviewer": {"model": "claude-env"}, "fixer-sonnet": {"model": "small"}}}), encoding="utf-8")
+    monkeypatch.setenv("SUPERLITE_AGENT_ROLES", str(env))
+    assert " models=haiku,sonnet,opus,claude-env,claude-global:" in _line()
+
+
+def test_ai_mode_looks_up_a_needed_price_before_skipping_it():
+    for f in ("skills/swarm/SKILL.md", "docs/providers.md"):
+        text = (ROOT / f).read_text(encoding="utf-8")
+        ai = text[text.index("AI orchestrator mode: never wait" if "SKILL" in f else "In AI orchestrator mode never wait"):]
+        need = ai[ai.index("`PRICE NEEDED`"):]
+        assert need.index("official p") < need.index("prices skip")
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+@pytest.mark.parametrize("broken", ["env", "project", "global"])
+def test_an_unreadable_settings_file_does_not_hide_the_other_files(project, tmp_path, monkeypatch, broken, text):
+    import agent_specs
+    files = {"env": tmp_path / "env.json", "project": project / ".superlite" / "agents.json", "global": agent_specs.preferences_path()}
+    monkeypatch.setenv("SUPERLITE_AGENT_ROLES", str(files["env"]))
+    for (name, path), slot in zip(files.items(), ("review", "research", "fix.tier3")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text if name == broken else json.dumps({"agents": {slot: {"model": f"claude-{name}"}}}), encoding="utf-8")
+    names = _line().split(" models=")[1].split(":")[0].split(",")
+    assert set(names) == {"haiku", "sonnet", "opus"} | {f"claude-{n}" for n in files if n != broken}
+    assert f"the {broken} agent settings file is not valid json" in _line()
+
+
+def test_a_layer_without_a_model_does_not_hide_a_lower_one(project):
+    import agent_specs
+    prefs = agent_specs.preferences_path()
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text(json.dumps({"agents": {"review": {"model": "claude-global"}}}), encoding="utf-8")
+    (project / ".superlite" / "agents.json").write_text(json.dumps({"agents": {"review": {"effort": "low"}}}), encoding="utf-8")
+    assert " models=haiku,sonnet,opus,claude-global:" in _line()
+
+
+def test_role_models_with_a_live_price_list_need_no_lookup(project):
+    _roles(project, "openai-compatible", review="qwen/test-9")
+    assert price_defaults.lines() == []
+
+
+def test_old_price_of_a_project_priced_role_model_is_left_alone(project, claude_prices):
+    _roles(project, "anthropic", review="claude-test-9")
+    prices.remember("claude-test-9", 3.0, 9.0, "https://example.test/pricing")
+    _age("claude-test-9")
+    (project / "superlite.json").write_text(json.dumps({"version": 1, "models": {"claude-test-9": {"input": 1, "output": 2}}}), encoding="utf-8")
+    assert price_defaults.lines() == []
+
+
+def test_commands_quote_the_model(project, claude_prices):
+    _roles(project, "anthropic", review="claude-test-9[1m]")
+    _age("opus")
+    text = "".join(price_defaults.lines())
+    assert "claude-test-9[1m]" in text and "prices set '<model>'" in text and "confirm '<model>'" in text
+    assert "skip '<model>'" in text and " <model>" not in text
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_session_start_names_role_models_beside_a_broken_role_and_file(project):
+    import agent_specs
+    prefs = agent_specs.preferences_path()
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text("{", encoding="utf-8")
+    (project / ".superlite" / "agents.json").write_text(json.dumps({"agents": {
+        "review": {"effort": "ultra"}, "research": {"model": "claude-test-9"}}}), encoding="utf-8")
+    assert "PRICE DEFAULTS: provider=anthropic models=haiku,sonnet,opus,claude-test-9:" in _hook(project, "claude")
+
+
+def test_no_settings_note_when_the_files_are_readable_or_nothing_is_due(project, request):
+    assert "not valid json" not in _line()
+    (project / ".superlite" / "agents.json").write_text("{", encoding="utf-8")
+    assert "not valid json" in _line()
+    request.getfixturevalue("claude_prices")
+    assert price_defaults.lines() == []
+
+
+def test_every_printed_price_command_quotes_an_id_the_shell_would_expand():
+    import forecast_lines
+    model = "claude-test-9[1m]"
+    assert f"prices set '{model}' input=" in prices.needed_line(model, "anthropic")
+    prices.remember(model, 3.0, 9.0, "user")
+    _age(model)
+    line = prices.recheck_line(model)
+    assert all(f"prices {verb} '{model}'" in line for verb in ("confirm", "set", "skip"))
+    prices.skip(model)
+    assert f"prices show '{model}'" in "".join(forecast_lines._price_needed([model]))
