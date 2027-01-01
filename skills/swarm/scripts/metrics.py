@@ -28,7 +28,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base  # noqa: E402
 import state  # noqa: E402
-from rates import price_of, provider_ctx  # noqa: E402,F401
+from rates import card, price_of, provider_ctx  # noqa: E402,F401
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 FAMILIES = ("haiku", "sonnet", "opus")
@@ -107,7 +107,7 @@ def _live_cfg() -> dict:
     for name in FAMILIES:
         p = price_store.price_for(name)
         if p and p.get("input") is not None and p.get("output") is not None:
-            models[name] = {k: p[k] for k in ("input", "output", "cache_read", "cache_write", "cache_write_1h") if p.get(k) is not None}
+            models[name] = {k: p[k] for k in p if p[k] is not None}
     return {"per_tokens": 1_000_000, "models": models}
 
 
@@ -121,7 +121,7 @@ def load_prices(path=None) -> dict:  # O(file)
         cfg = project_config.apply_project_prices(cfg, Path(".").resolve())
     per = float(cfg.get("per_tokens") or 1_000_000)
     mult = cfg.get("cache_write_multipliers") or {}
-    return {n: _tuple(m, per, mult) for n, m in (cfg.get("models") or {}).items() if "input" in m and "output" in m}
+    return card(cfg, per, mult)
 
 
 def rate_of(prices: dict, fam):

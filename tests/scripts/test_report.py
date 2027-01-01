@@ -146,3 +146,91 @@ def test_report_rechecks_read_the_cache_only_for_the_plans_harness(tmp_path, mon
     assert "RECHECK: openai no longer lists gpt-6.2-sol (fix.tier1)" in lines
     assert any(l.startswith("PRICE RECHECK: model=gpt-6.2-sol") for l in lines)
     assert {p.name: p.read_bytes() for p in home.iterdir()} == before
+
+
+def test_report_saves_the_date_each_price_was_set(tmp_path, claude_prices):
+    import prices
+    prices.confirm("sonnet")
+    checked = prices._read("model-prices.json")["sonnet"]["checked"]
+    prices._update("model-prices.json", lambda d: [d[m].__setitem__("date", "2026-11-0%d" % i) for i, m in enumerate(d, 1)])
+    dates = {m: r["date"] for m, r in prices._read("model-prices.json").items()}
+    p = fixture(tmp_path)
+    txt = go(tmp_path, p)
+    saved = json.loads((tmp_path / ".superlite" / "report.json").read_text(encoding="utf-8"))["prices_used"]
+    assert saved and all(r["date"] == dates[r["model"]] and r["source"] == "test" for r in saved)
+    assert set(r["model"] for r in saved) >= {"sonnet"}
+    cost_line = next(ln for ln in txt.splitlines() if "agent cost USD" in ln)
+    assert "(prices set 2026-11-0" in cost_line
+    full = go(tmp_path, p, "--full")
+    assert f"  sonnet 2/10, cache read 0.1, write 2.5 (5m) 4 (1h), set {dates['sonnet']}, checked {checked} (test)" in full
+
+
+def test_project_price_has_no_date_and_unpriced_run_lists_none(tmp_path):
+    p = fixture(tmp_path)
+    assert json.loads(go(tmp_path, p, "--json"))["prices_used"] == []
+    assert "prices used" not in go(tmp_path, p, "--full")
+    (tmp_path / "superlite.json").write_text(json.dumps({"version": 1, "models": {"sonnet": {"input": 3, "output": 4}}}), encoding="utf-8")
+    assert "  sonnet 3/4, cache read 0.3, write 3.75 (5m) 6 (1h), no date (project)" in go(tmp_path, p, "--full")
+
+
+def test_partly_overridden_price_is_shown_as_billed_and_undated(tmp_path, monkeypatch, claude_prices):
+    import metrics
+    import rates
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "superlite.json").write_text(json.dumps({"version": 1, "models": {"sonnet": {"input": 3}}}), encoding="utf-8")
+    with rates.record_used() as used:
+        usd, _ = metrics.spend(dict(metrics._empty(), input=1_000_000), metrics.load_prices(), "claude-sonnet-5-6")
+    row, = used()
+    assert usd == row["input"] == 3 and row["output"] == 10 and row["date"] is None and row["source"] == "project"
+
+
+def test_built_in_local_model_has_no_set_date(monkeypatch):
+    import prices
+    import rates
+    monkeypatch.setattr(prices, "price_for", lambda *a, **k: prices._entry(0, 0, "local", 0, 0))
+    with rates.record_used() as used:
+        rates.price_of({}, "qwen3.8:27b")
+    assert [(r["model"], r["date"]) for r in used()] == [("qwen3.8:27b", None)]
+
+
+def test_recorded_price_is_the_billed_one_even_if_the_store_changes(claude_prices):
+    import metrics
+    import prices
+    import rates
+    tok = dict(metrics._empty(), cache_write_1h=1_000_000)
+    with rates.record_used() as used:
+        card = metrics.load_prices()
+        prices.remember("sonnet", 50, 60, "other session")  # after the card was read: not what is billed
+        assert metrics.spend(tok, card, "sonnet")[0] == pytest.approx(4.0)
+        metrics.spend(tok, card, "sonnet")  # a hit in the card
+    row, = used()
+    assert (row["input"], row["output"], row["source"]) == (2, 10, "test")
+    assert (row["cache_read"], row["cache_write"], row["cache_write_1h"]) == (0.1, 2.5, 4)
+
+
+def test_explicit_cache_rates_are_saved():
+    import metrics
+    import prices
+    import rates
+    prices.remember("sonnet", 2, 10, "https://example.test/p", 0.3, 2.6, 4.1)
+    with rates.record_used() as used:
+        metrics.spend(dict(metrics._empty(), input=1), metrics.load_prices(), "claude-sonnet-5-6")
+    row, = used()
+    assert (row["cache_read"], row["cache_write"], row["cache_write_1h"]) == (0.3, 2.6, 4.1) and row["estimated"] is False
+
+
+def test_host_reported_dollars_are_not_dated_by_our_prices(tmp_path, claude_prices):
+    p = fixture(tmp_path)
+    with open(tmp_path / ".superlite" / "metrics.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ev": "host_usage", "host": "claude-code", "session_id": "s1", "usd": 9.0}) + "\n")
+    txt = go(tmp_path, p)
+    assert json.loads((tmp_path / ".superlite" / "report.json").read_text(encoding="utf-8"))["cost_source"] == "host"
+    assert "prices set" not in txt
+    assert "for the per-task estimates only" in go(tmp_path, p, "--full")
+
+
+def test_summary_says_when_some_prices_have_no_date():
+    import report
+    rows = [{"date": "2026-11-01"}, {"date": None}]
+    assert report._price_dates(rows) == " (prices set 2026-11-01, some without a date)"
+    assert report._price_dates(rows[:1]) == " (prices set 2026-11-01)" and report._price_dates(rows[1:]) == ""

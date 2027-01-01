@@ -1,0 +1,72 @@
+"""What `superlite-cli prices defaults [--plan PLAN] [--host HOST]` prints: the instructions to look up the default
+models' missing prices and to check the old ones. The session-start hook injects them. Never fetches. Stdlib only."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import forecast_lines  # noqa: E402
+import prices  # noqa: E402
+import providers  # noqa: E402
+
+_LOOKUP = ("search the web for the provider's own official pricing page and read the current standard USD price per million "
+           "tokens (an alias such as sonnet means the newest model of that family)")
+_SET = ("superlite-cli prices set <model> input=<n> output=<n> [cache_read=<n>] [cache_write=<n>] [cache_write_1h=<n>] "
+        "source=<url of that page>")
+_NEVER = ("Never use a price from memory or a third-party page; if the official price cannot be read, set nothing, say so in "
+          "one line and carry on.")
+
+
+def _stale(model: str, days: int) -> str | None:
+    """`model (in/out[, given cache rates], set DATE, source SOURCE)` of a remembered price older than `days`,
+    else None. A local, skipped or project price is never stale."""
+    row = prices._read("model-prices.json").get(model)
+    if not isinstance(row, dict) or row.get("local") or prices._project(model) or prices.skipped(model) or not prices.due(model, days):
+        return None
+    try:
+        pair = prices._pair(row) + "".join(f", {k} {v:g}" for k, v in prices._explicit(row).items())
+    except (KeyError, TypeError, ValueError):
+        pair = "?"
+    return f"{model} ({pair}, set {row.get('date', '?')}, source {row.get('source', '?')})"
+
+
+def lines(plan: str = "", host: str = "") -> list:
+    """The instructions for the default models of the run's provider (`host`, else the plan's host, else claude-code):
+    PRICE DEFAULTS looks up missing prices, PRICE CHECK compares the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
+    needs neither, and a skipped model is left alone."""
+    ctx = forecast_lines.run_context(plan, host)
+    profile = ctx["profile"]
+    if profile.get("price_list_url"):
+        return []
+    models = list(dict.fromkeys(providers.model_id(profile, size, ctx["base_url"]) for size in ("small", "mid", "large")))
+    out = []
+    todo = [m for m in models if not prices.skipped(m) and prices.price_for(m) is None]
+    if todo:
+        out.append(f"PRICE DEFAULTS: provider={ctx['name']} models={','.join(todo)}: no price is set for these default models. "
+                   f"Before the first plan or build, without asking the user, {_LOOKUP}. For each model run: {_SET}. "
+                   f"Then tell the user the prices and the source in one line. {_NEVER}")
+    old = [text for text in (_stale(m, ctx["days"]) for m in models) if text]
+    if old:
+        out.append(f"PRICE CHECK: provider={ctx['name']} models={'; '.join(old)}: these prices are older than {ctx['days']} days. "
+                   f"Before the first plan or build, {_LOOKUP}, cache rates included. Unchanged: run superlite-cli prices "
+                   "confirm <model> (it only marks the price as checked) and say nothing. Changed: tell the user the old price, the "
+                   "new price and the source, then go by superlite-cli orchestrator status. Human, or not set: ask whether to "
+                   "update; on a yes run the set command, on a no superlite-cli prices skip <model>. AI: do not ask; a price "
+                   "whose source is a url: run the set command; a price from any other source is the user's own: keep it and "
+                   f"run superlite-cli prices skip <model>. Set command, with every rate the page gives: {_SET}. {_NEVER}")
+    return out
+
+
+def options(args: list) -> dict:
+    """{plan, host} of the command's arguments; ValueError on anything else."""
+    out = {}
+    rest = list(args)
+    while rest:
+        flag = rest.pop(0)
+        if flag not in ("--plan", "--host") or not rest:
+            raise ValueError("defaults takes only --plan PLAN and --host HOST")
+        out[flag[2:]] = rest.pop(0)
+    if out.get("plan") and not Path(out["plan"]).is_file():
+        raise ValueError(f"no plan at {out['plan']}")
+    return out
