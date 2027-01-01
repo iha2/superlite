@@ -26,7 +26,7 @@ Shorthand (every agent brief states `SUPERLITE=<path>`):
 ## Planning check
 
 `widget:` from lint or finish: show that file verbatim with your inline widget tool (e.g. `show_widget`).
-Fixed order: write plan -> `bash "$CLI" plan_tools lint --plan $PLAN --spec SPEC --stable` (show the body of its `GRAPH` block to the user as a ```mermaid block; lists STABLE and FIX tasks, writes `.superlite/stable.json`; prints `SEND BEFORE ANY PLAN EDIT:`, ends with `DISPATCH NOW: T2 T4` or `none`) -> `dispatch` and start every task on that line in the same turn -> only then patch the FIX tasks (edits or a rewrite) -> re-lint -> dispatch the newly stable tasks -> repeat until lint passes. Never patch, rewrite or re-lint while a `DISPATCH NOW` task is unsent.
+Fixed order: write plan -> on a harness other than Claude Code, Cursor, Copilot CLI and Muse: `prices defaults` (see Provider lines) -> `bash "$CLI" plan_tools lint --plan $PLAN --spec SPEC --stable` (show the body of its `GRAPH` block to the user as a ```mermaid block; lists STABLE and FIX tasks, writes `.superlite/stable.json`; prints `SEND BEFORE ANY PLAN EDIT:`, ends with `DISPATCH NOW: T2 T4` or `none`) -> `dispatch` and start every task on that line in the same turn -> only then patch the FIX tasks (edits or a rewrite) -> re-lint -> dispatch the newly stable tasks -> repeat until lint passes. Never patch, rewrite or re-lint while a `DISPATCH NOW` task is unsent.
 
 Each dispatch round, in the same message as the Agent calls, run the `THEN LOG` line lint prints (it appends `unblocked: dispatched T2 T4 at HH:MM:SS; waiting on fixes: T1 T3` to progress.md). `finish` checks it against `lint-log.jsonl`.
 
@@ -109,7 +109,9 @@ Stop and ask only for: an irreversible or destructive operation; a security-sens
 
 Never answer for the user. Per line, the next step (docs/providers.md):
 
-- `PRICE NEEDED` or `PRICE RECHECK:` — ask the user in the chat: they give the price, or you web-search and show the source and they confirm, or they skip (`superlite-cli prices skip MODEL`).
+- `PRICE DEFAULTS:` (session start on Claude Code, Cursor, Copilot CLI and Muse; elsewhere get it with `superlite-cli prices defaults --plan PLAN --host HOST`, HOST being this harness: codex, gemini, antigravity, opencode, pi, hermes or kimi) — if not done yet, follow it before the plan lint: official pricing page only, no question, report in one line. Same for either orchestrator.
+- `PRICE CHECK:` (same place) — compare the old prices with the official pricing page. Unchanged: `superlite-cli prices confirm MODEL`. Changed: tell the user old, new and source, and update on their yes.
+- `PRICE NEEDED` or `PRICE RECHECK:` — ask the user in the chat (a `PRICE RECHECK:` price that still holds: `superlite-cli prices confirm MODEL`, never `prices set`): they give the price, or you web-search and show the source and they confirm, or they skip (`superlite-cli prices skip MODEL`).
 - `PRICE SKIPPED` — report only; no question.
 - `COORDINATOR USAGE UNKNOWN` (a `coordinator (<host> session)` name in an unpriced list) — report only; no question, and `prices set` / `prices skip` refuse it. The spend is a floor until the host reports the session total; list it in the closing report.
 - `PRICE CHANGED:` — tell the user; no action needed.
@@ -118,7 +120,7 @@ Never answer for the user. Per line, the next step (docs/providers.md):
 - `RECHECK ASK` — ask the user in the chat, then run `superlite-cli agent_roles recheck confirm <provider>`.
 - `PROBE NEEDED` — offer `superlite-cli agent_roles probe <slot>`.
 
-AI orchestrator mode: never wait for an answer. Skip the forecast (`superlite-cli prices skip MODEL`), carry on, and list what was skipped in the closing report, with any `COORDINATOR USAGE UNKNOWN`. `RECHECK ASK` and `PROBE NEEDED`: do not wait, note them in the closing report, ask nothing.
+AI orchestrator mode: never wait for an answer. `PRICE CHECK:` and `PRICE RECHECK:`: update from the official pricing page without asking and report the change; a price the user gave (its source is not a url) is kept (`prices skip MODEL`) and the difference reported. `PRICE NEEDED`: look it up on the provider's official pricing page, `superlite-cli prices set` it with that url as source and report it; if the page cannot be read, `superlite-cli prices skip MODEL`. Carry on, and list what was skipped in the closing report, with any `COORDINATOR USAGE UNKNOWN`. `RECHECK ASK` and `PROBE NEEDED`: do not wait, note them in the closing report, ask nothing.
 
 ## Red flags
 

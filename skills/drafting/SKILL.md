@@ -163,6 +163,8 @@ These are plan failures: "TBD", "TODO", "add error handling", "handle edge cases
 
 Replace `PLAN` and `SPEC` with the paths. `<superlite-root>` is two levels above this skill's "Base directory for this skill: ..." path (run it through `cygpath -u` first if that exists).
 
+On a harness other than Claude Code, Cursor, Copilot CLI and Muse, first run `superlite-cli prices defaults --plan PLAN --host HOST` (HOST: this harness) the same way and follow what it prints; it prints nothing when prices are set.
+
 ```
 bash "<superlite-root>/skills/swarm/scripts/superlite-cli" plan_tools lint --plan PLAN --spec SPEC --stable
 ```
