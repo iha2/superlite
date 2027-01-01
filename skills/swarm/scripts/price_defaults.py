@@ -95,7 +95,8 @@ def lines(plan: str = "", host: str = "") -> list:
     """The instructions for the default models of the run's provider and the models set for its agent roles (`host`, else the plan's host, else claude-code):
     PRICE DEFAULTS looks up missing prices, PRICE CHECK compares the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
     needs neither, and a skipped model is left alone."""
-    ctx = forecast_lines.run_context(plan, host, _unreadable())
+    broken = _unreadable()
+    ctx = forecast_lines.run_context(plan, host, broken)
     profile = ctx["profile"]
     if profile.get("price_list_url"):
         return []
@@ -116,6 +117,9 @@ def lines(plan: str = "", host: str = "") -> list:
                    "update; on a yes run the set command, on a no superlite-cli prices skip '<model>'. AI: do not ask; a price "
                    "whose source is a url: run the set command; a price from any other source is the user's own: keep it and "
                    f"run superlite-cli prices skip '<model>'. Set command, with every rate the page gives: {_SET}. {_NEVER}")
+    if broken and out:  # the provider may have been named there
+        out[-1] += (f" Also tell the user in one line: the {' and '.join(broken)} agent settings file is not valid json and was "
+                    "left out, so the provider and models above may not be the ones they set.")
     return out
 
 

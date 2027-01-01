@@ -1,6 +1,7 @@
 """Forecast helpers of the plan lint: the run provider, the price context and the PRICE NEEDED lines. Stdlib only."""
 from __future__ import annotations
 
+import shlex
 import sys
 from pathlib import Path
 
@@ -93,7 +94,7 @@ def _price_needed(models: list, plan_path: str = "") -> list:  # one PRICE NEEDE
         try:
             real = model_id(ctx, m) if ctx else m  # the line names the real model id, never a size alias
             if _skipped(real):
-                out.append(f"PRICE SKIPPED: model={real}: forecast skipped by user (superlite-cli prices show {real})")
+                out.append(f"PRICE SKIPPED: model={real}: forecast skipped by user (superlite-cli prices show {shlex.quote(real)})")
             else:
                 out.append(prices.needed_line(real, provider))
         except (OSError, ValueError, KeyError, providers.ProviderError):

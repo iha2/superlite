@@ -273,6 +273,7 @@ def test_an_unreadable_settings_file_does_not_hide_the_other_files(project, tmp_
         path.write_text(text if name == broken else json.dumps({"agents": {slot: {"model": f"claude-{name}"}}}), encoding="utf-8")
     names = _line().split(" models=")[1].split(":")[0].split(",")
     assert set(names) == {"haiku", "sonnet", "opus"} | {f"claude-{n}" for n in files if n != broken}
+    assert f"the {broken} agent settings file is not valid json" in _line()
 
 
 def test_a_layer_without_a_model_does_not_hide_a_lower_one(project):
@@ -314,3 +315,23 @@ def test_session_start_names_role_models_beside_a_broken_role_and_file(project):
     (project / ".superlite" / "agents.json").write_text(json.dumps({"agents": {
         "review": {"effort": "ultra"}, "research": {"model": "claude-test-9"}}}), encoding="utf-8")
     assert "PRICE DEFAULTS: provider=anthropic models=haiku,sonnet,opus,claude-test-9:" in _hook(project, "claude")
+
+
+def test_no_settings_note_when_the_files_are_readable_or_nothing_is_due(project, request):
+    assert "not valid json" not in _line()
+    (project / ".superlite" / "agents.json").write_text("{", encoding="utf-8")
+    assert "not valid json" in _line()
+    request.getfixturevalue("claude_prices")
+    assert price_defaults.lines() == []
+
+
+def test_every_printed_price_command_quotes_an_id_the_shell_would_expand():
+    import forecast_lines
+    model = "claude-test-9[1m]"
+    assert f"prices set '{model}' input=" in prices.needed_line(model, "anthropic")
+    prices.remember(model, 3.0, 9.0, "user")
+    _age(model)
+    line = prices.recheck_line(model)
+    assert all(f"prices {verb} '{model}'" in line for verb in ("confirm", "set", "skip"))
+    prices.skip(model)
+    assert f"prices show '{model}'" in "".join(forecast_lines._price_needed([model]))
