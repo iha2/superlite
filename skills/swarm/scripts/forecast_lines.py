@@ -17,10 +17,11 @@ def _harness(plan_path: str, host: str = "") -> str:
     return host if host in roles.HARNESSES else "claude-code"
 
 
-def _run_setting(plan_path: str, host: str = "") -> dict:
-    """The effective provider setting (roles.provider) of this run: the settings' provider, else the plan host's."""
+def _run_setting(plan_path: str, host: str = "", skip: tuple = ()) -> dict:
+    """The effective provider setting (roles.provider) of this run: the settings' provider, else the plan host's.
+    `skip`: settings layers (env, project, global) that are not read."""
     import roles
-    return roles.provider(Path.cwd(), _harness(plan_path, host))
+    return roles.provider(Path.cwd(), _harness(plan_path, host), _skip=skip)
 
 
 def _run_provider(plan_path: str) -> str:
@@ -28,13 +29,13 @@ def _run_provider(plan_path: str) -> str:
     return _run_setting(plan_path)["name"]
 
 
-def run_context(plan_path: str = "", host: str = "") -> dict:
+def run_context(plan_path: str = "", host: str = "", skip: tuple = ()) -> dict:
     """{name, profile, base_url, days, harness} for price lookups: the loaded provider profile (api_key_env as set, with
     `api_key_explicit` when base_url and api_key_env both came from the global settings or the environment), the effective base_url and the recheck
     interval. Raises OSError, ValueError, KeyError or ProviderError when the settings are unusable."""
     import providers
     import roles
-    setting = _run_setting(plan_path, host)
+    setting = _run_setting(plan_path, host, skip)
     profile = dict(providers.load(setting["name"]))
     profile["api_key_env"] = setting["api_key_env"]
     profile["api_key_explicit"] = roles.key_explicit(setting)  # base_url and api_key_env both global or env

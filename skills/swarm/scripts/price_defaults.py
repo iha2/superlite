@@ -16,7 +16,7 @@ import roles  # noqa: E402
 
 _LOOKUP = ("search the web for the provider's own official pricing page and read the current standard USD price per million "
            "tokens (an alias such as sonnet means the newest model of that family)")
-_SET = ("superlite-cli prices set <model> input=<n> output=<n> [cache_read=<n>] [cache_write=<n>] [cache_write_1h=<n>] "
+_SET = ("superlite-cli prices set '<model>' input=<n> output=<n> [cache_read=<n>] [cache_write=<n>] [cache_write_1h=<n>] "
         "source=<url of that page>")
 _NEVER = ("Never use a price from memory or a third-party page; if the official price cannot be read, set nothing, say so in "
           "one line and carry on.")
@@ -35,6 +35,26 @@ def _stale(model: str, days: int) -> str | None:
     except (KeyError, TypeError, ValueError):
         pair = "?"
     return f"{model} ({pair}, set {row.get('date', '?')}, source {row.get('source', '?')})"
+
+
+def _layers() -> list:
+    """[(origin, path)] of the settings files, highest priority first."""
+    env = os.environ.get(roles.ENV, "").strip()
+    return ([("env", Path(env))] if env else []) + [("project", roles.project_path(Path.cwd())),
+                                                    ("global", agent_specs.preferences_path())]
+
+
+def _unreadable() -> tuple:
+    """The layers whose file is there but is no json object: left out, so the readable ones still count."""
+    out = []
+    for origin, path in _layers():
+        try:
+            roles._read(path, origin)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            out.append(origin)
+    return tuple(out)
 
 
 def _file_models(path: Path) -> dict:
@@ -58,9 +78,8 @@ def _configured(profile: dict, base_url: str | None) -> list:
     """The model ids set for the agent roles (env over project over global). Reads each role's model on its own, not
     through roles.resolve, which refuses every role when one has a bad field. A bad model is left out: `agent_roles
     check` and the build report it."""
-    env = os.environ.get(roles.ENV, "").strip()
     found: dict = {}
-    for path in ([Path(env)] if env else []) + [roles.project_path(Path.cwd()), agent_specs.preferences_path()]:
+    for _origin, path in _layers():
         found = {**_file_models(path), **found}  # the higher layer, read first, wins
     out = []
     for slot in (s for s in roles.SLOTS if s in found):
@@ -76,7 +95,7 @@ def lines(plan: str = "", host: str = "") -> list:
     """The instructions for the default models of the run's provider and the models set for its agent roles (`host`, else the plan's host, else claude-code):
     PRICE DEFAULTS looks up missing prices, PRICE CHECK compares the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
     needs neither, and a skipped model is left alone."""
-    ctx = forecast_lines.run_context(plan, host)
+    ctx = forecast_lines.run_context(plan, host, _unreadable())
     profile = ctx["profile"]
     if profile.get("price_list_url"):
         return []
@@ -92,11 +111,11 @@ def lines(plan: str = "", host: str = "") -> list:
     if old:
         out.append(f"PRICE CHECK: provider={ctx['name']} models={'; '.join(old)}: these prices are older than {ctx['days']} days. "
                    f"Before the first plan or build, {_LOOKUP}, cache rates included. Unchanged: run superlite-cli prices "
-                   "confirm <model> (it only marks the price as checked) and say nothing. Changed: tell the user the old price, the "
+                   "confirm '<model>' (it only marks the price as checked) and say nothing. Changed: tell the user the old price, the "
                    "new price and the source, then go by superlite-cli orchestrator status. Human, or not set: ask whether to "
-                   "update; on a yes run the set command, on a no superlite-cli prices skip <model>. AI: do not ask; a price "
+                   "update; on a yes run the set command, on a no superlite-cli prices skip '<model>'. AI: do not ask; a price "
                    "whose source is a url: run the set command; a price from any other source is the user's own: keep it and "
-                   f"run superlite-cli prices skip <model>. Set command, with every rate the page gives: {_SET}. {_NEVER}")
+                   f"run superlite-cli prices skip '<model>'. Set command, with every rate the page gives: {_SET}. {_NEVER}")
     return out
 
 

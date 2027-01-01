@@ -112,7 +112,7 @@ The old agent names stay the defaults; use them as slot aliases. A run snapshots
 **Upgrading: prices are no longer shipped.** Earlier versions priced forecasts and budgets from a Claude price table in `config/models.json`. That table is gone: cost comes from what the harness or provider reports, from a provider's live price list where one exists, or from you. Anthropic, OpenAI and Google publish no machine-readable price list, so after upgrading:
 
 - before the first plan or build the model looks up the prices of the default models, and of any you set for an agent role, on the provider's official pricing page, stores them with that source and tells you (the session-start hook asks it to on Claude Code, Cursor, Copilot CLI and Muse; elsewhere the build skill does);
-- if that lookup fails, the first plan lint prints `forecast unavailable` plus one `PRICE NEEDED` line per model; the coordinator asks you once (give the price, let it search the web and confirm the source, or skip);
+- if that lookup fails, the first plan lint prints `forecast unavailable` plus one `PRICE NEEDED` line per model; the coordinator asks you once (give the price, let it search the web and confirm the source, or skip), while the AI orchestrator looks the price up itself, or skips it and lists the skip in the closing report;
 - a `**Budget-usd:**` cap reports `Budget-usd cap cannot be enforced: no price for <models>` until those models are priced; known spend over the cap still reports `over`;
 - actual cost reported by Claude Code (`total_cost_usd`) is used as before.
 
