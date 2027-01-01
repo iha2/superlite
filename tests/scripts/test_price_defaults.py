@@ -202,3 +202,46 @@ def test_session_start_survives_a_failing_price_check(project, broken):
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
 def test_session_start_on_an_unnamed_host_does_not_guess_the_provider(project):
     assert "PRICE DEFAULTS" not in _hook(project, None)
+
+
+def _roles(cwd, provider, **models):
+    (cwd / ".superlite" / "agents.json").write_text(json.dumps({
+        "provider": {"name": provider}, "agents": {s.replace("_", ".", 1): {"model": m} for s, m in models.items()}}), encoding="utf-8")
+
+
+def test_models_set_for_agent_roles_are_looked_up_too(project, claude_prices):
+    _roles(project, "anthropic", review="claude-test-9", fix_tier3="claude-test-9", research="opus")
+    assert _line().startswith("PRICE DEFAULTS: provider=anthropic models=claude-test-9:")  # once; opus is priced
+    prices.remember("claude-test-9", 3.0, 9.0, "https://example.test/pricing")
+    assert price_defaults.lines() == []
+    _age("claude-test-9")
+    assert _line().startswith("PRICE CHECK: provider=anthropic models=claude-test-9 (3/9, set 2020-01-01,")
+    prices.skip("claude-test-9")
+    assert price_defaults.lines() == []
+
+
+def test_configured_model_of_another_provider_follows_its_defaults(project):
+    _roles(project, "openai", review="gpt-test-9")
+    names = _line().split(" models=")[1].split(":")[0].split(",")
+    assert len(names) == 4 and names[-1] == "gpt-test-9"
+
+
+@pytest.mark.parametrize("bad", ["claude-x;rm${IFS}-rf", "claude-`id`", "claude-$(id)", "claude-" + "x" * 200])
+def test_an_id_that_is_not_a_plain_model_name_never_reaches_the_session(project, bad):
+    _roles(project, "anthropic", review=bad, research="claude-test-9")
+    line = _line()
+    assert " models=haiku,sonnet,opus,claude-test-9:" in line and bad not in line
+
+
+def test_a_broken_role_does_not_hide_the_other_models(project):
+    (project / ".superlite" / "agents.json").write_text(json.dumps({"provider": {"name": "anthropic"}, "agents": {
+        "review": {"agent": "no-such-agent", "model": "claude-test-8"}, "research": {"model": "claude-test-9"}}}), encoding="utf-8")
+    assert " models=haiku,sonnet,opus,claude-test-9:" in _line()
+
+
+def test_ai_mode_looks_up_a_needed_price_before_skipping_it():
+    for f in ("skills/swarm/SKILL.md", "docs/providers.md"):
+        text = (ROOT / f).read_text(encoding="utf-8")
+        ai = text[text.index("AI orchestrator mode: never wait" if "SKILL" in f else "In AI orchestrator mode never wait"):]
+        need = ai[ai.index("`PRICE NEEDED`"):]
+        assert need.index("official p") < need.index("prices skip")

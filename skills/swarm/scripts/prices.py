@@ -7,7 +7,7 @@
     superlite-cli prices unset MODEL
     superlite-cli prices skip MODEL [--days N]
     superlite-cli prices confirm MODEL              (checked and unchanged: the rates and the set date stay)
-    superlite-cli prices defaults [--plan P] [--host H]  (session start: default models with no price or an old one)
+    superlite-cli prices defaults [--plan P] [--host H]  (session start: models with no price or an old one)
 
 Library: price_for, needed_line, remember, due, recheck_line, skipped, main. No price list is shipped. Stdlib only.
 """

@@ -1,7 +1,8 @@
-"""What `superlite-cli prices defaults [--plan PLAN] [--host HOST]` prints: the instructions to look up the default
-models' missing prices and to check the old ones. The session-start hook injects them. Never fetches. Stdlib only."""
+"""What `superlite-cli prices defaults [--plan PLAN] [--host HOST]` prints: the instructions to look up the missing
+prices of the default and configured models and to check the old ones. The session-start hook injects them. Never fetches. Stdlib only."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import forecast_lines  # noqa: E402
 import prices  # noqa: E402
 import providers  # noqa: E402
+import roles  # noqa: E402
 
 _LOOKUP = ("search the web for the provider's own official pricing page and read the current standard USD price per million "
            "tokens (an alias such as sonnet means the newest model of that family)")
@@ -16,6 +18,8 @@ _SET = ("superlite-cli prices set <model> input=<n> output=<n> [cache_read=<n>] 
         "source=<url of that page>")
 _NEVER = ("Never use a price from memory or a third-party page; if the official price cannot be read, set nothing, say so in "
           "one line and carry on.")
+# a configured id is put into the session and into a command to run: anything but a plain model id is left out
+_PLAIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,119}")
 
 
 def _stale(model: str, days: int) -> str | None:
@@ -31,19 +35,31 @@ def _stale(model: str, days: int) -> str | None:
     return f"{model} ({pair}, set {row.get('date', '?')}, source {row.get('source', '?')})"
 
 
+def _configured(harness: str) -> list:
+    """The model ids the agent roles run on. A role whose settings are broken is left out: its own check reports it."""
+    out = []
+    for slot in roles.SLOTS:
+        try:
+            out.append(roles.resolve(slot, Path.cwd(), harness).get("model_id") or "")
+        except (OSError, ValueError):  # RolesError is a ValueError
+            continue
+    return [m for m in out if _PLAIN_ID.fullmatch(m)]
+
+
 def lines(plan: str = "", host: str = "") -> list:
-    """The instructions for the default models of the run's provider (`host`, else the plan's host, else claude-code):
+    """The instructions for the default models of the run's provider and the models set for its agent roles (`host`, else the plan's host, else claude-code):
     PRICE DEFAULTS looks up missing prices, PRICE CHECK compares the ones older than the recheck interval with the official page. Never fetches: a provider with a live price list
     needs neither, and a skipped model is left alone."""
     ctx = forecast_lines.run_context(plan, host)
     profile = ctx["profile"]
     if profile.get("price_list_url"):
         return []
-    models = list(dict.fromkeys(providers.model_id(profile, size, ctx["base_url"]) for size in ("small", "mid", "large")))
+    defaults = [providers.model_id(profile, size, ctx["base_url"]) for size in ("small", "mid", "large")]
+    models = list(dict.fromkeys(defaults + _configured(ctx["harness"])))
     out = []
     todo = [m for m in models if not prices.skipped(m) and prices.price_for(m) is None]
     if todo:
-        out.append(f"PRICE DEFAULTS: provider={ctx['name']} models={','.join(todo)}: no price is set for these default models. "
+        out.append(f"PRICE DEFAULTS: provider={ctx['name']} models={','.join(todo)}: no price is set for these models. "
                    f"Before the first plan or build, without asking the user, {_LOOKUP}. For each model run: {_SET}. "
                    f"Then tell the user the prices and the source in one line. {_NEVER}")
     old = [text for text in (_stale(m, ctx["days"]) for m in models) if text]
