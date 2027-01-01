@@ -451,7 +451,7 @@ def recheck_line(model: str, profile: dict | None = None, base_url: str | None =
     except (KeyError, TypeError, ValueError):
         old = "?"
     return (f"PRICE RECHECK: model={model} old={old} (set {row.get('date', '?')}, older than {days} days{listed}): "
-            "ask the user in the chat: confirm or update: "
+            f"ask the user in the chat: unchanged: superlite-cli prices confirm {model}; changed: "
             f"superlite-cli prices set {model} input=<usd/Mtok> output=<usd/Mtok> source=<user|url>"
             f" (or superlite-cli prices skip {model})")
 

@@ -358,7 +358,7 @@ def test_stale_price_without_live_list_asks_again_as_a_recheck(home):
     assert prices.recheck_line("m", OR, None, 30) is None  # fresh
     _stale(home)
     line = prices.recheck_line("m", dict(OR, price_list_url=None), None, 30)
-    assert line.startswith("PRICE RECHECK: model=m old=1/2") and "confirm or update: superlite-cli prices set m " in line
+    assert line.startswith("PRICE RECHECK: model=m old=1/2") and "unchanged: superlite-cli prices confirm m; changed: superlite-cli prices set m " in line
     assert prices.recheck_line("m", None, None, 30) == line  # asked again until answered
 
 

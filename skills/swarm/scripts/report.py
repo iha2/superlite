@@ -195,14 +195,16 @@ def collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
 def _price_lines(rows, host_only=False) -> list:  # O(models)
     note = "; for the per-task estimates only, the total is what the host reported" if host_only else ""
     return [f"prices used (USD per Mtok, input/output{note}):"] + [
-        f"  {r['model']} {r['input']:g}/{r['output']:g}, {'set ' + r['date'] if r.get('date') else 'no date'}"
-        + (f", checked {r['checked']}" if r.get("date") and r.get("checked") else "") + f" ({r['source']})"
+        f"  {r['model']} {r['input']:g}/{r['output']:g}, cache read {r['cache_read']:g}, write {r['cache_write']:g} (5m) "
+        f"{r['cache_write_1h']:g} (1h), {'set ' + r['date'] if r.get('date') else 'no date'}"
+        + (f", checked {r['checked']}" if r.get("date") and r.get("checked") else "") + f" ({r['source'] or 'rate file'})"
         + (" cache rates estimated" if r.get("estimated") else "") for r in rows] if rows else []
 
 
-def _price_dates(rows) -> str:  # O(models) ` (prices set D)`, or the oldest and newest day
+def _price_dates(rows) -> str:  # O(models) ` (prices set D)`, or the oldest and newest day; says when some have none
     days = sorted({r["date"] for r in rows or [] if r.get("date")})
-    return f" (prices set {days[0]}{' to ' + days[-1] if len(days) > 1 else ''})" if days else ""
+    some = ", some without a date" if any(not r.get("date") for r in rows or []) else ""
+    return f" (prices set {days[0]}{' to ' + days[-1] if len(days) > 1 else ''}{some})" if days else ""
 
 
 def _collect(plan_path, sl_dir) -> dict:  # O(M + B + n*(n + e))
