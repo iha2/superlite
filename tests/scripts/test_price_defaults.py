@@ -233,10 +233,25 @@ def test_an_id_that_is_not_a_plain_model_name_never_reaches_the_session(project,
     assert " models=haiku,sonnet,opus,claude-test-9:" in line and bad not in line
 
 
-def test_a_broken_role_does_not_hide_the_other_models(project):
+@pytest.mark.parametrize("review", [{"effort": "ultra"}, {"agent": "no-such-agent"}, {"tools": "Read"}, {"model": 7},
+                                    {"model": "not-a-claude-model"}, "text"])
+def test_a_broken_role_does_not_hide_the_other_models(project, review):
     (project / ".superlite" / "agents.json").write_text(json.dumps({"provider": {"name": "anthropic"}, "agents": {
-        "review": {"agent": "no-such-agent", "model": "claude-test-8"}, "research": {"model": "claude-test-9"}}}), encoding="utf-8")
+        "review": review, "no-such-role": {"model": "claude-test-7"}, "research": {"model": "claude-test-9"}}}), encoding="utf-8")
     assert " models=haiku,sonnet,opus,claude-test-9:" in _line()
+
+
+def test_role_models_follow_the_settings_order_and_aliases(project, tmp_path, monkeypatch):
+    import agent_specs
+    prefs = agent_specs.preferences_path()
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text(json.dumps({"agents": {"research": {"model": "claude-global"}, "review": {"model": "claude-low"}}}), encoding="utf-8")
+    _roles(project, "anthropic", review="claude-project", fix_tier1="claude-low")
+    assert " models=haiku,sonnet,opus,claude-low,claude-project,claude-global:" in _line()
+    env = tmp_path / "env.json"
+    env.write_text(json.dumps({"agents": {"package-reviewer": {"model": "claude-env"}, "fixer-sonnet": {"model": "small"}}}), encoding="utf-8")
+    monkeypatch.setenv("SUPERLITE_AGENT_ROLES", str(env))
+    assert " models=haiku,sonnet,opus,claude-env,claude-global:" in _line()
 
 
 def test_ai_mode_looks_up_a_needed_price_before_skipping_it():

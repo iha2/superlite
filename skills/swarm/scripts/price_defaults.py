@@ -2,11 +2,13 @@
 prices of the default and configured models and to check the old ones. The session-start hook injects them. Never fetches. Stdlib only."""
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_specs  # noqa: E402
 import forecast_lines  # noqa: E402
 import prices  # noqa: E402
 import providers  # noqa: E402
@@ -35,13 +37,37 @@ def _stale(model: str, days: int) -> str | None:
     return f"{model} ({pair}, set {row.get('date', '?')}, source {row.get('source', '?')})"
 
 
-def _configured(harness: str) -> list:
-    """The model ids the agent roles run on. A role whose settings are broken is left out: its own check reports it."""
-    out = []
-    for slot in roles.SLOTS:
+def _file_models(path: Path) -> dict:
+    """{slot: model as written} of one settings file; a file or slot that cannot be read gives nothing."""
+    try:
+        agents = roles._read(path, str(path)).get("agents")
+    except (OSError, ValueError):  # RolesError is a ValueError
+        return {}
+    out = {}
+    for key, fields in (agents.items() if isinstance(agents, dict) else ()):
         try:
-            out.append(roles.resolve(slot, Path.cwd(), harness).get("model_id") or "")
-        except (OSError, ValueError):  # RolesError is a ValueError
+            slot = roles.normalise_slot(key)
+        except roles.RolesError:
+            continue
+        if isinstance(fields, dict) and "model" in fields:
+            out[slot] = fields["model"]
+    return out
+
+
+def _configured(profile: dict, base_url: str | None) -> list:
+    """The model ids set for the agent roles (env over project over global). Reads each role's model on its own, not
+    through roles.resolve, which refuses every role when one has a bad field. A bad model is left out: `agent_roles
+    check` and the build report it."""
+    env = os.environ.get(roles.ENV, "").strip()
+    found: dict = {}
+    for path in ([Path(env)] if env else []) + [roles.project_path(Path.cwd()), agent_specs.preferences_path()]:
+        found = {**_file_models(path), **found}  # the higher layer, read first, wins
+    out = []
+    for slot in (s for s in roles.SLOTS if s in found):
+        try:
+            roles._check_value("settings", slot, "model", found[slot])
+            out.append(providers.model_id(profile, found[slot], base_url))
+        except ValueError:  # RolesError and ProviderError are ValueErrors
             continue
     return [m for m in out if _PLAIN_ID.fullmatch(m)]
 
@@ -55,7 +81,7 @@ def lines(plan: str = "", host: str = "") -> list:
     if profile.get("price_list_url"):
         return []
     defaults = [providers.model_id(profile, size, ctx["base_url"]) for size in ("small", "mid", "large")]
-    models = list(dict.fromkeys(defaults + _configured(ctx["harness"])))
+    models = list(dict.fromkeys(defaults + _configured(profile, ctx["base_url"])))
     out = []
     todo = [m for m in models if not prices.skipped(m) and prices.price_for(m) is None]
     if todo:
